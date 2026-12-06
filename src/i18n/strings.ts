@@ -82,7 +82,36 @@ export type StringKey =
   | 'actor_6'
   | 'actor_7'
   | 'actor_8'
-  | 'actor_9';
+  | 'actor_9'
+  | 'cardBox'
+  | 'saveCard'
+  | 'saveToBox'
+  | 'savedOk'
+  | 'remix'
+  | 'touchControls'
+  | 'duplicate'
+  | 'cardRemoved'
+  | 'cardBoxEmpty'
+  | 'selectedCount'
+  | 'selectAll'
+  | 'clearSelection'
+  | 'printA4'
+  | 'modeSingle'
+  | 'modeA4Fold'
+  | 'modeA4Nine'
+  | 'pageFronts'
+  | 'pageBacks'
+  | 'rotateLandscape'
+  | 'qrModeOffline'
+  | 'qrModeLink'
+  | 'cameraLinkReady'
+  | 'inkjetHint'
+  | 'linkTooLong'
+  | 'savePng'
+  | 'cardIcon'
+  | 'cardTitle'
+  | 'starterPack'
+  | 'ruleHint';
 
 export const STRINGS: Record<Lang, Record<StringKey, string>> = {
   en: {
@@ -166,6 +195,35 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     actor_7: 'Portal B',
     actor_8: 'Mushroom',
     actor_9: 'Flower',
+    cardBox: 'Card Box',
+    saveCard: 'Save Stage',
+    saveToBox: 'Save to Box',
+    savedOk: 'Saved!',
+    remix: 'Surprise!',
+    touchControls: 'Touch Pad',
+    duplicate: 'Remix Copy',
+    cardRemoved: 'Card removed',
+    cardBoxEmpty: 'Save your first card!',
+    selectedCount: 'Selected',
+    selectAll: 'All',
+    clearSelection: 'None',
+    printA4: 'Print A4',
+    modeSingle: '1× Card',
+    modeA4Fold: '4× A4 Fold',
+    modeA4Nine: '9× A4 Deck',
+    pageFronts: 'Fronts',
+    pageBacks: 'Backs',
+    rotateLandscape: 'Turn to Landscape',
+    qrModeOffline: 'Pure Offline',
+    qrModeLink: 'Camera Link',
+    cameraLinkReady: 'Phone Camera Ready',
+    inkjetHint: 'Dense — Offline sharper',
+    linkTooLong: 'Offline only (large)',
+    savePng: 'Save PNG',
+    cardIcon: 'Card Badge',
+    cardTitle: 'Card Name',
+    starterPack: 'Starter Pack',
+    ruleHint: 'Tap Rules!',
   },
   de: {
     appName: 'PaperBoing',
@@ -248,6 +306,35 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     actor_7: 'Portal B',
     actor_8: 'Pilz',
     actor_9: 'Blume',
+    cardBox: 'Kartenbox',
+    saveCard: 'Speichern',
+    saveToBox: 'In Box',
+    savedOk: 'Gespeichert!',
+    remix: 'Zufall!',
+    touchControls: 'Touch-Pad',
+    duplicate: 'Kopieren',
+    cardRemoved: 'Entfernt',
+    cardBoxEmpty: 'Erste Karte speichern!',
+    selectedCount: 'Gewählt',
+    selectAll: 'Alle',
+    clearSelection: 'Keine',
+    printA4: 'A4 drucken',
+    modeSingle: '1× Karte',
+    modeA4Fold: '4× A4 Falt',
+    modeA4Nine: '9× A4 Bogen',
+    pageFronts: 'Vorderseiten',
+    pageBacks: 'Rückseiten',
+    rotateLandscape: 'Bitte quer drehen',
+    qrModeOffline: 'Nur Offline',
+    qrModeLink: 'Kamera-Link',
+    cameraLinkReady: 'Handy-Kamera bereit',
+    inkjetHint: 'Dicht — Offline klarer',
+    linkTooLong: 'Nur Offline (groß)',
+    savePng: 'PNG sichern',
+    cardIcon: 'Karten-Symbol',
+    cardTitle: 'Karten-Name',
+    starterPack: 'Starter-Paket',
+    ruleHint: 'Regel tippen!',
   },
 };
 

@@ -1,6 +1,6 @@
 import jsQRImport from 'jsqr';
-import { decodeStage } from '../core/codec';
 import type { ScanErrorCode, ScanResult } from '../core/types';
+import { decodeQrPayload } from './urlCodec';
 
 type JsQrFn = typeof jsQRImport;
 const jsQR: JsQrFn =
@@ -12,9 +12,80 @@ const MAX_PHOTO_DIM = 1024;
 const MAX_CAMERA_DIM = 720;
 const CAMERA_SCAN_INTERVAL_MS = 166; // ~6 fps
 const ERROR_CALLBACK_COOLDOWN_MS = 1000;
+const MULTI_SCALES: readonly number[] = [1.0, 0.65, 0.4];
+const SINGLE_SCALE: readonly number[] = [1.0];
+const MIN_DOWNSCALE_DIM = 64;
 
 export interface CameraScanHandle {
   stop: () => void;
+}
+
+/**
+ * Pure TypeScript RGBA box-filter downscaler (zero DOM).
+ * Averages source pixel blocks for each output pixel to preserve QR module edges
+ * when shrinking high-resolution photos or Retina screenshots.
+ */
+export function downscaleRgba(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  scale: number,
+): { data: Uint8ClampedArray; width: number; height: number } {
+  if (!Number.isFinite(scale) || scale <= 0 || scale >= 1) {
+    return { data, width, height };
+  }
+
+  const dw = Math.max(1, Math.round(width * scale));
+  const dh = Math.max(1, Math.round(height * scale));
+  if (dw === width && dh === height) {
+    return { data, width, height };
+  }
+
+  const out = new Uint8ClampedArray(dw * dh * 4);
+  const xStarts = new Int32Array(dw);
+  const xEnds = new Int32Array(dw);
+  for (let dx = 0; dx < dw; dx++) {
+    const sx0 = Math.floor((dx * width) / dw);
+    const sx1 = Math.max(sx0 + 1, Math.min(width, Math.floor(((dx + 1) * width) / dw)));
+    xStarts[dx] = sx0;
+    xEnds[dx] = sx1;
+  }
+
+  for (let dy = 0; dy < dh; dy++) {
+    const sy0 = Math.floor((dy * height) / dh);
+    const sy1 = Math.max(sy0 + 1, Math.min(height, Math.floor(((dy + 1) * height) / dh)));
+    const dyOff = dy * dw;
+
+    for (let dx = 0; dx < dw; dx++) {
+      const sx0 = xStarts[dx]!;
+      const sx1 = xEnds[dx]!;
+      let rSum = 0;
+      let gSum = 0;
+      let bSum = 0;
+      let aSum = 0;
+      let count = 0;
+
+      for (let sy = sy0; sy < sy1; sy++) {
+        const rowOff = sy * width;
+        for (let sx = sx0; sx < sx1; sx++) {
+          const o = (rowOff + sx) * 4;
+          rSum += data[o]!;
+          gSum += data[o + 1]!;
+          bSum += data[o + 2]!;
+          aSum += data[o + 3]!;
+          count++;
+        }
+      }
+
+      const outOff = (dyOff + dx) * 4;
+      out[outOff] = Math.round(rSum / count);
+      out[outOff + 1] = Math.round(gSum / count);
+      out[outOff + 2] = Math.round(bSum / count);
+      out[outOff + 3] = Math.round(aSum / count);
+    }
+  }
+
+  return { data: out, width: dw, height: dh };
 }
 
 /**
@@ -76,15 +147,17 @@ function buildContrastStretchedGrayscale(
 }
 
 /**
- * Decodes a PaperBoing QR code from raw RGBA image pixels.
- * Runs `jsqr` with `inversionAttempts: 'attemptBoth'`, plus a contrast-stretched
- * grayscale fallback pass if the initial pass misses, then validates via `decodeStage`.
- * Never throws.
+ * Decodes a PaperBoing QR code (raw `PB1:...` or Camera Link URL-wrapped) from RGBA pixels.
+ * Runs `jsqr` with `inversionAttempts: 'attemptBoth'` and percentile contrast-stretched
+ * fallback across scales (`[1.0, 0.65, 0.4]` when `multiScale` is enabled, default `true`),
+ * short-circuiting as soon as a QR symbol is found.
+ * Always returns canonical raw `PB1:...` in `qrText`. Never throws.
  */
 export function decodeQrFromImageData(
   data: Uint8ClampedArray,
   width: number,
   height: number,
+  opts?: { multiScale?: boolean },
 ): ScanResult {
   try {
     if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
@@ -95,18 +168,43 @@ export function decodeQrFromImageData(
       return { ok: false, code: 'NO_QR_FOUND' };
     }
 
-    let found = jsQR(data, width, height, { inversionAttempts: 'attemptBoth' });
-    if (!found) {
-      const stretched = buildContrastStretchedGrayscale(data, pixelCount);
-      found = jsQR(stretched, width, height, { inversionAttempts: 'attemptBoth' });
+    const multiScale = opts?.multiScale ?? true;
+    const scales = multiScale ? MULTI_SCALES : SINGLE_SCALE;
+
+    let found: ReturnType<JsQrFn> = null;
+    for (let i = 0; i < scales.length; i++) {
+      const scale = scales[i]!;
+      let buf = data;
+      let dw = width;
+      let dh = height;
+
+      if (scale < 1) {
+        const targetW = Math.round(width * scale);
+        const targetH = Math.round(height * scale);
+        if (Math.min(targetW, targetH) < MIN_DOWNSCALE_DIM) {
+          continue;
+        }
+        const scaled = downscaleRgba(data, width, height, scale);
+        buf = scaled.data;
+        dw = scaled.width;
+        dh = scaled.height;
+      }
+
+      found = jsQR(buf, dw, dh, { inversionAttempts: 'attemptBoth' });
+      if (!found) {
+        const stretched = buildContrastStretchedGrayscale(buf, dw * dh);
+        found = jsQR(stretched, dw, dh, { inversionAttempts: 'attemptBoth' });
+      }
+      if (found) {
+        break;
+      }
     }
 
     if (!found) {
       return { ok: false, code: 'NO_QR_FOUND' };
     }
 
-    const qrText = found.data;
-    const decoded = decodeStage(qrText);
+    const decoded = decodeQrPayload(found.data);
     if (!decoded.ok) {
       return { ok: false, code: decoded.code };
     }
@@ -114,7 +212,7 @@ export function decodeQrFromImageData(
     return {
       ok: true,
       stage: decoded.stage,
-      qrText: qrText.trim(),
+      qrText: decoded.qrText,
       rawBytes: decoded.rawBytes,
       qrChars: decoded.qrChars,
     };
@@ -423,7 +521,7 @@ export async function startCameraScan(
 
       ctx.drawImage(video, 0, 0, dw, dh);
       const imgData = ctx.getImageData(0, 0, dw, dh);
-      const res = decodeQrFromImageData(imgData.data, dw, dh);
+      const res = decodeQrFromImageData(imgData.data, dw, dh, { multiScale: false });
 
       if (res.ok) {
         stop();

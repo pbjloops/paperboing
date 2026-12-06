@@ -5,14 +5,22 @@ import {
   RULE_SUBJECTS,
   RULE_TRIGGERS,
   TILE_IDS,
+  type IconId,
   type SfxId,
   type SimEvent,
 } from '../src/core/types';
-import { ToySynth, toySynth, type AudioContextLike } from '../src/audio/synth';
+import {
+  ToySynth,
+  toySynth,
+  type AudioContextLike,
+  type ToySfxId,
+} from '../src/audio/synth';
 import { STRINGS, loadLang, saveLang, t, type StringKey } from '../src/i18n/strings';
 import {
+  CARD_ICON_BG,
   getActionSvg,
   getActorStampSvg,
+  getCardIconSvg,
   getSubjectSvg,
   getTileStampSvg,
   getTriggerSvg,
@@ -35,6 +43,8 @@ const ALL_SFX: readonly SfxId[] = [
   'scanOk',
   'scanErr',
 ];
+
+const ALL_TOY_SFX: readonly ToySfxId[] = [...ALL_SFX, 'cardFlip', 'diceRattle'];
 
 const ALL_UI_ICONS: readonly UiIconName[] = [
   'frogBadge',
@@ -60,6 +70,23 @@ const ALL_UI_ICONS: readonly UiIconName[] = [
   'checkOk',
   'frogCurious',
   'close',
+  'cardBox',
+  'gamepad',
+  'dice',
+  'copy',
+  'save',
+  'chevronLeft',
+  'chevronRight',
+  'chevronUp',
+  'sheetFold',
+  'sheetGrid',
+  'link',
+  'download',
+  'scissors',
+  'fold',
+  'pack',
+  'arrowDown',
+  'rotateTablet',
 ];
 
 const REQUIRED_STRING_KEYS: readonly StringKey[] = [
@@ -143,6 +170,35 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'actor_7',
   'actor_8',
   'actor_9',
+  'cardBox',
+  'saveCard',
+  'saveToBox',
+  'savedOk',
+  'remix',
+  'touchControls',
+  'duplicate',
+  'cardRemoved',
+  'cardBoxEmpty',
+  'selectedCount',
+  'selectAll',
+  'clearSelection',
+  'printA4',
+  'modeSingle',
+  'modeA4Fold',
+  'modeA4Nine',
+  'pageFronts',
+  'pageBacks',
+  'rotateLandscape',
+  'qrModeOffline',
+  'qrModeLink',
+  'cameraLinkReady',
+  'inkjetHint',
+  'linkTooLong',
+  'savePng',
+  'cardIcon',
+  'cardTitle',
+  'starterPack',
+  'ruleHint',
 ];
 
 interface MockOscRecord {
@@ -466,9 +522,55 @@ describe('ToySynth procedural WebAudio synthesizer', () => {
 
     const second = new ToySynth();
     expect(second.isMuted()).toBe(true);
-    second.toggleMute();
+    expect(second.toggleMute()).toBe(false);
     expect(second.isMuted()).toBe(false);
     expect(store.get('paperboing_muted')).toBe('0');
+  });
+
+  it('synthesizes Wave 3 cardFlip, diceRattle, polished win fanfare, and staggered 2P boing pitches', () => {
+    const env = createMockAudioContext();
+    const synth = new ToySynth(env.ctx);
+    synth.setMuted(false);
+
+    // Every ToySfxId including cardFlip & diceRattle runs cleanly
+    for (const sfx of ALL_TOY_SFX) {
+      env.resetCounts();
+      expect(() => synth.play(sfx)).not.toThrow();
+      expect(env.oscillators.length, `${sfx} should spawn oscillators`).toBeGreaterThan(0);
+    }
+
+    // cardFlip: paper noise burst + edge snap oscillator
+    env.resetCounts();
+    synth.play('cardFlip');
+    expect(env.bufferSourceCreates).toBe(1);
+    expect(env.oscillators.length).toBe(1);
+    expect(env.oscillators[0]!.initialFreq).toBeCloseTo(680, 1);
+
+    // diceRattle: 4 rapid wooden tumbles x 2 oscillators each = 8 oscillators
+    env.resetCounts();
+    synth.play('diceRattle');
+    expect(env.oscillators.length).toBe(8);
+    expect(env.oscillators[0]!.startedAt).toBe(1.0);
+    expect(env.oscillators[6]!.startedAt).toBeGreaterThan(1.1);
+
+    // Polished win fanfare: 5 ascending marimba/glockenspiel notes (15 oscs) + 3-note C-major triad (3 oscs) + confetti flutter noise
+    env.resetCounts();
+    synth.play('win');
+    expect(env.oscillators.length).toBe(18);
+    expect(env.bufferSourceCreates).toBe(1);
+
+    // Simultaneous 2P boing events in playEvents: both P1 (1.0) & P2 (1.22) play, staggered by 0.025s
+    env.resetCounts();
+    synth.playEvents([
+      { type: 'sfx', sound: 'boing' },
+      { type: 'sfx', sound: 'boing', pitch: 1.22 },
+      { type: 'sfx', sound: 'boing', pitch: 1.4 }, // capped at maxInBatch = 2
+    ]);
+    // Each boing spawns 2 oscillators -> 2 boings = 4 oscillators
+    expect(env.oscillators.length).toBe(4);
+    expect(env.oscillators[0]!.startedAt).toBeCloseTo(1.0, 4);
+    expect(env.oscillators[2]!.startedAt).toBeCloseTo(1.025, 4);
+    expect(env.oscillators[2]!.initialFreq!).toBeGreaterThan(env.oscillators[0]!.initialFreq!);
   });
 });
 
@@ -513,6 +615,16 @@ describe('Handmade tactile SVG pictograms', () => {
   it('returns valid SVG for every UiIconName', () => {
     for (const name of ALL_UI_ICONS) {
       assertValidSvg(getUiIconSvg(name), `ui_${name}`);
+    }
+  });
+
+  it('returns valid SVG and pastel background for every Card Icon (0..7)', () => {
+    const iconIds: readonly IconId[] = [0, 1, 2, 3, 4, 5, 6, 7];
+    for (const id of iconIds) {
+      assertValidSvg(getCardIconSvg(id), `card_icon_${id}`);
+      const bg = CARD_ICON_BG[id];
+      expect(bg, `CARD_ICON_BG[${id}] must be a hex color`).toMatch(/^#[0-9a-f]{6}$/i);
+      expect(bg.toLowerCase()).not.toBe('#000000');
     }
   });
 });

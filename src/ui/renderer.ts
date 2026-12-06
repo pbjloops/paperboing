@@ -17,6 +17,8 @@ import {
   GRID_H,
   GRID_W,
   LIMITS,
+  RULE_SUBJECT,
+  RULE_TRIGGER,
   THEME,
   TILE,
   tileIndex,
@@ -25,6 +27,7 @@ import {
   type EntityState,
   type MoverState,
   type PlayerState,
+  type RuleTrigger,
   type SimEvent,
   type SimState,
   type StageData,
@@ -550,8 +553,14 @@ export class StageRenderer {
 
     // 7. Expressive P1 & P2 Frogs
     const crownEnt = sim.entities.find((e) => e.kind === ACTOR.CROWN && e.active);
+    const isWon = sim.status === 'won';
     for (const player of sim.players) {
-      this.drawFrog(ctx, vp.tileSize, player, crownEnt, t);
+      this.drawFrog(ctx, vp.tileSize, player, crownEnt, t, isWon);
+    }
+
+    // 7b. 2P Half-Triggered BOTH_FROGS Countdown & Waiting-Frog Cue
+    if (opts.mode === 'play' && stage.twoPlayer && sim.status === 'playing' && sim.players.length > 1) {
+      this.drawBothFrogsCue(ctx, vp.tileSize, stage, sim, t);
     }
 
     // 8. Client-side particle FX
@@ -1336,11 +1345,28 @@ export class StageRenderer {
     animTicks: number,
   ): void {
     ctx.save();
-    // Elastic oscillation when spring fires!
+    // 3-Phase elastic recoil (animTicks 18 -> 0):
+    // 18..15 snappy squash, 14..10 tall pop overshoot + pop lines, 9..1 damped wobble
     let stretchY = 1.0;
-    if (animTicks > 0) {
-      const phase = animTicks / 16;
-      stretchY = 1.0 + Math.sin(phase * Math.PI * 2.5) * 0.32 * phase;
+    let widthScale = 1.0;
+    let showPopLines = false;
+    if (animTicks >= 15) {
+      // Phase 1: Snappy compression squash (18 -> 15)
+      const squashFactor = animTicks === 18 ? 0.66 : animTicks >= 16 ? 0.56 : 0.62;
+      stretchY = squashFactor;
+      widthScale = 1.0 + (1.0 - squashFactor) * 0.42;
+    } else if (animTicks >= 10) {
+      // Phase 2: Tall pop overshoot (14 -> 10)
+      const popT = (animTicks - 10) / 4; // 1 -> 0
+      const peak = Math.sin((1 - popT * 0.75) * Math.PI * 0.65);
+      stretchY = 1.18 + peak * 0.24; // peaks at 1.42
+      widthScale = 1.0 - (stretchY - 1.0) * 0.28;
+      showPopLines = true;
+    } else if (animTicks > 0) {
+      // Phase 3: Damped elastic wobble (+/- 24%)
+      const decay = animTicks / 9;
+      stretchY = 1.0 + Math.sin(decay * Math.PI * 2.5) * 0.24 * decay;
+      widthScale = 1.0 - (stretchY - 1.0) * 0.26;
     }
 
     const baseW = s * 0.78;
@@ -1349,7 +1375,7 @@ export class StageRenderer {
     const coilH = s * 0.46 * stretchY;
     const capH = s * 0.22;
     const capY = coilBottom - coilH - capH + 2;
-    const capW = s * 0.86;
+    const capW = s * 0.86 * widthScale;
     const ink = '#3A4352';
 
     // Slate base
@@ -1358,7 +1384,7 @@ export class StageRenderer {
     ctx.fill();
 
     // Yellow zig-zag coil
-    const zigW = s * 0.26;
+    const zigW = s * 0.26 * widthScale;
     const pts: ReadonlyArray<[number, number]> = [
       [cx - zigW, coilBottom],
       [cx + zigW, coilBottom - coilH * 0.33],
@@ -1404,14 +1430,14 @@ export class StageRenderer {
     );
     ctx.fill();
 
-    // 3 crisp white radial bounce-pop lines during spring fire!
-    if (animTicks > 4) {
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
-      ctx.lineWidth = Math.max(2, s * 0.055);
+    // 3 crisp white radial bounce-pop lines during Phase 2 overshoot!
+    if (showPopLines) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
+      ctx.lineWidth = Math.max(2.2, s * 0.058);
       const popOffsets: ReadonlyArray<[number, number, number, number]> = [
-        [-0.36, -0.14, -0.52, -0.32],
-        [0, -0.22, 0, -0.44],
-        [0.36, -0.14, 0.52, -0.32],
+        [-0.36, -0.14, -0.54, -0.34],
+        [0, -0.22, 0, -0.46],
+        [0.36, -0.14, 0.54, -0.34],
       ];
       for (const [x1, y1, x2, y2] of popOffsets) {
         ctx.beginPath();
@@ -1515,33 +1541,76 @@ export class StageRenderer {
     t: number,
   ): void {
     ctx.save();
+    // Pulsing soft radial golden halo
+    const haloR = s * (0.64 + 0.07 * Math.sin(t * 3.8 + cx * 0.03));
+    const halo = ctx.createRadialGradient(cx, cy, s * 0.08, cx, cy, haloR);
+    halo.addColorStop(0, 'rgba(255, 214, 68, 0.52)');
+    halo.addColorStop(1, 'rgba(255, 214, 68, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(cx, cy, haloR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(Math.sin(t * 2.5) * 0.12);
     const outer = s * 0.38;
     const inner = s * 0.19;
 
+    const traceStar = (): void => {
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const r = i % 2 === 0 ? outer : inner;
+        const a = -Math.PI / 2 + (Math.PI * i) / 5;
+        const px = Math.cos(a) * r;
+        const py = Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+    };
+
     ctx.fillStyle = '#FFD43B';
+    traceStar();
+    ctx.fill();
+
+    // Clipped diagonal white gloss sweep every 2.4s
+    const sweepCycle = (t + cx * 0.01) % 2.4;
+    if (sweepCycle < 0.58) {
+      const p = sweepCycle / 0.58;
+      const offset = (-1.15 + p * 2.3) * outer;
+      ctx.save();
+      traceStar();
+      ctx.clip();
+      ctx.rotate(-0.55);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.fillRect(offset - outer * 0.22, -outer * 1.4, outer * 0.44, outer * 2.8);
+      ctx.restore();
+    }
+
+    // Crisp warm outline
     ctx.strokeStyle = '#B06A0C';
     ctx.lineWidth = Math.max(2, s * 0.055);
     ctx.lineJoin = 'round';
-    ctx.beginPath();
-    for (let i = 0; i < 10; i++) {
-      const r = i % 2 === 0 ? outer : inner;
-      const a = -Math.PI / 2 + (Math.PI * i) / 5;
-      const px = Math.cos(a) * r;
-      const py = Math.sin(a) * r;
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.fill();
+    traceStar();
     ctx.stroke();
 
     // Specular dot
     ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
     ctx.beginPath();
-    ctx.arc(-s * 0.07, -s * 0.08, s * 0.06, 0, Math.PI * 2);
+    ctx.arc(-s * 0.07, -s * 0.08, s * 0.055, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+
+    // 2 staggered twinkling 4-point mini-sparkles around star
+    const sp1 = 0.5 + 0.5 * Math.sin(t * 5.2 + cx * 0.07);
+    const sp2 = 0.5 + 0.5 * Math.sin(t * 5.2 + cx * 0.07 + 2.1);
+    if (sp1 > 0.25) {
+      this.drawSparkle4(ctx, cx - s * 0.36, cy - s * 0.26, s * 0.11 * sp1, '#FFFFFF');
+    }
+    if (sp2 > 0.25) {
+      this.drawSparkle4(ctx, cx + s * 0.35, cy + s * 0.22, s * 0.1 * sp2, '#FFF6B8');
+    }
     ctx.restore();
   }
 
@@ -1682,17 +1751,23 @@ export class StageRenderer {
     p: PlayerState,
     crown: EntityState | undefined,
     t: number,
+    isWon: boolean,
   ): void {
     ctx.save();
     // PlayerState.x,y is 1x1 tile top-left; feet sit on (p.y + 1.0) * s, center at (p.x + 0.5) * s
     const cx = (p.x + 0.5) * s;
-    const bottomY = (p.y + 1.0) * s;
+    const danceBounce = isWon ? -Math.abs(Math.sin(t * 7.5 + p.id * 0.9)) * s * 0.26 : 0;
+    const bottomY = (p.y + 1.0) * s + danceBounce;
 
     const isP2 = p.id === 1;
     const bodyColor = isP2 ? '#29B6C9' : '#39C05E';
     const bodyHi = isP2 ? '#59D5E6' : '#63DD80';
     const bellyColor = isP2 ? '#FFF8DE' : '#FFF6D6';
     const inkColor = isP2 ? '#144A54' : '#1B4332';
+
+    const isIdle = p.grounded && Math.abs(p.vx) < 0.25 && !isWon;
+    const blinkCycle = (t + p.id * 1.7) % 3.6;
+    const isBlinking = isIdle && blinkCycle < 0.14;
 
     // Speed-burst golden wind lines behind frog
     if (p.speedTicks > 0) {
@@ -1711,14 +1786,28 @@ export class StageRenderer {
 
     ctx.translate(cx, bottomY);
 
-    // Subtle airborne directional lean (joyful superhero leap like north_star_mockup.png!)
-    if (!p.grounded) {
+    // Joyful victory dance tilt OR subtle airborne directional lean
+    if (isWon) {
+      const danceTilt = Math.sin(t * 7.5 + p.id * 0.9) * 0.14;
+      ctx.rotate(danceTilt);
+    } else if (!p.grounded) {
       const lean = Math.max(-0.28, Math.min(0.28, p.vx * 0.045));
       ctx.rotate(lean);
     }
 
-    // Bottom-center squash and stretch
-    ctx.scale(p.squashX * p.facing, p.squashY);
+    // Bottom-center squash and stretch (+ gentle +/- 2.5% idle breathing)
+    let breathX = 1;
+    let breathY = 1;
+    if (isIdle) {
+      const breath = Math.sin(t * 2.6 + p.id * 1.4) * 0.025;
+      breathX = 1 + breath;
+      breathY = 1 - breath;
+    } else if (isWon) {
+      const hop = Math.abs(Math.sin(t * 7.5 + p.id * 0.9));
+      breathX = 1.05 - hop * 0.09;
+      breathY = 0.95 + hop * 0.1;
+    }
+    ctx.scale(p.squashX * breathX * p.facing, p.squashY * breathY);
 
     const lw = Math.max(2, s * 0.055);
     ctx.strokeStyle = inkColor;
@@ -1726,8 +1815,22 @@ export class StageRenderer {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    const airStretch = !p.grounded;
-    const walkPhase = p.grounded && Math.abs(p.vx) > 0.25 ? Math.sin(t * 18) : 0;
+    const airStretch = !p.grounded && !isWon;
+    const walkPhase = p.grounded && !isWon && Math.abs(p.vx) > 0.25 ? Math.sin(t * 18) : 0;
+
+    // Back waving arm during Victory Dance!
+    if (isWon) {
+      const backWave = Math.sin(t * 15 + p.id) * 0.32;
+      ctx.save();
+      ctx.translate(-s * 0.28, -s * 0.48);
+      ctx.rotate(-0.85 + backWave);
+      ctx.fillStyle = bodyColor;
+      ctx.beginPath();
+      ctx.ellipse(-s * 0.1, -s * 0.04, s * 0.15, s * 0.075, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Back leg + kicking webbed foot
     ctx.fillStyle = bodyColor;
@@ -1767,18 +1870,30 @@ export class StageRenderer {
     ctx.ellipse(0, -s * 0.38, s * 0.36, s * 0.33, 0, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Front reaching joyful arm (stretches forward mid-jump!)
+    // Front arm: raised waving during Victory Dance, reaching forward mid-air, cozy walk on ground
     ctx.fillStyle = bodyColor;
-    ctx.beginPath();
-    if (airStretch) {
-      ctx.ellipse(s * 0.34, -s * 0.44, s * 0.14, s * 0.075, -0.35, 0, Math.PI * 2);
+    if (isWon) {
+      const frontWave = Math.sin(t * 15 + p.id + Math.PI) * 0.34;
+      ctx.save();
+      ctx.translate(s * 0.28, -s * 0.48);
+      ctx.rotate(-0.85 + frontWave);
+      ctx.beginPath();
+      ctx.ellipse(s * 0.11, -s * 0.03, s * 0.15, s * 0.075, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     } else {
-      ctx.ellipse(s * 0.22 - walkPhase * s * 0.05, -s * 0.12, s * 0.14, s * 0.095, 0.15, 0, Math.PI * 2);
+      ctx.beginPath();
+      if (airStretch) {
+        ctx.ellipse(s * 0.34, -s * 0.44, s * 0.14, s * 0.075, -0.35, 0, Math.PI * 2);
+      } else {
+        ctx.ellipse(s * 0.22 - walkPhase * s * 0.05, -s * 0.12, s * 0.14, s * 0.095, 0.15, 0, Math.PI * 2);
+      }
+      ctx.fill();
+      ctx.stroke();
     }
-    ctx.fill();
-    ctx.stroke();
 
-    // Perched glossy white eyes on top of head
+    // Perched glossy eyes on top of head
     const eyeY = -s * 0.68;
     const eyes: ReadonlyArray<[number, number]> = [
       [-s * 0.11, eyeY],
@@ -1796,30 +1911,67 @@ export class StageRenderer {
     }
 
     for (const [ex, ey] of eyes) {
-      // Green eye socket bump
+      // Green/teal eye socket bump
       ctx.fillStyle = bodyColor;
       ctx.beginPath();
       ctx.arc(ex, ey, s * 0.155, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
-      // Glossy white sclera
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.arc(ex + s * 0.01, ey, s * 0.115, 0, Math.PI * 2);
-      ctx.fill();
+      if (isWon) {
+        // Happy ^ ^ smiling eyes!
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(ex + s * 0.01, ey, s * 0.115, 0, Math.PI * 2);
+        ctx.fill();
 
-      // Dark pupil
-      ctx.fillStyle = '#1B2A38';
-      ctx.beginPath();
-      ctx.arc(ex + s * (0.02 + lookX), ey + s * lookY, s * 0.058, 0, Math.PI * 2);
-      ctx.fill();
+        ctx.strokeStyle = inkColor;
+        ctx.lineWidth = Math.max(2, s * 0.052);
+        ctx.beginPath();
+        ctx.arc(ex + s * 0.01, ey + s * 0.03, s * 0.068, Math.PI * 1.15, Math.PI * 1.85);
+        ctx.stroke();
+        ctx.lineWidth = lw;
+      } else if (isBlinking) {
+        // Cute closed eyelid dome + curved lash line
+        ctx.fillStyle = bodyHi;
+        ctx.beginPath();
+        ctx.arc(ex, ey, s * 0.118, Math.PI, 0);
+        ctx.closePath();
+        ctx.fill();
 
-      // White specular glint dot
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.arc(ex - s * 0.015, ey - s * 0.035, s * 0.028, 0, Math.PI * 2);
-      ctx.fill();
+        ctx.strokeStyle = inkColor;
+        ctx.lineWidth = Math.max(1.9, s * 0.048);
+        ctx.beginPath();
+        ctx.arc(ex + s * 0.01, ey - s * 0.01, s * 0.078, Math.PI * 0.15, Math.PI * 0.85);
+        ctx.stroke();
+        ctx.lineWidth = lw;
+      } else {
+        // Glossy white sclera
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(ex + s * 0.01, ey, s * 0.115, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Dark pupil
+        ctx.fillStyle = '#1B2A38';
+        ctx.beginPath();
+        ctx.arc(ex + s * (0.02 + lookX), ey + s * lookY, s * 0.058, 0, Math.PI * 2);
+        ctx.fill();
+
+        // White specular glint dot
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(ex - s * 0.015, ey - s * 0.035, s * 0.028, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Floating golden celebration sparkle above head during Victory Dance
+    if (isWon) {
+      const sparkBob = Math.sin(t * 6.5 + p.id) * s * 0.06;
+      const sparkR = s * (0.12 + 0.03 * Math.sin(t * 9 + p.id));
+      this.drawSparkle4(ctx, s * 0.03, -s * 0.98 + sparkBob, sparkR, '#FFD43B');
+      this.drawSparkle4(ctx, s * 0.24, -s * 0.88 - sparkBob * 0.6, sparkR * 0.55, '#FFFFFF');
     }
 
     // P2 Sibling Frog tiny golden star forehead badge (colorblind-friendly!)
@@ -1828,15 +1980,15 @@ export class StageRenderer {
     }
 
     // Rosy cheek blush
-    ctx.fillStyle = 'rgba(255, 128, 144, 0.48)';
+    ctx.fillStyle = isWon ? 'rgba(255, 114, 134, 0.62)' : 'rgba(255, 128, 144, 0.48)';
     ctx.beginPath();
     ctx.ellipse(s * 0.2, -s * 0.44, s * 0.055, s * 0.035, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Expressive mouth (joyful open grin mid-air / speed, cozy smile on ground)
+    // Expressive mouth (joyful open grin during victory dance / mid-air / speed, cozy smile on ground)
     ctx.strokeStyle = inkColor;
     ctx.lineWidth = Math.max(1.8, s * 0.045);
-    if (airStretch || p.speedTicks > 0) {
+    if (isWon || airStretch || p.speedTicks > 0) {
       ctx.fillStyle = '#EA5B6E';
       ctx.beginPath();
       ctx.arc(s * 0.1, -s * 0.46, s * 0.1, 0, Math.PI);
@@ -1861,6 +2013,190 @@ export class StageRenderer {
     }
 
     ctx.restore();
+  }
+
+  /**
+   * 2P Half-Triggered BOTH_FROGS visual cue:
+   * Draws a pulsing radial countdown arc + twin-dot 1/2 badge around matching trigger object(s)
+   * when exactly ONE frog has checked in within BOTH_REACH_WINDOW_TICKS, plus a subtle
+   * pulsing halo ring around the waiting buddy frog.
+   */
+  private drawBothFrogsCue(
+    ctx: CanvasRenderingContext2D,
+    s: number,
+    stage: StageData,
+    sim: SimState,
+    t: number,
+  ): void {
+    const waitingFrogIds = new Set<0 | 1>();
+    const ruleCount = Math.min(stage.rules.length, LIMITS.MAX_RULES);
+
+    for (let ruleIdx = 0; ruleIdx < ruleCount; ruleIdx++) {
+      const rule = stage.rules[ruleIdx];
+      if (!rule || !rule.enabled || rule.subject !== RULE_SUBJECT.BOTH_FROGS) continue;
+
+      const t0 = sim.bothReachTimers[ruleIdx * 2] ?? -1;
+      const t1 = sim.bothReachTimers[ruleIdx * 2 + 1] ?? -1;
+      const p0Active = t0 >= 0 && sim.tick - t0 <= LIMITS.BOTH_REACH_WINDOW_TICKS;
+      const p1Active = t1 >= 0 && sim.tick - t1 <= LIMITS.BOTH_REACH_WINDOW_TICKS;
+      if (p0Active === p1Active) continue;
+
+      const checkedId: 0 | 1 = p0Active ? 0 : 1;
+      const waitingId: 0 | 1 = checkedId === 0 ? 1 : 0;
+      const checkedTick = p0Active ? t0 : t1;
+      const remaining = Math.max(
+        0,
+        Math.min(1, 1 - (sim.tick - checkedTick) / LIMITS.BOTH_REACH_WINDOW_TICKS),
+      );
+      const checkedColor = checkedId === 0 ? '#39C05E' : '#29B6C9';
+      const waitingColor = waitingId === 0 ? '#39C05E' : '#29B6C9';
+      const checkedFrog = sim.players[checkedId];
+
+      waitingFrogIds.add(waitingId);
+
+      const targets = this.findTriggerCueTargets(stage, sim, rule.trigger, checkedFrog);
+      const pulse = 1 + 0.06 * Math.sin(t * 9);
+
+      for (const target of targets) {
+        const tx = target.x * s;
+        const ty = target.y * s;
+        const r = s * 0.62 * pulse;
+
+        ctx.save();
+        // Soft cream backing ring
+        ctx.strokeStyle = 'rgba(255, 251, 242, 0.75)';
+        ctx.lineWidth = Math.max(4, s * 0.11);
+        ctx.beginPath();
+        ctx.arc(tx, ty, r, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Pulsing radial countdown arc in checked-in frog's color
+        ctx.strokeStyle = checkedColor;
+        ctx.lineWidth = Math.max(3, s * 0.085);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(tx, ty, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * remaining);
+        ctx.stroke();
+
+        // Twin-dot 1/2 pill badge right above the trigger
+        const badgeW = s * 0.72;
+        const badgeH = s * 0.34;
+        const bx = tx - badgeW * 0.5;
+        const by = Math.max(4, ty - r - badgeH - s * 0.08);
+        ctx.fillStyle = '#FFFBF2';
+        ctx.strokeStyle = '#24303F';
+        ctx.lineWidth = Math.max(1.5, s * 0.04);
+        this.roundedRectPath(ctx, bx, by, badgeW, badgeH, badgeH * 0.5, badgeH * 0.5, badgeH * 0.5, badgeH * 0.5);
+        ctx.fill();
+        ctx.stroke();
+
+        const dotR = badgeH * 0.28;
+        const dotY = by + badgeH * 0.5;
+        const leftDotX = tx - badgeW * 0.21;
+        const rightDotX = tx + badgeW * 0.21;
+
+        // P1 dot (left) & P2 dot (right)
+        const dots: ReadonlyArray<{ x: number; filled: boolean; color: string }> = [
+          { x: leftDotX, filled: checkedId === 0, color: '#39C05E' },
+          { x: rightDotX, filled: checkedId === 1, color: '#29B6C9' },
+        ];
+        for (const d of dots) {
+          if (d.filled) {
+            ctx.fillStyle = d.color;
+            ctx.beginPath();
+            ctx.arc(d.x, dotY, dotR, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            ctx.strokeStyle = waitingColor;
+            ctx.lineWidth = Math.max(1.6, s * 0.045);
+            ctx.globalAlpha = 0.55 + 0.45 * Math.abs(Math.sin(t * 7));
+            ctx.beginPath();
+            ctx.arc(d.x, dotY, dotR * 0.9, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.globalAlpha = 1;
+          }
+        }
+
+        ctx.restore();
+      }
+    }
+
+    // Subtle pulsing ring halo around the waiting buddy frog
+    for (const waitingId of waitingFrogIds) {
+      const wf = sim.players[waitingId];
+      if (!wf) continue;
+      const color = waitingId === 0 ? '#39C05E' : '#29B6C9';
+      const fx = (wf.x + 0.5) * s;
+      const fy = (wf.y + 0.52) * s;
+      const pulse = 0.5 + 0.5 * Math.sin(t * 8);
+      const r = s * (0.58 + pulse * 0.14);
+
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.35 + pulse * 0.45;
+      ctx.lineWidth = Math.max(2.4, s * 0.065);
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(fx, fy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private findTriggerCueTargets(
+    stage: StageData,
+    sim: SimState,
+    trigger: RuleTrigger,
+    checkedFrog: PlayerState | undefined,
+  ): Array<{ x: number; y: number }> {
+    const out: Array<{ x: number; y: number }> = [];
+    const matchEntKind = (kind: ActorKind): boolean => {
+      switch (trigger) {
+        case RULE_TRIGGER.CROWN:
+          return kind === ACTOR.CROWN;
+        case RULE_TRIGGER.STAR:
+          return kind === ACTOR.STAR;
+        case RULE_TRIGGER.SPRING:
+          return kind === ACTOR.SPRING;
+        case RULE_TRIGGER.CHILI:
+          return kind === ACTOR.CHILI;
+        case RULE_TRIGGER.PORTAL:
+          return kind === ACTOR.PORTAL_A || kind === ACTOR.PORTAL_B;
+        default:
+          return false;
+      }
+    };
+
+    for (const ent of sim.entities) {
+      if (ent.active && matchEntKind(ent.kind)) {
+        out.push({ x: ent.x + 0.5, y: ent.y + 0.5 });
+      }
+    }
+    if (out.length > 0) return out;
+
+    if (trigger === RULE_TRIGGER.BUDDY && checkedFrog) {
+      return [{ x: checkedFrog.x + 0.5, y: checkedFrog.y + 0.5 }];
+    }
+
+    if ((trigger === RULE_TRIGGER.CRATE || trigger === RULE_TRIGGER.SPIKE) && checkedFrog) {
+      const targetTile = trigger === RULE_TRIGGER.CRATE ? TILE.CRATE : TILE.SPIKE;
+      let bestDist = Infinity;
+      let bestPos: { x: number; y: number } | null = null;
+      for (let gy = 0; gy < GRID_H; gy++) {
+        for (let gx = 0; gx < GRID_W; gx++) {
+          if (this.getTile(stage, gx, gy) === targetTile) {
+            const d = Math.hypot(gx - checkedFrog.x, gy - checkedFrog.y);
+            if (d < bestDist) {
+              bestDist = d;
+              bestPos = { x: gx + 0.5, y: gy + 0.5 };
+            }
+          }
+        }
+      }
+      if (bestPos) return [bestPos];
+    }
+
+    return out;
   }
 
   private drawParticles(ctx: CanvasRenderingContext2D, s: number): void {
@@ -1953,6 +2289,23 @@ export class StageRenderer {
       }
     }
 
+    // Live Dotted Spring-Arc Preview for every placed Spring (alpha 0.45)
+    const hoverIsSpring =
+      hoverCell !== null && tool.kind === 'actor' && tool.actor === ACTOR.SPRING;
+    for (const a of stage.actors) {
+      if (a.kind === ACTOR.SPRING) {
+        if (hoverIsSpring && hoverCell && hoverCell.gx === a.gx && hoverCell.gy === a.gy) {
+          continue;
+        }
+        this.drawSpringArcPreview(ctx, s, stage, a.gx, a.gy, 0.45, t);
+      }
+    }
+
+    // Live Dotted Spring-Arc Preview for hovered Spring ghost (alpha 0.72)
+    if (hoverIsSpring && hoverCell) {
+      this.drawSpringArcPreview(ctx, s, stage, hoverCell.gx, hoverCell.gy, 0.72, t);
+    }
+
     // Hover cell ghost preview
     if (hoverCell) {
       const hx = hoverCell.gx * s;
@@ -2022,6 +2375,84 @@ export class StageRenderer {
           }
         }
       }
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Edit-mode live dotted spring parabola preview:
+   * Traces core BOING physics (vx = dir * 9.2, vy = -12.6, g = 18.5) toward Crown (default +1),
+   * clipping cleanly at solid tiles or stage bounds.
+   */
+  private drawSpringArcPreview(
+    ctx: CanvasRenderingContext2D,
+    s: number,
+    stage: StageData,
+    springGx: number,
+    springGy: number,
+    alpha: number,
+    t: number,
+  ): void {
+    const crown = stage.actors.find((a) => a.kind === ACTOR.CROWN);
+    const dir = crown && crown.gx < springGx ? -1 : 1;
+    const x0 = springGx + 0.5;
+    const y0 = springGy + 0.45;
+    const vx = dir * 9.2;
+    const vy0 = -12.6;
+    const g = 18.5;
+
+    const isSolid = (tile: TileId): boolean =>
+      tile === TILE.GRASS || tile === TILE.DIRT || tile === TILE.CRATE || tile === TILE.SPIKE;
+
+    // Fine-sample flight time until hitting solid tile or stage bounds
+    let maxTau = 1.55;
+    for (let tau = 0.02; tau <= maxTau; tau += 0.015) {
+      const px = x0 + vx * tau;
+      const py = y0 + vy0 * tau + 0.5 * g * tau * tau;
+      if (px < 0.05 || px > GRID_W - 0.05 || py > GRID_H - 0.05) {
+        maxTau = tau;
+        break;
+      }
+      if (tau > 0.06 && py >= 0 && py < GRID_H) {
+        const gx = Math.floor(px);
+        const gy = Math.floor(py);
+        if (isSolid(this.getTile(stage, gx, gy))) {
+          maxTau = tau;
+          break;
+        }
+      }
+    }
+
+    ctx.save();
+    const dotCount = 18;
+    const stepSec = 0.078;
+    const phase = (t * 2.2) % 1;
+
+    for (let i = 0; i < dotCount; i++) {
+      const tau = (i + phase) * stepSec;
+      if (tau > maxTau) break;
+      const px = x0 + vx * tau;
+      const py = y0 + vy0 * tau + 0.5 * g * tau * tau;
+      if (py < -0.25) continue;
+
+      const progress = i / dotCount;
+      const fade = Math.max(0.22, 1 - progress * 0.7);
+      const radius = (2.6 + (1 - progress) * 1.4) * (s / 44);
+      const isGold = i % 2 === 1;
+
+      // Soft dark rim for readability over bright clouds/sky
+      ctx.globalAlpha = alpha * fade * 0.28;
+      ctx.fillStyle = '#24303F';
+      ctx.beginPath();
+      ctx.arc(px * s, py * s + 0.8, radius + 0.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Alternating crisp white & warm gold dots
+      ctx.globalAlpha = alpha * fade;
+      ctx.fillStyle = isGold ? '#FFD644' : '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(px * s, py * s, radius, 0, Math.PI * 2);
+      ctx.fill();
     }
     ctx.restore();
   }

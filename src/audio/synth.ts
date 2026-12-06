@@ -5,7 +5,9 @@ const MUTE_STORAGE_KEY = 'paperboing_muted';
 // Warm C-major pentatonic scale frequencies (Hz)
 const PENTATONIC_SPARK = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5] as const;
 
-const SFX_PRIORITY: Record<SfxId, number> = {
+export type ToySfxId = SfxId | 'cardFlip' | 'diceRattle';
+
+const SFX_PRIORITY: Record<ToySfxId, number> = {
   win: 10,
   scanOk: 9,
   scanErr: 9,
@@ -15,13 +17,15 @@ const SFX_PRIORITY: Record<SfxId, number> = {
   shakePop: 7,
   spark: 6,
   crumble: 5,
+  diceRattle: 5,
   jump: 4,
+  cardFlip: 4,
   stamp: 3,
   uiPop: 2,
   step: 1,
 };
 
-const EVENT_COOLDOWN_MS: Record<SfxId, number> = {
+const EVENT_COOLDOWN_MS: Record<ToySfxId, number> = {
   step: 90,
   jump: 60,
   boing: 70,
@@ -35,6 +39,8 @@ const EVENT_COOLDOWN_MS: Record<SfxId, number> = {
   uiPop: 30,
   scanOk: 150,
   scanErr: 150,
+  cardFlip: 60,
+  diceRattle: 120,
 };
 
 const MAX_EVENTS_PER_BATCH = 4;
@@ -144,7 +150,7 @@ export class ToySynth {
   private stepParity = 0;
   private sparkStreak = 0;
   private lastSparkTimeMs = 0;
-  private lastEventTimeMs: Partial<Record<SfxId, number>> = {};
+  private lastEventTimeMs: Partial<Record<ToySfxId, number>> = {};
 
   constructor(audioContext?: AudioContextLike) {
     this.muted = readPersistedMute();
@@ -220,7 +226,7 @@ export class ToySynth {
     return this.muted;
   }
 
-  play(sound: SfxId, pitch?: number): void {
+  play(sound: ToySfxId, pitch?: number): void {
     if (this.muted) return;
     const ctx = this.ensureContext();
     if (!ctx) return;
@@ -232,7 +238,7 @@ export class ToySynth {
   playEvents(events: readonly SimEvent[]): void {
     if (this.muted || events.length === 0) return;
 
-    const sfxEvents: Array<{ sound: SfxId; pitch?: number }> = [];
+    const sfxEvents: Array<{ sound: ToySfxId; pitch?: number }> = [];
     for (let i = 0; i < events.length; i++) {
       const ev = events[i];
       if (ev && ev.type === 'sfx') {
@@ -249,9 +255,10 @@ export class ToySynth {
     sfxEvents.sort((a, b) => SFX_PRIORITY[b.sound] - SFX_PRIORITY[a.sound]);
 
     const nowMs = Date.now();
-    const seenInBatch = new Map<SfxId, number>();
+    const seenInBatch = new Map<ToySfxId, number>();
     let playedCount = 0;
     let sparkStaggerIndex = 0;
+    let boingStaggerIndex = 0;
 
     for (let i = 0; i < sfxEvents.length; i++) {
       if (playedCount >= MAX_EVENTS_PER_BATCH) break;
@@ -259,7 +266,7 @@ export class ToySynth {
       if (!item) continue;
 
       const batchCount = seenInBatch.get(item.sound) ?? 0;
-      const maxInBatch = item.sound === 'spark' ? 2 : 1;
+      const maxInBatch = item.sound === 'spark' || item.sound === 'boing' ? 2 : 1;
       if (batchCount >= maxInBatch) continue;
 
       const lastMs = this.lastEventTimeMs[item.sound];
@@ -268,9 +275,13 @@ export class ToySynth {
         continue;
       }
 
-      const staggerSec = item.sound === 'spark' ? sparkStaggerIndex * 0.05 : 0;
+      let staggerSec = 0;
       if (item.sound === 'spark') {
+        staggerSec = sparkStaggerIndex * 0.05;
         sparkStaggerIndex++;
+      } else if (item.sound === 'boing') {
+        staggerSec = boingStaggerIndex * 0.025;
+        boingStaggerIndex++;
       }
 
       this.scheduleSound(ctx, item.sound, ctx.currentTime + staggerSec, item.pitch);
@@ -407,7 +418,7 @@ export class ToySynth {
 
   private scheduleSound(
     ctx: AudioContextLike,
-    sound: SfxId,
+    sound: ToySfxId,
     t: number,
     pitch?: number,
   ): void {
@@ -670,60 +681,75 @@ export class ToySynth {
       }
 
       case 'win': {
-        // Joyful toy glockenspiel/marimba fanfare (C5-E5-G5-C6) + soft confetti flutter
+        // Joyful warm wooden marimba + glockenspiel ascending fanfare (C5-E5-G5-B5-C6)
         const fanfare = [
-          { freq: 523.25, offset: 0.0, dur: 0.18 },
-          { freq: 659.25, offset: 0.09, dur: 0.18 },
-          { freq: 783.99, offset: 0.18, dur: 0.2 },
-          { freq: 1046.5, offset: 0.28, dur: 0.44 },
+          { freq: 523.25, offset: 0.0, dur: 0.16 },
+          { freq: 659.25, offset: 0.075, dur: 0.16 },
+          { freq: 783.99, offset: 0.15, dur: 0.16 },
+          { freq: 987.77, offset: 0.225, dur: 0.15 },
+          { freq: 1046.5, offset: 0.3, dur: 0.46 },
         ];
         for (let i = 0; i < fanfare.length; i++) {
           const n = fanfare[i];
           if (!n) continue;
           const nt = t + n.offset;
           const f = n.freq * mult;
+          // Pure marimba fundamental
           this.playTone(ctx, {
             type: 'sine',
             startTime: nt,
             duration: n.dur,
             startFreq: f,
             endFreq: f,
-            peakGain: 0.2,
-            attack: 0.005,
-            cutoffHz: 3800,
+            peakGain: 0.19,
+            attack: 0.004,
+            cutoffHz: 3600,
           });
+          // Rich wooden marimba body
+          this.playTone(ctx, {
+            type: 'triangle',
+            startTime: nt,
+            duration: Math.min(0.065, n.dur * 0.4),
+            startFreq: f * 0.5,
+            endFreq: f * 0.5,
+            peakGain: 0.085,
+            attack: 0.002,
+            cutoffHz: 1600,
+          });
+          // Bright glockenspiel harmonic shimmer
           this.playTone(ctx, {
             type: 'triangle',
             startTime: nt,
             duration: Math.min(0.14, n.dur * 0.55),
             startFreq: f * 2,
             endFreq: f * 2,
-            peakGain: 0.075,
+            peakGain: 0.07,
             attack: 0.003,
-            cutoffHz: 4200,
+            cutoffHz: 4400,
           });
         }
-        // Warm final C-major chord undertone
-        this.playTone(ctx, {
-          type: 'sine',
-          startTime: t + 0.28,
-          duration: 0.42,
-          startFreq: 523.25 * mult,
-          endFreq: 523.25 * mult,
-          peakGain: 0.1,
-          attack: 0.01,
-        });
-        this.playTone(ctx, {
-          type: 'sine',
-          startTime: t + 0.28,
-          duration: 0.42,
-          startFreq: 659.25 * mult,
-          endFreq: 659.25 * mult,
-          peakGain: 0.09,
-          attack: 0.01,
-        });
+        // Final warm C-major triad (C5-E5-G5)
+        const triad = [
+          { freq: 523.25, gain: 0.095 },
+          { freq: 659.25, gain: 0.085 },
+          { freq: 783.99, gain: 0.08 },
+        ];
+        for (let i = 0; i < triad.length; i++) {
+          const note = triad[i];
+          if (!note) continue;
+          this.playTone(ctx, {
+            type: 'sine',
+            startTime: t + 0.3,
+            duration: 0.44,
+            startFreq: note.freq * mult,
+            endFreq: note.freq * mult,
+            peakGain: note.gain,
+            attack: 0.01,
+            cutoffHz: 3200,
+          });
+        }
         // Soft paper-confetti flutter
-        this.playNoiseBurst(ctx, t + 0.26, 0.22, 0.085, 2800);
+        this.playNoiseBurst(ctx, t + 0.28, 0.24, 0.085, 2800);
         break;
       }
 
@@ -831,6 +857,59 @@ export class ToySynth {
           attack: 0.006,
           cutoffHz: 1000,
         });
+        break;
+      }
+
+      case 'cardFlip': {
+        // Soft paper-card swish (0.09s @ 2600Hz) + crisp card-edge snap (680 -> 320Hz, 0.03s)
+        this.playNoiseBurst(ctx, t, 0.09, 0.13, 2600);
+        this.playTone(ctx, {
+          type: 'triangle',
+          startTime: t + 0.025,
+          duration: 0.03,
+          startFreq: 680 * mult,
+          endFreq: 320 * mult,
+          peakGain: 0.15,
+          attack: 0.002,
+          cutoffHz: 2600,
+        });
+        break;
+      }
+
+      case 'diceRattle': {
+        // 4 rapid playful wooden dice tumbles over 0.19s with crisp overtones
+        const tumbles = [
+          { freq: 520, offset: 0.0 },
+          { freq: 640, offset: 0.048 },
+          { freq: 480, offset: 0.098 },
+          { freq: 740, offset: 0.15 },
+        ];
+        for (let i = 0; i < tumbles.length; i++) {
+          const item = tumbles[i];
+          if (!item) continue;
+          const nt = t + item.offset;
+          const f = item.freq * mult;
+          this.playTone(ctx, {
+            type: 'triangle',
+            startTime: nt,
+            duration: 0.038,
+            startFreq: f,
+            endFreq: f * 0.72,
+            peakGain: 0.15,
+            attack: 0.002,
+            cutoffHz: 2200,
+          });
+          this.playTone(ctx, {
+            type: 'sine',
+            startTime: nt,
+            duration: 0.024,
+            startFreq: f * 1.9,
+            endFreq: f * 1.5,
+            peakGain: 0.055,
+            attack: 0.001,
+            cutoffHz: 3400,
+          });
+        }
         break;
       }
     }

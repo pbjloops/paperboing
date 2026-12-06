@@ -1,9 +1,21 @@
-const CACHE_NAME = 'paperboing-v0.1';
-const CORE_ASSETS = ['./', './index.html', './manifest.webmanifest', './icon.svg'];
+const CACHE_PREFIX = 'paperboing-';
+const CACHE_NAME = /*__CACHE_NAME__*/ 'paperboing-v2-dev' /*__END_CACHE_NAME__*/;
+const PRECACHE_URLS = /*__PRECACHE_URLS__*/ [
+  './',
+  './index.html',
+  './manifest.webmanifest',
+  './icon.svg',
+  './apple-touch-icon.png',
+  './icon-192.png',
+  './icon-512.png',
+] /*__END_PRECACHE_URLS__*/;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(CORE_ASSETS)).then(() => self.skipWaiting()),
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(PRECACHE_URLS))
+      .then(() => self.skipWaiting()),
   );
 });
 
@@ -11,7 +23,13 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
+            .map((key) => caches.delete(key)),
+        ),
+      )
       .then(() => self.clients.claim()),
   );
 });
@@ -19,19 +37,57 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
+
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.endsWith('/sw.js')) return;
 
+  // Offline-first navigation (fixes iOS Home-Screen relaunch in Airplane Mode)
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      caches.open(CACHE_NAME).then((cache) =>
+        cache.match('./index.html', { ignoreSearch: true }).then((cachedIndex) => {
+          if (cachedIndex) return cachedIndex;
+          return caches.match(req, { ignoreSearch: true }).then((cachedReq) => {
+            if (cachedReq) return cachedReq;
+            return fetch(req)
+              .then((res) => {
+                if (res.ok && res.type === 'basic') {
+                  cache.put('./index.html', res.clone());
+                }
+                return res;
+              })
+              .catch(() =>
+                cache
+                  .match('./')
+                  .then(
+                    (rootRes) =>
+                      rootRes ||
+                      new Response('Offline', {
+                        status: 503,
+                        headers: { 'Content-Type': 'text/plain' },
+                      }),
+                  ),
+              );
+          });
+        }),
+      ),
+    );
+    return;
+  }
+
+  // Cache-first for same-origin static assets
   event.respondWith(
-    caches.match(req).then((cached) => {
-      if (cached) return cached;
-      return fetch(req).then((res) => {
-        if (res.ok && res.type === 'basic') {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
-        }
-        return res;
-      });
-    }),
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.match(req).then((cached) => {
+        if (cached) return cached;
+        return fetch(req).then((res) => {
+          if (res.ok && res.type === 'basic') {
+            cache.put(req, res.clone());
+          }
+          return res;
+        });
+      }),
+    ),
   );
 });

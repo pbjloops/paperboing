@@ -184,7 +184,7 @@ function executeAction(
       }
 
       state.events.push(
-        { type: 'sfx', sound: 'boing' },
+        { type: 'sfx', sound: 'boing', ...(player.id === 1 ? { pitch: 1.22 } : {}) },
         {
           type: 'fx',
           kind: 'boingLines',

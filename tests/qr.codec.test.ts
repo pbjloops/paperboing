@@ -8,6 +8,7 @@ import {
   encodeStage,
 } from '../src/core/codec';
 import { encodeQrMatrix } from '../src/core/qr';
+import { STARTER_PACK, STARTER_STAGES } from '../src/core/presets';
 import {
   ACTOR,
   GRID_H,
@@ -37,6 +38,7 @@ import {
   decodeQrFromImageData,
   startCameraScan,
 } from '../src/qr/scanner';
+import { encodeCameraUrl } from '../src/qr/urlCodec';
 
 type JsQrFn = typeof jsQRImport;
 const jsQR: JsQrFn =
@@ -390,6 +392,125 @@ describe('PaperBoing Binary v1 Stage Codec & Budget Limits', () => {
       actors: [{ kind: ACTOR.FROG1, gx: 0, gy: 10, param: 0 }],
     };
     expect(encodeStage(badActorGy)).toEqual({ ok: false, code: 'INVALID_DATA' });
+  });
+});
+
+describe('Frozen v0.1 Golden PB1: Backwards Compatibility Fixtures', () => {
+  const V01_GOLDEN_FIXTURES = [
+    {
+      index: 0,
+      name: 'Spring Crown',
+      expectedBytes: 42,
+      expectedChars: 67,
+      expectedVersion: 4,
+      qrText: 'PB1:112 O4CZC--3 J4M60Q60*Q8Y49N00812-24488676F8GW9I800A60FD00+0JPV',
+    },
+    {
+      index: 1,
+      name: 'Chili Dash',
+      expectedBytes: 49,
+      expectedChars: 78,
+      expectedVersion: 4,
+      qrText: 'PB1:4728 4%OP2.3F81%0098D321CEPN01NZ2-Z0B$4SYAU EG%IX/G$.ST25R49P01Y5BU6D%13S1',
+    },
+    {
+      index: 2,
+      name: 'Portal Buddies',
+      expectedBytes: 54,
+      expectedChars: 85,
+      expectedVersion: 4,
+      qrText:
+        'PB1:Z12A$63/5G-3MVSY$S7-1+00OW8$49N00+12C3438C.7EP4658AY54%76Z88VT00+0B72800/H0FD0XOU',
+    },
+  ] as const;
+
+  for (const fixture of V01_GOLDEN_FIXTURES) {
+    it(`decodes v0.1 Golden "${fixture.name}", re-encodes bit-identically, and round-trips QR V${fixture.expectedVersion}-M`, () => {
+      expect(fixture.qrText.length).toBe(fixture.expectedChars);
+
+      const decoded = decodeStage(fixture.qrText);
+      expect(decoded.ok).toBe(true);
+      if (!decoded.ok) return;
+
+      expect(decoded.rawBytes).toBe(fixture.expectedBytes);
+      expect(decoded.qrChars).toBe(fixture.expectedChars);
+
+      // Exact match against current built-in starter stage
+      const starter = STARTER_STAGES[fixture.index];
+      expect(starter).toBeDefined();
+      if (starter) {
+        expectStagesEqual(decoded.stage, starter);
+      }
+
+      // Bit-identical re-encode backwards compatibility
+      const reencoded = encodeStage(decoded.stage);
+      expect(reencoded.ok).toBe(true);
+      if (!reencoded.ok) return;
+      expect(reencoded.qrText).toBe(fixture.qrText);
+      expect(reencoded.byteLength).toBe(fixture.expectedBytes);
+      expect(reencoded.qrChars).toBe(fixture.expectedChars);
+
+      // QR ECC M Alphanumeric matrix & pixel-level jsQR scan round-trip
+      const matrix = encodeQrMatrix(fixture.qrText);
+      expect(matrix.version).toBe(fixture.expectedVersion);
+      expect(matrix.size).toBe(17 + 4 * fixture.expectedVersion);
+
+      const rgba = renderQrToRgba(matrix, { quietZone: 4, scale: 5 });
+      const scan = decodeQrFromImageData(rgba.data, rgba.width, rgba.height);
+      expect(scan.ok).toBe(true);
+      if (!scan.ok) return;
+      expect(scan.qrText).toBe(fixture.qrText);
+      expectStagesEqual(scan.stage, decoded.stage);
+    });
+  }
+});
+
+describe('Wave 3 8-Level Starter Pack QR & Camera Link Round-Trip Audit', () => {
+  it('encodes all 8 STARTER_PACK levels <= 160 QR chars (V<=7-M) and round-trips both Offline & Camera Link QR', () => {
+    expect(STARTER_PACK.length).toBe(8);
+    const sampleBase = 'https://paperboing.example/play/';
+
+    for (let i = 0; i < STARTER_PACK.length; i++) {
+      const stage = STARTER_PACK[i]!;
+      const enc = encodeStage(stage);
+      expect(enc.ok, `STARTER_PACK[${i}] encodeStage`).toBe(true);
+      if (!enc.ok) continue;
+
+      expect(enc.qrChars, `STARTER_PACK[${i}] <= 160 QR chars`).toBeLessThanOrEqual(
+        LIMITS.STARTER_TARGET_CHARS,
+      );
+
+      // 1. Pure Offline PB1: Alphanumeric QR V<=7-M -> RGBA -> decodeQrFromImageData
+      const offlineMatrix = encodeQrMatrix(enc.qrText);
+      expect(offlineMatrix.version, `STARTER_PACK[${i}] offline V<=7-M`).toBeLessThanOrEqual(7);
+      const offlineRgba = renderQrToRgba(offlineMatrix, { quietZone: 4, scale: 5 });
+      const offlineScan = decodeQrFromImageData(
+        offlineRgba.data,
+        offlineRgba.width,
+        offlineRgba.height,
+      );
+      expect(offlineScan.ok, `STARTER_PACK[${i}] offline scan`).toBe(true);
+      if (offlineScan.ok) {
+        expect(offlineScan.qrText).toBe(enc.qrText);
+        expectStagesEqual(offlineScan.stage, stage);
+      }
+
+      // 2. Camera Link URL-wrapped QR -> RGBA -> decodeQrFromImageData -> canonical raw PB1:
+      const camRes = encodeCameraUrl(enc.qrText, sampleBase);
+      expect(camRes.ok, `STARTER_PACK[${i}] encodeCameraUrl`).toBe(true);
+      if (!camRes.ok) continue;
+      expect(camRes.url.startsWith(`${sampleBase}#PB1:`)).toBe(true);
+
+      const camMatrix = encodeQrMatrix(camRes.url);
+      expect(camMatrix.version, `STARTER_PACK[${i}] camera link V<=10-M`).toBeLessThanOrEqual(10);
+      const camRgba = renderQrToRgba(camMatrix, { quietZone: 4, scale: 5 });
+      const camScan = decodeQrFromImageData(camRgba.data, camRgba.width, camRgba.height);
+      expect(camScan.ok, `STARTER_PACK[${i}] camera link scan`).toBe(true);
+      if (camScan.ok) {
+        expect(camScan.qrText).toBe(enc.qrText);
+        expectStagesEqual(camScan.stage, stage);
+      }
+    }
   });
 });
 

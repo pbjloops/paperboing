@@ -1,0 +1,809 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { INPUT } from '../src/core/types';
+import { InputManager } from '../src/ui/input';
+import {
+  TouchControls,
+  createPortraitGuard,
+  installTouchGestureGuards,
+} from '../src/ui/touchControls';
+
+const ROOT_DIR = path.resolve(import.meta.dirname, '..');
+const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
+const INDEX_HTML = path.join(ROOT_DIR, 'index.html');
+const TOUCH_CSS = path.join(ROOT_DIR, 'src/styles/touch.css');
+
+// ---------------------------------------------------------------------------
+// Minimal Pure-TS DOM / Window / Storage Harness (Node Vitest environment)
+// ---------------------------------------------------------------------------
+
+type EventHandler = (event: unknown) => void;
+
+class MockClassList {
+  private readonly set = new Set<string>();
+
+  public setFromString(raw: string): void {
+    this.set.clear();
+    for (const token of raw.split(/\s+/)) {
+      if (token) this.set.add(token);
+    }
+  }
+
+  public add(...tokens: string[]): void {
+    for (const t of tokens) this.set.add(t);
+  }
+
+  public remove(...tokens: string[]): void {
+    for (const t of tokens) this.set.delete(t);
+  }
+
+  public toggle(token: string, force?: boolean): boolean {
+    if (force === true) {
+      this.set.add(token);
+      return true;
+    }
+    if (force === false) {
+      this.set.delete(token);
+      return false;
+    }
+    if (this.set.has(token)) {
+      this.set.delete(token);
+      return false;
+    }
+    this.set.add(token);
+    return true;
+  }
+
+  public contains(token: string): boolean {
+    return this.set.has(token);
+  }
+}
+
+class MockElement {
+  public readonly tagName: string;
+  public readonly classList = new MockClassList();
+  public readonly children: MockElement[] = [];
+  public readonly attributes = new Map<string, string>();
+  public readonly listeners = new Map<string, Set<EventHandler>>();
+  public parentNode: MockElement | null = null;
+  public innerHTML = '';
+  public textContent = '';
+  public type = '';
+  public capturedPointers: number[] = [];
+  public throwOnCapture = false;
+  public getBoundingClientRect?: () => { left: number; width: number; top: number; height: number };
+
+  constructor(tagName: string) {
+    this.tagName = tagName.toUpperCase();
+  }
+
+  public get className(): string {
+    return '';
+  }
+
+  public set className(val: string) {
+    this.classList.setFromString(val);
+  }
+
+  public appendChild(child: MockElement): MockElement {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  public remove(): void {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) this.parentNode.children.splice(idx, 1);
+    this.parentNode = null;
+  }
+
+  public setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+  }
+
+  public getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  public addEventListener(type: string, fn: EventHandler): void {
+    let bucket = this.listeners.get(type);
+    if (!bucket) {
+      bucket = new Set();
+      this.listeners.set(type, bucket);
+    }
+    bucket.add(fn);
+  }
+
+  public removeEventListener(type: string, fn: EventHandler): void {
+    this.listeners.get(type)?.delete(fn);
+  }
+
+  public dispatch(type: string, event: Record<string, unknown>): void {
+    const payload = {
+      type,
+      currentTarget: this,
+      target: this,
+      preventDefault: () => {},
+      stopPropagation: () => {},
+      ...event,
+    };
+    for (const fn of this.listeners.get(type) ?? []) {
+      fn(payload);
+    }
+  }
+
+  public setPointerCapture(pointerId: number): void {
+    if (this.throwOnCapture) {
+      throw new Error('Synthetic pointer capture unsupported');
+    }
+    this.capturedPointers.push(pointerId);
+  }
+
+  public closest(selector: string): MockElement | null {
+    if (selector.startsWith('.')) {
+      const cls = selector.slice(1);
+      let cur: MockElement | null = this;
+      while (cur) {
+        if (cur.classList.contains(cls)) return cur;
+        cur = cur.parentNode;
+      }
+    }
+    return null;
+  }
+
+  public findByClass(cls: string): MockElement | null {
+    if (this.classList.contains(cls)) return this;
+    for (const child of this.children) {
+      const found = child.findByClass(cls);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  public findByTestId(testId: string): MockElement | null {
+    if (this.attributes.get('data-testid') === testId) return this;
+    for (const child of this.children) {
+      const found = child.findByTestId(testId);
+      if (found) return found;
+    }
+    return null;
+  }
+}
+
+interface MockBrowserEnv {
+  windowListeners: Map<string, Set<EventHandler>>;
+  docListeners: Map<string, Set<EventHandler>>;
+  storage: Map<string, string>;
+  setElementFromPoint: (fn: (x: number, y: number) => MockElement | null) => void;
+  setVisibilityState: (state: 'visible' | 'hidden') => void;
+  setViewport: (width: number, height: number) => void;
+  dispatchWindow: (type: string, event?: Record<string, unknown>) => void;
+  dispatchDocument: (type: string, event?: Record<string, unknown>) => void;
+  cleanup: () => void;
+}
+
+function installMockBrowser(opts?: {
+  coarse?: boolean;
+  maxTouchPoints?: number;
+  innerWidth?: number;
+  innerHeight?: number;
+}): MockBrowserEnv {
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const prevDocument = (globalThis as Record<string, unknown>).document;
+  const prevNavigator = (globalThis as Record<string, unknown>).navigator;
+  const prevLocalStorage = (globalThis as Record<string, unknown>).localStorage;
+
+  const windowListeners = new Map<string, Set<EventHandler>>();
+  const docListeners = new Map<string, Set<EventHandler>>();
+  const storage = new Map<string, string>();
+  let elementFromPointFn: (x: number, y: number) => MockElement | null = () => null;
+  let visibilityState: 'visible' | 'hidden' = 'visible';
+  let innerWidth = opts?.innerWidth ?? 1280;
+  let innerHeight = opts?.innerHeight ?? 720;
+
+  const mockWindow = {
+    get innerWidth() {
+      return innerWidth;
+    },
+    get innerHeight() {
+      return innerHeight;
+    },
+    addEventListener(type: string, fn: EventHandler) {
+      let bucket = windowListeners.get(type);
+      if (!bucket) {
+        bucket = new Set();
+        windowListeners.set(type, bucket);
+      }
+      bucket.add(fn);
+    },
+    removeEventListener(type: string, fn: EventHandler) {
+      windowListeners.get(type)?.delete(fn);
+    },
+    matchMedia(query: string) {
+      return { matches: query === '(pointer: coarse)' ? Boolean(opts?.coarse) : false };
+    },
+  };
+
+  const mockDocument = {
+    get visibilityState() {
+      return visibilityState;
+    },
+    createElement(tag: string) {
+      return new MockElement(tag);
+    },
+    elementFromPoint(x: number, y: number) {
+      return elementFromPointFn(x, y);
+    },
+    addEventListener(type: string, fn: EventHandler) {
+      let bucket = docListeners.get(type);
+      if (!bucket) {
+        bucket = new Set();
+        docListeners.set(type, bucket);
+      }
+      bucket.add(fn);
+    },
+    removeEventListener(type: string, fn: EventHandler) {
+      docListeners.get(type)?.delete(fn);
+    },
+  };
+
+  const mockNavigator = {
+    maxTouchPoints: opts?.maxTouchPoints ?? 0,
+    getGamepads: () => [],
+  };
+
+  const mockLocalStorage = {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, val: string) => {
+      storage.set(key, val);
+    },
+    removeItem: (key: string) => {
+      storage.delete(key);
+    },
+  };
+
+  Object.defineProperty(globalThis, 'window', { value: mockWindow, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'document', { value: mockDocument, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'navigator', { value: mockNavigator, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'localStorage', { value: mockLocalStorage, configurable: true, writable: true });
+
+  return {
+    windowListeners,
+    docListeners,
+    storage,
+    setElementFromPoint(fn) {
+      elementFromPointFn = fn;
+    },
+    setVisibilityState(state) {
+      visibilityState = state;
+    },
+    setViewport(width, height) {
+      innerWidth = width;
+      innerHeight = height;
+    },
+    dispatchWindow(type, event = {}) {
+      for (const fn of windowListeners.get(type) ?? []) {
+        fn({ type, preventDefault: () => {}, ...event });
+      }
+    },
+    dispatchDocument(type, event = {}) {
+      for (const fn of docListeners.get(type) ?? []) {
+        fn({ type, ...event });
+      }
+    },
+    cleanup() {
+      const restore = (key: string, prev: unknown) => {
+        if (prev === undefined) {
+          delete (globalThis as Record<string, unknown>)[key];
+        } else {
+          Object.defineProperty(globalThis, key, { value: prev, configurable: true, writable: true });
+        }
+      };
+      restore('window', prevWindow);
+      restore('document', prevDocument);
+      restore('navigator', prevNavigator);
+      restore('localStorage', prevLocalStorage);
+    },
+  };
+}
+
+let activeEnv: MockBrowserEnv | null = null;
+
+afterEach(() => {
+  if (activeEnv) {
+    activeEnv.cleanup();
+    activeEnv = null;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 1. InputManager Touch + Keyboard Integration
+// ---------------------------------------------------------------------------
+
+describe('InputManager Multi-Touch Integration', () => {
+  it('merges keyboard and simultaneous touch direction + jump in 1P mode', () => {
+    activeEnv = installMockBrowser();
+    const input = new InputManager();
+
+    // Hold keyboard Right ('KeyD') and touch Jump simultaneously
+    activeEnv.dispatchWindow('keydown', { code: 'KeyD', target: null });
+    input.setTouchInput(INPUT.JUMP, 0);
+
+    expect(input.sample(false)).toEqual({
+      p1: INPUT.RIGHT | INPUT.JUMP,
+      p2: 0,
+    });
+    expect(input.getMovementFlags()).toEqual({ p1Moved: true, p2Moved: false });
+
+    // In 1P mode, both p1Bits and p2Bits merge into p1 (p2 stays 0)
+    activeEnv.dispatchWindow('keyup', { code: 'KeyD' });
+    input.setTouchInput(INPUT.LEFT, INPUT.JUMP);
+    expect(input.sample(false)).toEqual({
+      p1: INPUT.LEFT | INPUT.JUMP,
+      p2: 0,
+    });
+
+    input.destroy();
+  });
+
+  it('supports independent 4-finger 2P touch co-op merged cleanly with WASD / Arrows', () => {
+    activeEnv = installMockBrowser();
+    const input = new InputManager();
+
+    // 4-finger pure touch: P1 holds LEFT + JUMP, P2 holds RIGHT + JUMP
+    input.setTouchInput(INPUT.LEFT | INPUT.JUMP, INPUT.RIGHT | INPUT.JUMP);
+    expect(input.sample(true)).toEqual({
+      p1: INPUT.LEFT | INPUT.JUMP,
+      p2: INPUT.RIGHT | INPUT.JUMP,
+    });
+    expect(input.getMovementFlags()).toEqual({ p1Moved: true, p2Moved: true });
+
+    // Merge WASD for P1 and Arrows for P2 without cross-bleeding players
+    input.setTouchInput(INPUT.JUMP, INPUT.LEFT);
+    activeEnv.dispatchWindow('keydown', { code: 'KeyD', target: null });
+    activeEnv.dispatchWindow('keydown', { code: 'ArrowUp', target: null });
+
+    expect(input.sample(true)).toEqual({
+      p1: INPUT.RIGHT | INPUT.JUMP,
+      p2: INPUT.LEFT | INPUT.JUMP,
+    });
+
+    input.destroy();
+  });
+
+  it('releases all touch and keyboard bits cleanly on clear() and setEnabled(false)', () => {
+    activeEnv = installMockBrowser();
+    const input = new InputManager();
+
+    activeEnv.dispatchWindow('keydown', { code: 'KeyA', target: null });
+    input.setTouchInput(INPUT.RIGHT | INPUT.JUMP, INPUT.LEFT | INPUT.JUMP);
+    expect(input.sample(true)).toEqual({
+      p1: INPUT.LEFT | INPUT.RIGHT | INPUT.JUMP,
+      p2: INPUT.LEFT | INPUT.JUMP,
+    });
+
+    input.clear();
+    expect(input.sample(true)).toEqual({ p1: 0, p2: 0 });
+    expect(input.sample(false)).toEqual({ p1: 0, p2: 0 });
+
+    input.setTouchInput(INPUT.JUMP, INPUT.RIGHT);
+    input.setEnabled(false);
+    expect(input.sample(true)).toEqual({ p1: 0, p2: 0 });
+
+    // Re-enabling stays cleared (no stale touch bits)
+    input.setEnabled(true);
+    expect(input.sample(true)).toEqual({ p1: 0, p2: 0 });
+
+    input.destroy();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 2. TouchControls Pointer Events, Thumb Slide & Zero Stuck Keys
+// ---------------------------------------------------------------------------
+
+describe('TouchControls Multi-Touch Overlay', () => {
+  it('detects touch devices, toggles/persists preference, and exposes exact data-testids without pure black SVG', () => {
+    activeEnv = installMockBrowser({ coarse: false, maxTouchPoints: 0 });
+    const host = new MockElement('div');
+    const tc = new TouchControls(host as unknown as HTMLElement, { onChange: () => {} });
+
+    expect(tc.isTouchDevice()).toBe(false);
+    expect(tc.getPref()).toBe('auto');
+    expect(tc.isEnabled()).toBe(false);
+
+    // Toggle ON persists to localStorage
+    expect(tc.toggleEnabled()).toBe(true);
+    expect(tc.getPref()).toBe('on');
+    expect(tc.isEnabled()).toBe(true);
+    expect(activeEnv.storage.get('paperboing_touch_pref')).toBe('on');
+
+    // Toggle OFF persists to localStorage
+    expect(tc.toggleEnabled()).toBe(false);
+    expect(tc.getPref()).toBe('off');
+    expect(activeEnv.storage.get('paperboing_touch_pref')).toBe('off');
+
+    const expectedIds = [
+      'touch-overlay',
+      'touch-p1-left',
+      'touch-p1-right',
+      'touch-p1-jump',
+      'touch-p2-left',
+      'touch-p2-right',
+      'touch-p2-jump',
+    ];
+    for (const id of expectedIds) {
+      const el = host.findByTestId(id);
+      expect(el, `missing data-testid="${id}"`).not.toBeNull();
+      if (id !== 'touch-overlay' && el) {
+        expect(el.innerHTML).toContain('<svg');
+        expect(el.innerHTML.toLowerCase()).not.toMatch(/#000(?:000)?\b/);
+      }
+    }
+
+    tc.destroy();
+
+    // Coarse pointer device defaults ON automatically when pref is unset
+    activeEnv.storage.clear();
+    activeEnv.cleanup();
+    activeEnv = installMockBrowser({ coarse: true, maxTouchPoints: 5 });
+    const host2 = new MockElement('div');
+    const tc2 = new TouchControls(host2 as unknown as HTMLElement, { onChange: () => {} });
+    expect(tc2.isTouchDevice()).toBe(true);
+    expect(tc2.getPref()).toBe('auto');
+    expect(tc2.isEnabled()).toBe(true);
+    tc2.destroy();
+  });
+
+  it('handles 4-finger 2P pointers, smooth thumb slide, and zero stuck keys on cancel/blur/visibility', () => {
+    activeEnv = installMockBrowser({ coarse: true, maxTouchPoints: 5 });
+    const host = new MockElement('div');
+    let latest = { p1: 0, p2: 0 };
+    const tc = new TouchControls(host as unknown as HTMLElement, {
+      onChange: (p1, p2) => {
+        latest = { p1, p2 };
+      },
+    });
+    tc.setVisible(true);
+    tc.setTwoPlayer(true);
+
+    const p1Left = host.findByTestId('touch-p1-left')!;
+    const p1Right = host.findByTestId('touch-p1-right')!;
+    const p1Jump = host.findByTestId('touch-p1-jump')!;
+    const p2Left = host.findByTestId('touch-p2-left')!;
+    const p2Jump = host.findByTestId('touch-p2-jump')!;
+
+    // Synthetic pointer capture errors must not throw
+    p1Left.throwOnCapture = true;
+
+    // 4 fingers down simultaneously across P1 and P2
+    p1Left.dispatch('pointerdown', { pointerId: 1, pointerType: 'touch', button: 0 });
+    p1Jump.dispatch('pointerdown', { pointerId: 2, pointerType: 'touch', button: 0 });
+    p2Left.dispatch('pointerdown', { pointerId: 3, pointerType: 'touch', button: 0 });
+    p2Jump.dispatch('pointerdown', { pointerId: 4, pointerType: 'touch', button: 0 });
+
+    expect(latest).toEqual({ p1: INPUT.LEFT | INPUT.JUMP, p2: INPUT.LEFT | INPUT.JUMP });
+    expect(p1Left.classList.contains('is-pressed')).toBe(true);
+    expect(p2Jump.classList.contains('is-pressed')).toBe(true);
+
+    // Smooth thumb slide from P1 Left -> P1 Right via elementFromPoint
+    activeEnv.setElementFromPoint(() => p1Right);
+    p1Left.dispatch('pointermove', { pointerId: 1, clientX: 90, clientY: 300 });
+    expect(latest).toEqual({ p1: INPUT.RIGHT | INPUT.JUMP, p2: INPUT.LEFT | INPUT.JUMP });
+    expect(p1Left.classList.contains('is-pressed')).toBe(false);
+    expect(p1Right.classList.contains('is-pressed')).toBe(true);
+
+    // Release via pointerup, pointercancel, lostpointercapture
+    p1Left.dispatch('pointerup', { pointerId: 1 });
+    p1Jump.dispatch('pointercancel', { pointerId: 2 });
+    p2Left.dispatch('lostpointercapture', { pointerId: 3 });
+    expect(latest).toEqual({ p1: 0, p2: INPUT.JUMP });
+
+    // Visibility hidden clears remaining active pointer (zero stuck keys)
+    activeEnv.setVisibilityState('hidden');
+    activeEnv.dispatchDocument('visibilitychange');
+    expect(latest).toEqual({ p1: 0, p2: 0 });
+    expect(p2Jump.classList.contains('is-pressed')).toBe(false);
+
+    // Window blur also clears active pointers
+    p1Jump.dispatch('pointerdown', { pointerId: 9, pointerType: 'touch', button: 0 });
+    expect(latest).toEqual({ p1: INPUT.JUMP, p2: 0 });
+    activeEnv.dispatchWindow('blur');
+    expect(latest).toEqual({ p1: 0, p2: 0 });
+
+    tc.destroy();
+  });
+
+  it('clears active pointers on orientationchange and supports safe D-pad midpoint fallback', () => {
+    activeEnv = installMockBrowser({ coarse: true, maxTouchPoints: 5 });
+    const host = new MockElement('div');
+    let latest = { p1: 0, p2: 0 };
+    const tc = new TouchControls(host as unknown as HTMLElement, {
+      onChange: (p1, p2) => {
+        latest = { p1, p2 };
+      },
+    });
+    tc.setVisible(true);
+    tc.setTwoPlayer(false);
+
+    const p1Left = host.findByTestId('touch-p1-left')!;
+    const dpadP1 = host.findByClass('touch-dpad-p1')!;
+
+    // Hold P1 Left, slide onto D-pad capsule without getBoundingClientRect -> must not throw
+    p1Left.dispatch('pointerdown', { pointerId: 11, pointerType: 'touch', button: 0 });
+    expect(latest).toEqual({ p1: INPUT.LEFT, p2: 0 });
+    activeEnv.setElementFromPoint(() => dpadP1);
+    expect(() =>
+      p1Left.dispatch('pointermove', { pointerId: 11, clientX: 120, clientY: 300 }),
+    ).not.toThrow();
+    expect(latest).toEqual({ p1: INPUT.LEFT, p2: 0 });
+
+    // With getBoundingClientRect present, right half of capsule switches to RIGHT, left half switches to LEFT
+    dpadP1.getBoundingClientRect = () => ({ left: 20, width: 150, top: 260, height: 76 });
+    p1Left.dispatch('pointermove', { pointerId: 11, clientX: 130, clientY: 300 });
+    expect(latest).toEqual({ p1: INPUT.RIGHT, p2: 0 });
+    p1Left.dispatch('pointermove', { pointerId: 11, clientX: 40, clientY: 300 });
+    expect(latest).toEqual({ p1: INPUT.LEFT, p2: 0 });
+
+    // orientationchange clears active pointers (zero stuck keys on tablet rotation)
+    activeEnv.dispatchWindow('orientationchange');
+    expect(latest).toEqual({ p1: 0, p2: 0 });
+    expect(p1Left.classList.contains('is-pressed')).toBe(false);
+
+    tc.destroy();
+    expect(activeEnv.windowListeners.get('orientationchange')?.size ?? 0).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 2b. Gesture Guards, Portrait Guard & touch.css Static Contracts
+// ---------------------------------------------------------------------------
+
+describe('iPad Gesture Guards, Portrait Guard & touch.css Contracts', () => {
+  it('installTouchGestureGuards blocks pinch/gesture/stage rubber-band while preserving modal/palette scroll and cleans up', () => {
+    activeEnv = installMockBrowser({ coarse: true, maxTouchPoints: 5 });
+    const stageWrap = new MockElement('div');
+    stageWrap.className = 'stage-wrap';
+    const stageChild = new MockElement('canvas');
+    stageChild.className = 'stage-canvas';
+    stageWrap.appendChild(stageChild);
+
+    const touchOverlay = new MockElement('div');
+    touchOverlay.className = 'touch-overlay';
+
+    const makeScrollableChild = (cls: string): MockElement => {
+      const container = new MockElement('div');
+      container.className = cls;
+      const inner = new MockElement('div');
+      container.appendChild(inner);
+      return inner;
+    };
+
+    const dispose = installTouchGestureGuards(stageWrap as unknown as HTMLElement);
+
+    // Safari gesturestart / gesturechange / gestureend always prevented
+    for (const evtName of ['gesturestart', 'gesturechange', 'gestureend'] as const) {
+      let prevented = false;
+      activeEnv.dispatchDocument(evtName, {
+        preventDefault: () => {
+          prevented = true;
+        },
+      });
+      expect(prevented, `${evtName} should call preventDefault`).toBe(true);
+    }
+
+    // Multi-touch touchmove (touches.length === 2) ALWAYS prevented, even inside scrollable modal
+    const cardboxChild = makeScrollableChild('cardbox-body');
+    let multiPrevented = false;
+    activeEnv.dispatchDocument('touchmove', {
+      touches: [{ clientX: 10 }, { clientX: 40 }],
+      target: cardboxChild,
+      preventDefault: () => {
+        multiPrevented = true;
+      },
+    });
+    expect(multiPrevented).toBe(true);
+
+    // Single-touch touchmove inside .stage-wrap and .touch-overlay IS prevented
+    for (const target of [stageChild, touchOverlay]) {
+      let prevented = false;
+      activeEnv.dispatchDocument('touchmove', {
+        touches: [{ clientX: 10 }],
+        target,
+        preventDefault: () => {
+          prevented = true;
+        },
+      });
+      expect(prevented).toBe(true);
+    }
+
+    // Single-touch touchmove inside scrollable modal/palette regions is NOT prevented
+    for (const cls of ['cardbox-body', 'qr-modal-body', 'rule-picker', 'stamp-palette', 'rule-chips']) {
+      let prevented = false;
+      activeEnv.dispatchDocument('touchmove', {
+        touches: [{ clientX: 10 }],
+        target: makeScrollableChild(cls),
+        preventDefault: () => {
+          prevented = true;
+        },
+      });
+      expect(prevented, `single-touch move inside .${cls} must NOT be prevented`).toBe(false);
+    }
+
+    // dblclick on stageWrap is prevented
+    let dblPrevented = false;
+    stageWrap.dispatch('dblclick', {
+      preventDefault: () => {
+        dblPrevented = true;
+      },
+    });
+    expect(dblPrevented).toBe(true);
+
+    // Dispose removes all document and stageWrap listeners cleanly
+    dispose();
+    expect(activeEnv.docListeners.get('gesturestart')?.size ?? 0).toBe(0);
+    expect(activeEnv.docListeners.get('gesturechange')?.size ?? 0).toBe(0);
+    expect(activeEnv.docListeners.get('gestureend')?.size ?? 0).toBe(0);
+    expect(activeEnv.docListeners.get('touchmove')?.size ?? 0).toBe(0);
+    expect(stageWrap.listeners.get('dblclick')?.size ?? 0).toBe(0);
+
+    let afterDisposePrevented = false;
+    activeEnv.dispatchDocument('gesturestart', {
+      preventDefault: () => {
+        afterDisposePrevented = true;
+      },
+    });
+    expect(afterDisposePrevented).toBe(false);
+  });
+
+  it('createPortraitGuard renders data-testid="portrait-guard", updates label, syncs aria-hidden, and cleans up', () => {
+    activeEnv = installMockBrowser({ innerWidth: 1180, innerHeight: 820 });
+    const host = new MockElement('div');
+    const guard = createPortraitGuard('Turn to Landscape');
+    host.appendChild(guard.el as unknown as MockElement);
+
+    const el = host.findByTestId('portrait-guard')!;
+    expect(el).not.toBeNull();
+    expect(el.getAttribute('role')).toBe('status');
+    expect(el.getAttribute('aria-live')).toBe('polite');
+    expect(el.getAttribute('aria-hidden')).toBe('true');
+
+    const art = el.findByClass('portrait-guard-art')!;
+    expect(art.innerHTML).toContain('<svg');
+    expect(art.innerHTML.toLowerCase()).not.toMatch(/#000(?:000)?\b/);
+
+    const label = el.findByClass('portrait-guard-label')!;
+    expect(label.textContent).toBe('Turn to Landscape');
+
+    guard.setLabel('Bitte quer drehen');
+    expect(label.textContent).toBe('Bitte quer drehen');
+
+    // Rotate to portrait tablet (768x1024) -> aria-hidden becomes 'false'
+    activeEnv.setViewport(768, 1024);
+    activeEnv.dispatchWindow('orientationchange');
+    expect(el.getAttribute('aria-hidden')).toBe('false');
+
+    // Rotate back to landscape (1024x768) -> aria-hidden becomes 'true'
+    activeEnv.setViewport(1024, 768);
+    activeEnv.dispatchWindow('resize');
+    expect(el.getAttribute('aria-hidden')).toBe('true');
+
+    // Destroy removes element and listeners
+    guard.destroy();
+    expect(host.findByTestId('portrait-guard')).toBeNull();
+    expect(activeEnv.windowListeners.get('resize')?.size ?? 0).toBe(0);
+    expect(activeEnv.windowListeners.get('orientationchange')?.size ?? 0).toBe(0);
+  });
+
+  it('touch.css enforces zero-zoom touch-action, gapless ::before hit extensions, portrait-guard print suppression, and zero pure black', () => {
+    const css = fs.readFileSync(TOUCH_CSS, 'utf8');
+
+    expect(css).toContain('.stage-wrap');
+    expect(css).toContain('.touch-overlay');
+    expect(css).toContain('.touch-dpad');
+    expect(css).toMatch(/\.stage-wrap[\s\S]*?touch-action:\s*none/);
+    expect(css).toMatch(/\.touch-dpad\s*\{[\s\S]*?pointer-events:\s*auto;[\s\S]*?touch-action:\s*none;/);
+
+    // Gapless ::before hit extensions
+    expect(css).toContain('.touch-left::before');
+    expect(css).toContain('.touch-right::before');
+    expect(css).toContain('right: -5px');
+    expect(css).toContain('left: -5px');
+
+    // Portrait guard + print suppression
+    expect(css).toContain('.portrait-guard');
+    expect(css).toContain('@keyframes portrait-tilt');
+    expect(css).toContain('prefers-reduced-motion: reduce');
+    expect(css).toMatch(
+      /@media print\s*\{[\s\S]*?\.touch-overlay,[\s\S]*?\.portrait-guard\s*\{[\s\S]*?display:\s*none\s*!important;/,
+    );
+
+    // Zero pure black anywhere in touch.css
+    expect(css.toLowerCase()).not.toMatch(/#000(?:000)?\b/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 3. Offline PWA PNG Icons, Manifest, index.html & Service Worker Integrity
+// ---------------------------------------------------------------------------
+
+function readPngHeader(filePath: string): {
+  validSignature: boolean;
+  chunkType: string;
+  width: number;
+  height: number;
+  bitDepth: number;
+  colorType: number;
+  byteLength: number;
+} {
+  const buf = fs.readFileSync(filePath);
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const validSignature = buf.length >= 33 && buf.subarray(0, 8).equals(sig);
+  const chunkType = buf.subarray(12, 16).toString('ascii');
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  const bitDepth = buf[24] ?? 0;
+  const colorType = buf[25] ?? 0;
+  return { validSignature, chunkType, width, height, bitDepth, colorType, byteLength: buf.length };
+}
+
+describe('iPad Home-Screen Airplane-Mode PWA Assets & Offline Purity', () => {
+  it('provides valid generated PNG icons with exact 180x180, 192x192, and 512x512 dimensions', () => {
+    const specs = [
+      { file: 'apple-touch-icon.png', size: 180 },
+      { file: 'icon-192.png', size: 192 },
+      { file: 'icon-512.png', size: 512 },
+    ] as const;
+
+    for (const { file, size } of specs) {
+      const fullPath = path.join(PUBLIC_DIR, file);
+      expect(fs.existsSync(fullPath), `missing public/${file}`).toBe(true);
+      const info = readPngHeader(fullPath);
+      expect(info.validSignature).toBe(true);
+      expect(info.chunkType).toBe('IHDR');
+      expect(info.width).toBe(size);
+      expect(info.height).toBe(size);
+      expect(info.bitDepth).toBe(8);
+      expect(info.colorType).toBe(6);
+      expect(info.byteLength).toBeGreaterThan(500);
+    }
+  });
+
+  it('configures iOS standalone PWA metadata cleanly with ZERO external URLs', () => {
+    const html = fs.readFileSync(INDEX_HTML, 'utf8');
+    expect(html).toContain('viewport-fit=cover');
+    expect(html.toLowerCase()).not.toContain('user-scalable=no');
+    expect(html).toContain('name="apple-mobile-web-app-capable" content="yes"');
+    expect(html).toContain('name="mobile-web-app-capable" content="yes"');
+    expect(html).toContain('name="apple-mobile-web-app-status-bar-style" content="default"');
+    expect(html).toContain('name="apple-mobile-web-app-title" content="PaperBoing"');
+    expect(html).toContain('rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png"');
+    expect(html).not.toMatch(/https?:\/\//i);
+
+    const manifestRaw = fs.readFileSync(path.join(PUBLIC_DIR, 'manifest.webmanifest'), 'utf8');
+    expect(manifestRaw).not.toMatch(/https?:\/\//i);
+    const manifest = JSON.parse(manifestRaw) as {
+      icons: Array<{ src: string; sizes: string; type: string }>;
+    };
+    const iconSrcs = manifest.icons.map((i) => i.src);
+    expect(iconSrcs).toContain('./icon.svg');
+    expect(iconSrcs).toContain('./apple-touch-icon.png');
+    expect(iconSrcs).toContain('./icon-192.png');
+    expect(iconSrcs).toContain('./icon-512.png');
+
+    for (const icon of manifest.icons) {
+      const iconPath = path.join(PUBLIC_DIR, icon.src.replace(/^\.\//, ''));
+      expect(fs.existsSync(iconPath), `manifest icon missing: ${icon.src}`).toBe(true);
+    }
+
+    const swRaw = fs.readFileSync(path.join(PUBLIC_DIR, 'sw.js'), 'utf8');
+    expect(swRaw).not.toMatch(/https?:\/\//i);
+    expect(swRaw).toContain('/*__CACHE_NAME__*/');
+    expect(swRaw).toContain('/*__PRECACHE_URLS__*/');
+    expect(swRaw).toContain("req.mode === 'navigate'");
+    expect(swRaw).toContain('./index.html');
+    expect(swRaw).toContain('self.clients.claim()');
+  });
+});

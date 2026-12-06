@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { LIMITS, QR_PREFIX } from '../src/core/types';
-import { STARTER_STAGES } from '../src/core/presets';
+import { LIMITS, QR_PREFIX, TILE_COUNT } from '../src/core/types';
+import { STARTER_PACK, STARTER_STAGES } from '../src/core/presets';
 import { encodeStage, decodeStage } from '../src/core/codec';
 import { encodeQrMatrix } from '../src/core/qr';
 import { renderQrToRgba, renderQrSvg } from '../src/qr/cardSvg';
@@ -133,17 +133,19 @@ describe('Pure-Core Static Audit (src/core/)', () => {
     { label: 'Date.now()', re: /\bDate\s*\.\s*now\b/g },
     { label: 'performance.now()', re: /\bperformance\s*\.\s*now\b/g },
     {
-      label: 'cross-layer import from ui/audio/qr/i18n',
-      re: /\bimport\b[\s\S]*?\bfrom\s+['"][^'"]*(?:\/|^)(?:ui|audio|qr|i18n)\//g,
+      label: 'cross-layer import from ui/audio/qr/i18n/storage',
+      re: /\bimport\b[\s\S]*?\bfrom\s+['"][^'"]*(?:\/|^)(?:ui|audio|qr|i18n|storage)\//g,
     },
     {
-      label: 'dynamic import from ui/audio/qr/i18n',
-      re: /\bimport\s*\(\s*['"][^'"]*(?:\/|^)(?:ui|audio|qr|i18n)\//g,
+      label: 'dynamic import from ui/audio/qr/i18n/storage',
+      re: /\bimport\s*\(\s*['"][^'"]*(?:\/|^)(?:ui|audio|qr|i18n|storage)\//g,
     },
   ];
 
-  it('finds pure-core TypeScript modules to audit', () => {
-    expect(coreFiles.length).toBeGreaterThanOrEqual(5);
+  it('finds pure-core TypeScript modules to audit (including remix.ts)', () => {
+    expect(coreFiles.length).toBeGreaterThanOrEqual(6);
+    const relFiles = coreFiles.map((f) => path.relative(ROOT_DIR, f).split(path.sep).join('/'));
+    expect(relFiles).toContain('src/core/remix.ts');
   });
 
   it('contains ZERO browser/DOM/Audio/Storage/Network globals, cross-layer imports, or nondeterminism', () => {
@@ -302,6 +304,40 @@ describe('Starter QR Budget & Real Image Scan Round-Trip Audit', () => {
     expect(res.ok).toBe(false);
     if (!res.ok) {
       expect(res.code).toBe('NO_QR_FOUND');
+    }
+  });
+
+  it('keeps STARTER_PACK at 8 curated levels matching bounded limits and QR V<=7-M', () => {
+    expect(STARTER_STAGES.length).toBe(3);
+    expect(STARTER_PACK.length).toBe(8);
+
+    for (let i = 0; i < STARTER_PACK.length; i++) {
+      const stage = STARTER_PACK[i]!;
+      expect(stage.tiles.length).toBe(TILE_COUNT);
+      expect(stage.actors.length).toBeLessThanOrEqual(LIMITS.MAX_ACTORS);
+      expect(stage.rules.length).toBeLessThanOrEqual(LIMITS.MAX_RULES);
+      expect(stage.iconId).toBeGreaterThanOrEqual(0);
+      expect(stage.iconId).toBeLessThanOrEqual(7);
+      expect(stage.titleId).toBeGreaterThanOrEqual(0);
+      expect(stage.titleId).toBeLessThanOrEqual(7);
+
+      const encoded = encodeStage(stage);
+      expect(encoded.ok, `STARTER_PACK[${i}] must encode cleanly`).toBe(true);
+      if (!encoded.ok) continue;
+
+      expect(encoded.qrText.startsWith(QR_PREFIX)).toBe(true);
+      expect(encoded.byteLength).toBeLessThanOrEqual(LIMITS.MAX_RAW_BYTES);
+      expect(encoded.qrChars).toBeLessThanOrEqual(LIMITS.STARTER_TARGET_CHARS);
+
+      const matrix = encodeQrMatrix(encoded.qrText);
+      expect(matrix.version).toBeLessThanOrEqual(7);
+
+      const rgba = renderQrToRgba(matrix, { quietZone: 4, scale: 5 });
+      const scanned = decodeQrFromImageData(rgba.data, rgba.width, rgba.height);
+      expect(scanned.ok, `STARTER_PACK[${i}] must scan back cleanly`).toBe(true);
+      if (scanned.ok) {
+        expect(scanned.qrText).toBe(encoded.qrText);
+      }
     }
   });
 });

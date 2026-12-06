@@ -80,13 +80,70 @@ function walk(dir) {
 
 walk(distDir);
 
+// Verify offline PWA Service Worker precache manifest covers every emitted asset & icon
+const swPath = path.join(distDir, 'sw.js');
+if (!fs.existsSync(swPath)) {
+  violations.push('sw.js: missing from dist/');
+} else {
+  const swContent = fs.readFileSync(swPath, 'utf8');
+  if (swContent.includes('__CACHE_NAME__') || swContent.includes('__PRECACHE_URLS__')) {
+    violations.push('sw.js: unreplaced build sentinel found in dist/sw.js');
+  }
+  if (!/paperboing-v2-[0-9a-f]{8}/.test(swContent)) {
+    violations.push('sw.js: missing hashed paperboing-v2-<8hex> cache name');
+  }
+
+  const requiredStatic = [
+    './index.html',
+    './manifest.webmanifest',
+    './icon.svg',
+    './apple-touch-icon.png',
+    './icon-192.png',
+    './icon-512.png',
+  ];
+  for (const relUrl of requiredStatic) {
+    const fileOnDisk = path.join(distDir, relUrl.slice(2));
+    if (!fs.existsSync(fileOnDisk)) {
+      violations.push(`${relUrl.slice(2)}: required PWA asset missing from dist/`);
+    }
+    if (!swContent.includes(JSON.stringify(relUrl))) {
+      violations.push(`sw.js: missing required precache entry ${relUrl}`);
+    }
+  }
+
+  const assetsDir = path.join(distDir, 'assets');
+  if (!fs.existsSync(assetsDir)) {
+    violations.push('assets/: missing emitted bundle assets directory in dist/');
+  } else {
+    const emittedAssets = [];
+    const walkAssets = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walkAssets(full);
+        else if (entry.isFile() && !entry.name.startsWith('.')) {
+          emittedAssets.push('./' + path.relative(distDir, full).split(path.sep).join('/'));
+        }
+      }
+    };
+    walkAssets(assetsDir);
+    if (emittedAssets.length === 0) {
+      violations.push('assets/: expected emitted JS/CSS bundle files in dist/assets/');
+    }
+    for (const assetUrl of emittedAssets) {
+      if (!swContent.includes(JSON.stringify(assetUrl))) {
+        violations.push(`sw.js: emitted asset ${assetUrl} is NOT precached`);
+      }
+    }
+  }
+}
+
 if (violations.length > 0) {
   console.error('DIST AUDIT FAILED:');
   for (const v of violations) console.error(`  - ${v}`);
   process.exit(1);
 }
 
-console.log('  -> dist/ zero-external-URL & offline purity audit PASSED.');
+console.log('  -> dist/ zero-external-URL, offline purity & SW precache audit PASSED.');
 NODE
 }
 

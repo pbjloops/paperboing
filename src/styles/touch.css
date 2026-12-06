@@ -1,0 +1,448 @@
+/*
+ * PaperBoing Tactile Multi-Touch Overlay Stylesheet (iPad / Tablet / Mobile)
+ *
+ * - Mounted inside .stage-wrap with pointer-events: none so stage clicks pass through.
+ * - 1P layout: bottom-left frosted cream Left/Right capsule (64x64) +
+ *              bottom-right translucent emerald circular Jump (74x74).
+ * - 2P layout: split-screen couch co-op — bottom-left P1 emerald cluster (56x56 / 62x62),
+ *              bottom-right P2 teal cluster mirrored (62x62 / 56x56).
+ * - Zero external URLs, zero pure black.
+ */
+
+.stage-wrap,
+.stage-canvas,
+.touch-overlay,
+.touch-cluster,
+.touch-dpad,
+.touch-btn {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.touch-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.touch-cluster {
+  position: absolute;
+  bottom: 14px;
+  display: flex;
+  align-items: flex-end;
+  pointer-events: none;
+}
+
+/* 1P Layout: Left D-pad bottom-left, Jump bottom-right */
+.touch-overlay:not(.is-two-player) .touch-cluster-p1 {
+  left: 14px;
+  right: 14px;
+  justify-content: space-between;
+}
+
+.touch-overlay:not(.is-two-player) .touch-cluster-p2 {
+  display: none;
+}
+
+/* 2P Split-Screen Co-Op Layout: P1 bottom-left, P2 mirrored bottom-right */
+.touch-overlay.is-two-player .touch-cluster-p1 {
+  left: 12px;
+  right: auto;
+  justify-content: flex-start;
+  gap: 10px;
+}
+
+.touch-overlay.is-two-player .touch-cluster-p2 {
+  right: 12px;
+  left: auto;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+/* Frosted Cream D-Pad Capsule */
+.touch-dpad {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px;
+  border-radius: 24px;
+  background: rgba(255, 251, 242, 0.28);
+  border: 2px solid rgba(255, 255, 255, 0.48);
+  box-shadow:
+    0 6px 18px rgba(36, 48, 63, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  position: relative;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+/* 2P Emerald / Teal Trim + Player Color Dot */
+.touch-overlay.is-two-player .touch-dpad {
+  gap: 8px;
+  padding: 5px;
+  border-radius: 20px;
+}
+
+.touch-overlay.is-two-player .touch-dpad-p1 {
+  background: rgba(235, 252, 240, 0.34);
+  border-color: rgba(57, 192, 94, 0.85);
+}
+
+.touch-overlay.is-two-player .touch-dpad-p2 {
+  background: rgba(232, 250, 253, 0.34);
+  border-color: rgba(41, 182, 201, 0.88);
+}
+
+.touch-overlay.is-two-player .touch-dpad-p1::after,
+.touch-overlay.is-two-player .touch-dpad-p2::after {
+  content: '';
+  position: absolute;
+  top: -6px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 4px rgba(36, 48, 63, 0.22);
+  pointer-events: none;
+}
+
+.touch-overlay.is-two-player .touch-dpad-p1::after {
+  left: 10px;
+  background: #39c05e;
+}
+
+.touch-overlay.is-two-player .touch-dpad-p2::after {
+  right: 10px;
+  background: #29b6c9;
+}
+
+/* Base Tactile Touch Button */
+.touch-btn {
+  position: relative;
+  appearance: none;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  opacity: 0.76;
+  transition:
+    transform 0.06s ease,
+    opacity 0.06s ease,
+    box-shadow 0.06s ease;
+}
+
+.touch-btn:focus-visible {
+  outline: 3px solid #f5b623;
+  outline-offset: 2px;
+}
+
+.touch-btn svg {
+  width: 52%;
+  height: 52%;
+  display: block;
+  pointer-events: none;
+}
+
+/* 1P Direction Buttons (64x64) */
+.touch-dir {
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+  border: 2px solid rgba(255, 255, 255, 0.82);
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(255, 248, 234, 0.84) 100%
+  );
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.9),
+    0 4px 0 rgba(196, 181, 155, 0.88),
+    0 6px 12px rgba(36, 48, 63, 0.14);
+  color: #24303f;
+}
+
+/* Gapless D-Pad Hit Extensions (1P: gap 10px, padding 6px) */
+.touch-left::before {
+  content: '';
+  position: absolute;
+  top: -6px;
+  bottom: -6px;
+  left: -6px;
+  right: -5px;
+}
+
+.touch-right::before {
+  content: '';
+  position: absolute;
+  top: -6px;
+  bottom: -6px;
+  left: -5px;
+  right: -6px;
+}
+
+/* 1P Circular Emerald Jump Button (74x74) */
+.touch-jump {
+  width: 74px;
+  height: 74px;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.88);
+  background: linear-gradient(
+    180deg,
+    rgba(92, 224, 140, 0.88) 0%,
+    rgba(48, 197, 103, 0.78) 100%
+  );
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.55),
+    0 4px 0 rgba(30, 148, 74, 0.82),
+    0 8px 16px rgba(30, 148, 74, 0.22);
+  color: #ffffff;
+}
+
+/* 2P Teal Jump Button */
+.touch-jump-p2 {
+  background: linear-gradient(
+    180deg,
+    rgba(90, 214, 230, 0.88) 0%,
+    rgba(41, 182, 201, 0.82) 100%
+  );
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.55),
+    0 4px 0 rgba(20, 118, 134, 0.84),
+    0 8px 16px rgba(20, 118, 134, 0.22);
+}
+
+/* 2P Sizing (56x56 dir, 62x62 jump) & Player Accent Trim */
+.touch-overlay.is-two-player .touch-dir {
+  width: 56px;
+  height: 56px;
+  border-radius: 15px;
+}
+
+.touch-overlay.is-two-player .touch-dir-p1 {
+  border-color: rgba(57, 192, 94, 0.72);
+}
+
+.touch-overlay.is-two-player .touch-dir-p2 {
+  border-color: rgba(41, 182, 201, 0.78);
+}
+
+.touch-overlay.is-two-player .touch-jump {
+  width: 62px;
+  height: 62px;
+}
+
+/* Gapless D-Pad Hit Extensions (2P: gap 8px, padding 5px) */
+.touch-overlay.is-two-player .touch-left::before {
+  top: -5px;
+  bottom: -5px;
+  left: -5px;
+  right: -4px;
+}
+
+.touch-overlay.is-two-player .touch-right::before {
+  top: -5px;
+  bottom: -5px;
+  left: -4px;
+  right: -5px;
+}
+
+/* Pressed Tactile Depression */
+.touch-btn.is-pressed {
+  transform: translateY(3px) scale(0.95);
+  opacity: 0.96;
+}
+
+.touch-dir.is-pressed {
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.85),
+    0 1px 0 rgba(196, 181, 155, 0.92),
+    0 2px 6px rgba(36, 48, 63, 0.14);
+}
+
+.touch-jump-p1.is-pressed {
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.48),
+    0 1px 0 rgba(30, 148, 74, 0.9),
+    0 3px 8px rgba(30, 148, 74, 0.2);
+}
+
+.touch-jump-p2.is-pressed {
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.48),
+    0 1px 0 rgba(20, 118, 134, 0.9),
+    0 3px 8px rgba(20, 118, 134, 0.2);
+}
+
+/* Short Viewport Compact Fallback (landscape phones / small split screens) */
+@media (max-height: 620px) {
+  .touch-cluster {
+    bottom: 10px;
+  }
+
+  .touch-overlay:not(.is-two-player) .touch-cluster-p1 {
+    left: 10px;
+    right: 10px;
+  }
+
+  .touch-dpad {
+    gap: 8px;
+    padding: 5px;
+    border-radius: 20px;
+  }
+
+  .touch-dir {
+    width: 56px;
+    height: 56px;
+    border-radius: 16px;
+  }
+
+  .touch-jump {
+    width: 64px;
+    height: 64px;
+  }
+
+  .touch-overlay.is-two-player .touch-cluster-p1 {
+    left: 8px;
+    gap: 8px;
+  }
+
+  .touch-overlay.is-two-player .touch-cluster-p2 {
+    right: 8px;
+    gap: 8px;
+  }
+
+  .touch-overlay.is-two-player .touch-dir {
+    width: 48px;
+    height: 48px;
+    border-radius: 14px;
+  }
+
+  .touch-overlay.is-two-player .touch-jump {
+    width: 54px;
+    height: 54px;
+  }
+
+  .touch-left::before {
+    top: -5px;
+    bottom: -5px;
+    left: -5px;
+    right: -4px;
+  }
+
+  .touch-right::before {
+    top: -5px;
+    bottom: -5px;
+    left: -4px;
+    right: -5px;
+  }
+}
+
+/* Zero-Text-Wall Animated Frog Portrait Guard */
+.portrait-guard {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(239, 226, 206, 0.96);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.portrait-guard-card {
+  max-width: 310px;
+  width: 100%;
+  border-radius: 28px;
+  padding: 26px 28px;
+  background: #fffbf2;
+  border: 2.5px solid #eadcc6;
+  box-shadow: 0 18px 40px rgba(36, 48, 63, 0.16);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  text-align: center;
+}
+
+.portrait-guard-art {
+  width: 112px;
+  height: 112px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.portrait-guard-art svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  transform-origin: center;
+  animation: portrait-tilt 2.6s ease-in-out infinite;
+}
+
+.portrait-guard-label {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: #24303f;
+  line-height: 1.25;
+}
+
+@keyframes portrait-tilt {
+  0%,
+  18% {
+    transform: rotate(0deg);
+  }
+  48%,
+  68% {
+    transform: rotate(-90deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .portrait-guard-art svg {
+    animation: none;
+  }
+}
+
+@media screen and (orientation: portrait) and (max-width: 900px) {
+  .portrait-guard {
+    display: flex;
+  }
+}
+
+@media screen and (orientation: portrait) and (pointer: coarse) and (max-width: 1050px) {
+  .portrait-guard {
+    display: flex;
+  }
+}
+
+@media print {
+  .touch-overlay,
+  .portrait-guard {
+    display: none !important;
+  }
+}

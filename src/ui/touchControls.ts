@@ -1,0 +1,645 @@
+/**
+ * Tactile Multi-Touch Overlay Controls for PaperBoing (iPad / Tablet / Mobile).
+ *
+ * - 1P mode: Bottom-left frosted cream Left/Right capsule + bottom-right emerald Jump button.
+ * - 2P mode: Split-screen couch co-op on a single landscape tablet —
+ *            P1 emerald cluster at bottom-left, P2 teal cluster mirrored at bottom-right.
+ * - Supports simultaneous multi-finger input (hold direction + tap jump, 4-finger 2P co-op),
+ *   smooth thumb sliding between Left/Right of the same player, and zero stuck keys.
+ */
+
+import { INPUT } from '../core/types';
+
+export type TouchPref = 'auto' | 'on' | 'off';
+
+export interface TouchControlsOptions {
+  onChange: (p1Bits: number, p2Bits: number) => void;
+}
+
+interface ButtonSpec {
+  testId: string;
+  player: 0 | 1;
+  bit: number;
+  className: string;
+  ariaLabel: string;
+  iconSvg: string;
+  isDirection: boolean;
+}
+
+interface ActivePointer {
+  player: 0 | 1;
+  bit: number;
+  btnEl: HTMLElement;
+}
+
+const TOUCH_PREF_STORAGE_KEY = 'paperboing_touch_pref';
+
+const SVG_CHEVRON_LEFT =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true" focusable="false">' +
+  '<path d="M21 7.5 L10.5 16 L21 24.5 Z" fill="#24303F" stroke="#24303F" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>' +
+  '</svg>';
+
+const SVG_CHEVRON_RIGHT =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true" focusable="false">' +
+  '<path d="M11 7.5 L21.5 16 L11 24.5 Z" fill="#24303F" stroke="#24303F" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>' +
+  '</svg>';
+
+const SVG_CHEVRON_UP =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true" focusable="false">' +
+  '<path d="M7.5 20.5 L16 10 L24.5 20.5 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>' +
+  '</svg>';
+
+const P1_DIR_SPECS: readonly [ButtonSpec, ButtonSpec] = [
+  {
+    testId: 'touch-p1-left',
+    player: 0,
+    bit: INPUT.LEFT,
+    className: 'touch-btn touch-dir touch-dir-p1 touch-left',
+    ariaLabel: 'Player 1 Left',
+    iconSvg: SVG_CHEVRON_LEFT,
+    isDirection: true,
+  },
+  {
+    testId: 'touch-p1-right',
+    player: 0,
+    bit: INPUT.RIGHT,
+    className: 'touch-btn touch-dir touch-dir-p1 touch-right',
+    ariaLabel: 'Player 1 Right',
+    iconSvg: SVG_CHEVRON_RIGHT,
+    isDirection: true,
+  },
+];
+
+const P1_JUMP_SPEC: ButtonSpec = {
+  testId: 'touch-p1-jump',
+  player: 0,
+  bit: INPUT.JUMP,
+  className: 'touch-btn touch-jump touch-jump-p1',
+  ariaLabel: 'Player 1 Jump',
+  iconSvg: SVG_CHEVRON_UP,
+  isDirection: false,
+};
+
+const P2_JUMP_SPEC: ButtonSpec = {
+  testId: 'touch-p2-jump',
+  player: 1,
+  bit: INPUT.JUMP,
+  className: 'touch-btn touch-jump touch-jump-p2',
+  ariaLabel: 'Player 2 Jump',
+  iconSvg: SVG_CHEVRON_UP,
+  isDirection: false,
+};
+
+const P2_DIR_SPECS: readonly [ButtonSpec, ButtonSpec] = [
+  {
+    testId: 'touch-p2-left',
+    player: 1,
+    bit: INPUT.LEFT,
+    className: 'touch-btn touch-dir touch-dir-p2 touch-left',
+    ariaLabel: 'Player 2 Left',
+    iconSvg: SVG_CHEVRON_LEFT,
+    isDirection: true,
+  },
+  {
+    testId: 'touch-p2-right',
+    player: 1,
+    bit: INPUT.RIGHT,
+    className: 'touch-btn touch-dir touch-dir-p2 touch-right',
+    ariaLabel: 'Player 2 Right',
+    iconSvg: SVG_CHEVRON_RIGHT,
+    isDirection: true,
+  },
+];
+
+function readStoredPref(): TouchPref {
+  try {
+    if (typeof localStorage === 'undefined') return 'auto';
+    const raw = localStorage.getItem(TOUCH_PREF_STORAGE_KEY);
+    if (raw === 'on' || raw === 'off') return raw;
+  } catch {
+    // Private browsing or blocked storage — fall back to auto detection
+  }
+  return 'auto';
+}
+
+function writeStoredPref(pref: 'on' | 'off'): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(TOUCH_PREF_STORAGE_KEY, pref);
+    }
+  } catch {
+    // Ignore storage write failures (Safari Private Mode / quota)
+  }
+}
+
+export class TouchControls {
+  private readonly options: TouchControlsOptions;
+  private readonly overlayEl: HTMLDivElement;
+  private readonly buttons: HTMLButtonElement[] = [];
+  private readonly btnMeta = new Map<HTMLElement, { player: 0 | 1; bit: number; isDirection: boolean }>();
+  private readonly dpadMeta = new Map<
+    HTMLElement,
+    { player: 0 | 1; left: HTMLButtonElement; right: HTMLButtonElement }
+  >();
+  private readonly activePointers = new Map<number, ActivePointer>();
+
+  private pref: TouchPref;
+  private visible = false;
+  private twoPlayer = false;
+  private lastP1 = 0;
+  private lastP2 = 0;
+  private destroyed = false;
+
+  private readonly onPointerDownBound: (e: Event) => void;
+  private readonly onPointerMoveBound: (e: Event) => void;
+  private readonly onPointerReleaseBound: (e: Event) => void;
+  private readonly onContextMenuBound: (e: Event) => void;
+  private readonly onWindowBlurBound: () => void;
+  private readonly onOrientationChangeBound: () => void;
+  private readonly onWindowPointerReleaseBound: (e: Event) => void;
+  private readonly onVisibilityChangeBound: () => void;
+
+  constructor(host: HTMLElement, options: TouchControlsOptions) {
+    this.options = options;
+    this.pref = readStoredPref();
+
+    this.onPointerDownBound = (e) => this.handlePointerDown(e as PointerEvent);
+    this.onPointerMoveBound = (e) => this.handlePointerMove(e as PointerEvent);
+    this.onPointerReleaseBound = (e) => this.handlePointerRelease(e as PointerEvent);
+    this.onContextMenuBound = (e) => {
+      e.preventDefault();
+    };
+    this.onWindowBlurBound = () => this.clear();
+    this.onOrientationChangeBound = () => this.clear();
+    this.onWindowPointerReleaseBound = (e) => this.handlePointerRelease(e as PointerEvent);
+    this.onVisibilityChangeBound = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        this.clear();
+      }
+    };
+
+    this.overlayEl = this.buildOverlay();
+    host.appendChild(this.overlayEl);
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('blur', this.onWindowBlurBound);
+      window.addEventListener('orientationchange', this.onOrientationChangeBound);
+      window.addEventListener('pointerup', this.onWindowPointerReleaseBound);
+      window.addEventListener('pointercancel', this.onWindowPointerReleaseBound);
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', this.onVisibilityChangeBound);
+    }
+
+    this.syncDom();
+  }
+
+  public isTouchDevice(): boolean {
+    try {
+      const coarse =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(pointer: coarse)').matches;
+      const touchPoints =
+        typeof navigator !== 'undefined' &&
+        typeof navigator.maxTouchPoints === 'number' &&
+        navigator.maxTouchPoints > 0;
+      return Boolean(coarse || touchPoints);
+    } catch {
+      return false;
+    }
+  }
+
+  public getPref(): TouchPref {
+    return this.pref;
+  }
+
+  public isEnabled(): boolean {
+    if (this.pref === 'on') return true;
+    if (this.pref === 'off') return false;
+    return this.isTouchDevice();
+  }
+
+  public toggleEnabled(): boolean {
+    const nextEnabled = !this.isEnabled();
+    this.pref = nextEnabled ? 'on' : 'off';
+    writeStoredPref(this.pref);
+    this.clear();
+    this.syncDom();
+    return nextEnabled;
+  }
+
+  public setVisible(visible: boolean): void {
+    const next = Boolean(visible);
+    if (!next) {
+      this.clear();
+    }
+    this.visible = next;
+    this.syncDom();
+  }
+
+  public setTwoPlayer(twoPlayer: boolean): void {
+    const next = Boolean(twoPlayer);
+    if (this.twoPlayer !== next) {
+      this.clear();
+    }
+    this.twoPlayer = next;
+    this.syncDom();
+  }
+
+  public clear(): void {
+    this.activePointers.clear();
+    for (const btn of this.buttons) {
+      btn.classList.remove('is-pressed');
+    }
+    const hadInput = this.lastP1 !== 0 || this.lastP2 !== 0;
+    this.lastP1 = 0;
+    this.lastP2 = 0;
+    if (hadInput) {
+      this.options.onChange(0, 0);
+    }
+  }
+
+  public destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.clear();
+
+    for (const btn of this.buttons) {
+      btn.removeEventListener('pointerdown', this.onPointerDownBound);
+      btn.removeEventListener('pointermove', this.onPointerMoveBound);
+      btn.removeEventListener('pointerup', this.onPointerReleaseBound);
+      btn.removeEventListener('pointercancel', this.onPointerReleaseBound);
+      btn.removeEventListener('lostpointercapture', this.onPointerReleaseBound);
+      btn.removeEventListener('contextmenu', this.onContextMenuBound);
+    }
+
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('blur', this.onWindowBlurBound);
+      window.removeEventListener('orientationchange', this.onOrientationChangeBound);
+      window.removeEventListener('pointerup', this.onWindowPointerReleaseBound);
+      window.removeEventListener('pointercancel', this.onWindowPointerReleaseBound);
+    }
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
+    }
+
+    this.overlayEl.remove();
+  }
+
+  private buildOverlay(): HTMLDivElement {
+    const overlay = document.createElement('div');
+    overlay.className = 'touch-overlay is-hidden';
+    overlay.setAttribute('data-testid', 'touch-overlay');
+    overlay.setAttribute('aria-hidden', 'true');
+
+    // P1 Cluster (in 1P spans full bottom: left D-pad + right Jump; in 2P sits bottom-left)
+    const clusterP1 = document.createElement('div');
+    clusterP1.className = 'touch-cluster touch-cluster-p1';
+    const dpadP1 = document.createElement('div');
+    dpadP1.className = 'touch-dpad touch-dpad-p1';
+    const p1LeftBtn = this.createButton(P1_DIR_SPECS[0]);
+    const p1RightBtn = this.createButton(P1_DIR_SPECS[1]);
+    dpadP1.appendChild(p1LeftBtn);
+    dpadP1.appendChild(p1RightBtn);
+    this.dpadMeta.set(dpadP1, { player: 0, left: p1LeftBtn, right: p1RightBtn });
+    clusterP1.appendChild(dpadP1);
+    clusterP1.appendChild(this.createButton(P1_JUMP_SPEC));
+
+    // P2 Cluster (visible only in 2P mode at bottom-right, mirrored: Jump + D-pad)
+    const clusterP2 = document.createElement('div');
+    clusterP2.className = 'touch-cluster touch-cluster-p2';
+    clusterP2.appendChild(this.createButton(P2_JUMP_SPEC));
+    const dpadP2 = document.createElement('div');
+    dpadP2.className = 'touch-dpad touch-dpad-p2';
+    const p2LeftBtn = this.createButton(P2_DIR_SPECS[0]);
+    const p2RightBtn = this.createButton(P2_DIR_SPECS[1]);
+    dpadP2.appendChild(p2LeftBtn);
+    dpadP2.appendChild(p2RightBtn);
+    this.dpadMeta.set(dpadP2, { player: 1, left: p2LeftBtn, right: p2RightBtn });
+    clusterP2.appendChild(dpadP2);
+
+    overlay.appendChild(clusterP1);
+    overlay.appendChild(clusterP2);
+    return overlay;
+  }
+
+  private createButton(spec: ButtonSpec): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = spec.className;
+    btn.setAttribute('data-testid', spec.testId);
+    btn.setAttribute('aria-label', spec.ariaLabel);
+    btn.innerHTML = spec.iconSvg;
+
+    this.buttons.push(btn);
+    this.btnMeta.set(btn, {
+      player: spec.player,
+      bit: spec.bit,
+      isDirection: spec.isDirection,
+    });
+
+    btn.addEventListener('pointerdown', this.onPointerDownBound);
+    if (spec.isDirection) {
+      btn.addEventListener('pointermove', this.onPointerMoveBound);
+    }
+    btn.addEventListener('pointerup', this.onPointerReleaseBound);
+    btn.addEventListener('pointercancel', this.onPointerReleaseBound);
+    btn.addEventListener('lostpointercapture', this.onPointerReleaseBound);
+    btn.addEventListener('contextmenu', this.onContextMenuBound);
+
+    return btn;
+  }
+
+  private syncDom(): void {
+    const shown = this.visible && this.isEnabled();
+    this.overlayEl.classList.toggle('is-hidden', !shown);
+    this.overlayEl.classList.toggle('is-two-player', this.twoPlayer);
+    this.overlayEl.setAttribute('aria-hidden', shown ? 'false' : 'true');
+  }
+
+  private handlePointerDown(e: PointerEvent): void {
+    if (this.destroyed || !this.visible || !this.isEnabled()) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    const btn = e.currentTarget as HTMLButtonElement | null;
+    if (!btn) return;
+    const meta = this.btnMeta.get(btn);
+    if (!meta) return;
+
+    e.preventDefault();
+    if (typeof e.stopPropagation === 'function') {
+      e.stopPropagation();
+    }
+
+    try {
+      if (typeof btn.setPointerCapture === 'function') {
+        btn.setPointerCapture(e.pointerId);
+      }
+    } catch {
+      // Synthetic PointerEvents (Playwright / unit tests) may reject pointer capture
+    }
+
+    this.activePointers.set(e.pointerId, {
+      player: meta.player,
+      bit: meta.bit,
+      btnEl: btn,
+    });
+    this.recompute();
+  }
+
+  private handlePointerMove(e: PointerEvent): void {
+    if (this.destroyed || !this.visible || !this.isEnabled()) return;
+    const active = this.activePointers.get(e.pointerId);
+    if (!active) return;
+    if (active.bit !== INPUT.LEFT && active.bit !== INPUT.RIGHT) return;
+
+    if (typeof document === 'undefined' || typeof document.elementFromPoint !== 'function') {
+      return;
+    }
+
+    const hit = document.elementFromPoint(e.clientX, e.clientY);
+    const targetBtn =
+      this.findTouchButton(hit) ?? this.findDpadMidpointButton(hit, active.player, e.clientX);
+    if (!targetBtn) return;
+
+    const nextMeta = this.btnMeta.get(targetBtn);
+    if (!nextMeta || !nextMeta.isDirection) return;
+    if (nextMeta.player !== active.player) return;
+    if (nextMeta.bit === active.bit && targetBtn === active.btnEl) return;
+
+    this.activePointers.set(e.pointerId, {
+      player: nextMeta.player,
+      bit: nextMeta.bit,
+      btnEl: targetBtn,
+    });
+    this.recompute();
+  }
+
+  private handlePointerRelease(e: PointerEvent): void {
+    if (this.activePointers.delete(e.pointerId)) {
+      this.recompute();
+    }
+  }
+
+  private findTouchButton(el: Element | null): HTMLElement | null {
+    if (!el) return null;
+    if (this.btnMeta.has(el as HTMLElement)) {
+      return el as HTMLElement;
+    }
+    if (typeof el.closest === 'function') {
+      const closest = el.closest('.touch-dir');
+      if (closest && this.btnMeta.has(closest as HTMLElement)) {
+        return closest as HTMLElement;
+      }
+    }
+    return null;
+  }
+
+  private findDpadMidpointButton(
+    el: Element | null,
+    player: 0 | 1,
+    clientX: number,
+  ): HTMLElement | null {
+    if (!el) return null;
+    let dpad: HTMLElement | null = null;
+    if (this.dpadMeta.has(el as HTMLElement)) {
+      dpad = el as HTMLElement;
+    } else if (typeof el.closest === 'function') {
+      const closest = el.closest('.touch-dpad');
+      if (closest && this.dpadMeta.has(closest as HTMLElement)) {
+        dpad = closest as HTMLElement;
+      }
+    }
+    if (!dpad) return null;
+    const meta = this.dpadMeta.get(dpad);
+    if (!meta || meta.player !== player) return null;
+    if (typeof dpad.getBoundingClientRect !== 'function') return null;
+    const rect = dpad.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return null;
+    return clientX < rect.left + rect.width / 2 ? meta.left : meta.right;
+  }
+
+  private recompute(): void {
+    let p1 = 0;
+    let p2 = 0;
+    const pressedEls = new Set<HTMLElement>();
+
+    for (const entry of this.activePointers.values()) {
+      if (entry.player === 0) {
+        p1 |= entry.bit;
+      } else {
+        p2 |= entry.bit;
+      }
+      pressedEls.add(entry.btnEl);
+    }
+
+    for (const btn of this.buttons) {
+      btn.classList.toggle('is-pressed', pressedEls.has(btn));
+    }
+
+    if (p1 !== this.lastP1 || p2 !== this.lastP2) {
+      this.lastP1 = p1;
+      this.lastP2 = p2;
+      this.options.onChange(p1, p2);
+    }
+  }
+}
+
+const SCROLLABLE_TOUCH_SELECTORS = [
+  '.cardbox-body',
+  '.qr-modal-body',
+  '.rule-picker',
+  '.stamp-palette',
+  '.rule-chips',
+] as const;
+
+const LOCKED_PLAY_SELECTORS = ['.stage-wrap', '.touch-overlay'] as const;
+
+function isInsideSelectorList(target: EventTarget | null, selectors: readonly string[]): boolean {
+  if (!target || typeof (target as Element).closest !== 'function') return false;
+  const el = target as Element;
+  for (const sel of selectors) {
+    if (el.closest(sel)) return true;
+  }
+  return false;
+}
+
+/**
+ * Prevents accidental pinch-zoom, Safari gesture zoom, and stage rubber-banding
+ * while keeping modal/palette scrollers and rapid button taps 100% responsive.
+ */
+export function installTouchGestureGuards(stageWrapEl: HTMLElement): () => void {
+  const preventGesture = (e: Event): void => {
+    e.preventDefault();
+  };
+
+  const handleTouchMove = (e: Event): void => {
+    const te = e as TouchEvent;
+    if (te.touches && te.touches.length > 1) {
+      e.preventDefault();
+      return;
+    }
+    if (isInsideSelectorList(e.target, SCROLLABLE_TOUCH_SELECTORS)) {
+      return;
+    }
+    if (isInsideSelectorList(e.target, LOCKED_PLAY_SELECTORS)) {
+      e.preventDefault();
+    }
+  };
+
+  const handleDblClick = (e: Event): void => {
+    e.preventDefault();
+  };
+
+  const passiveFalse: AddEventListenerOptions = { passive: false };
+
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('gesturestart', preventGesture, passiveFalse);
+    document.addEventListener('gesturechange', preventGesture, passiveFalse);
+    document.addEventListener('gestureend', preventGesture, passiveFalse);
+    document.addEventListener('touchmove', handleTouchMove, passiveFalse);
+  }
+
+  if (stageWrapEl && typeof stageWrapEl.addEventListener === 'function') {
+    stageWrapEl.addEventListener('dblclick', handleDblClick);
+  }
+
+  return () => {
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('gesturestart', preventGesture, passiveFalse);
+      document.removeEventListener('gesturechange', preventGesture, passiveFalse);
+      document.removeEventListener('gestureend', preventGesture, passiveFalse);
+      document.removeEventListener('touchmove', handleTouchMove, passiveFalse);
+    }
+    if (stageWrapEl && typeof stageWrapEl.removeEventListener === 'function') {
+      stageWrapEl.removeEventListener('dblclick', handleDblClick);
+    }
+  };
+}
+
+const PORTRAIT_GUARD_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 112" aria-hidden="true" focusable="false">' +
+  // Curved emerald/gold turn arrow
+  '<path d="M22 34 A36 36 0 0 1 78 20" fill="none" stroke="#F5B623" stroke-width="6" stroke-linecap="round"/>' +
+  '<path d="M20 21 L18 37 L34 35" fill="none" stroke="#39C05E" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>' +
+  // Silver-slate tablet body
+  '<rect x="30" y="24" width="52" height="72" rx="11" fill="#4C5D73" stroke="#24303F" stroke-width="3.5"/>' +
+  // Cream screen bezel
+  '<rect x="36" y="32" width="40" height="54" rx="6" fill="#F4F7FB"/>' +
+  // Tablet home pill
+  '<circle cx="56" cy="91" r="2.6" fill="#D8E2EE"/>' +
+  // Smiling green frog face inside tablet
+  '<circle cx="48" cy="51" r="6" fill="#39C05E"/>' +
+  '<circle cx="64" cy="51" r="6" fill="#39C05E"/>' +
+  '<ellipse cx="56" cy="61" rx="14" ry="11" fill="#39C05E"/>' +
+  '<ellipse cx="56" cy="64" rx="10" ry="6.5" fill="#B7F0C4"/>' +
+  '<circle cx="48" cy="51" r="3" fill="#FFFFFF"/>' +
+  '<circle cx="64" cy="51" r="3" fill="#FFFFFF"/>' +
+  '<circle cx="48.8" cy="51" r="1.5" fill="#24303F"/>' +
+  '<circle cx="64.8" cy="51" r="1.5" fill="#24303F"/>' +
+  '<path d="M50 63 Q56 68 62 63" fill="none" stroke="#239947" stroke-width="2.4" stroke-linecap="round"/>' +
+  '</svg>';
+
+/**
+ * Self-contained portrait orientation guard overlay (CSS-driven visibility,
+ * JS only syncs aria-hidden on resize/orientationchange).
+ */
+export function createPortraitGuard(initialLabel: string): {
+  el: HTMLDivElement;
+  setLabel: (label: string) => void;
+  destroy: () => void;
+} {
+  const el = document.createElement('div');
+  el.className = 'portrait-guard';
+  el.setAttribute('data-testid', 'portrait-guard');
+  el.setAttribute('role', 'status');
+  el.setAttribute('aria-live', 'polite');
+
+  const card = document.createElement('div');
+  card.className = 'portrait-guard-card';
+
+  const art = document.createElement('div');
+  art.className = 'portrait-guard-art';
+  art.setAttribute('aria-hidden', 'true');
+  art.innerHTML = PORTRAIT_GUARD_SVG;
+
+  const labelEl = document.createElement('p');
+  labelEl.className = 'portrait-guard-label';
+  labelEl.textContent = initialLabel;
+
+  card.appendChild(art);
+  card.appendChild(labelEl);
+  el.appendChild(card);
+
+  const syncAria = (): void => {
+    const isPortrait =
+      typeof window !== 'undefined' &&
+      typeof window.innerHeight === 'number' &&
+      typeof window.innerWidth === 'number' &&
+      window.innerHeight > window.innerWidth &&
+      window.innerWidth <= 1050;
+    el.setAttribute('aria-hidden', isPortrait ? 'false' : 'true');
+  };
+
+  syncAria();
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('resize', syncAria);
+    window.addEventListener('orientationchange', syncAria);
+  }
+
+  return {
+    el,
+    setLabel(label: string) {
+      labelEl.textContent = label;
+    },
+    destroy() {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('resize', syncAria);
+        window.removeEventListener('orientationchange', syncAria);
+      }
+      el.remove();
+    },
+  };
+}

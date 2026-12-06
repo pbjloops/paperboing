@@ -6,6 +6,7 @@
  */
 
 import './styles/app.css';
+import './styles/touch.css';
 import './styles/print.css';
 
 import { toySynth } from './audio/synth';

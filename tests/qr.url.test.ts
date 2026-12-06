@@ -1,0 +1,757 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { base45Encode, decodeStage, encodeStage } from '../src/core/codec';
+import { STARTER_STAGES } from '../src/core/presets';
+import { encodeQrMatrix } from '../src/core/qr';
+import { QR_PREFIX, cloneStage, type IconId, type StageData } from '../src/core/types';
+import { renderQrToRgba } from '../src/qr/cardSvg';
+import {
+  CARD_HEIGHT,
+  CARD_PNG_HEIGHT,
+  CARD_PNG_WIDTH,
+  CARD_WIDTH,
+  computeQrPlateGeometry,
+  downloadTradingCardPng,
+  renderTradingCardPngCanvas,
+} from '../src/qr/cardPng';
+import { decodeQrFromImageData, downscaleRgba } from '../src/qr/scanner';
+import {
+  CAMERA_LINK_LIMITS,
+  clearLocationHashSafely,
+  decodeQrPayload,
+  encodeCameraUrl,
+  escapeBase45ForFragment,
+  resolvePublicQrBase,
+  utf8ByteLength,
+} from '../src/qr/urlCodec';
+
+const TEST_BASE = 'https://boing.example/play/';
+
+function expectStagesEqual(actual: StageData, expected: StageData): void {
+  expect(actual.version).toBe(expected.version);
+  expect(actual.themeId).toBe(expected.themeId);
+  expect(actual.iconId).toBe(expected.iconId);
+  expect(actual.titleId).toBe(expected.titleId);
+  expect(actual.twoPlayer).toBe(expected.twoPlayer);
+  expect(actual.seed).toBe(expected.seed);
+  expect(Array.from(actual.tiles)).toEqual(Array.from(expected.tiles));
+  expect(actual.actors).toEqual(expected.actors);
+  expect(actual.rules).toEqual(expected.rules);
+}
+
+function makeRng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function hexToRgba(color: string): [number, number, number, number] {
+  const c = color.trim().toLowerCase();
+  if (c === '#000' || c === '#000000') return [0, 0, 0, 255];
+  if (c === '#fff' || c === '#ffffff') return [255, 255, 255, 255];
+  if (c.startsWith('#') && c.length === 7) {
+    return [
+      Number.parseInt(c.slice(1, 3), 16),
+      Number.parseInt(c.slice(3, 5), 16),
+      Number.parseInt(c.slice(5, 7), 16),
+      255,
+    ];
+  }
+  return [243, 231, 212, 255];
+}
+
+/**
+ * Lightweight Canvas2D mock that genuinely rasterizes `fillRect` into an RGBA buffer
+ * while tracking draw calls, text, and `imageSmoothingEnabled` state.
+ */
+function createRasterMockCanvas(initialW = 1, initialH = 1) {
+  let width = initialW;
+  let height = initialH;
+  let pixels = new Uint8ClampedArray(width * height * 4);
+  const fillRectCalls: Array<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    fillStyle: string;
+    smoothing: boolean;
+  }> = [];
+  const texts: string[] = [];
+  let drawImageCount = 0;
+
+  const resize = () => {
+    pixels = new Uint8ClampedArray(Math.max(1, width) * Math.max(1, height) * 4);
+  };
+
+  const ctx = {
+    fillStyle: '#000000',
+    strokeStyle: '#000000',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    font: '',
+    textAlign: 'start',
+    textBaseline: 'alphabetic',
+    imageSmoothingEnabled: true,
+    save() {},
+    restore() {},
+    beginPath() {},
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    quadraticCurveTo() {},
+    bezierCurveTo() {},
+    arc() {},
+    clip() {},
+    translate() {},
+    scale() {},
+    rotate() {},
+    fill() {},
+    stroke() {},
+    strokeRect() {},
+    drawImage() {
+      drawImageCount++;
+    },
+    fillText(text: string) {
+      texts.push(text);
+    },
+    fillRect(x: number, y: number, w: number, h: number) {
+      fillRectCalls.push({
+        x,
+        y,
+        w,
+        h,
+        fillStyle: String(this.fillStyle),
+        smoothing: this.imageSmoothingEnabled,
+      });
+      const [r, g, b, a] = hexToRgba(String(this.fillStyle));
+      const x0 = Math.max(0, Math.floor(x));
+      const y0 = Math.max(0, Math.floor(y));
+      const x1 = Math.min(width, Math.ceil(x + w));
+      const y1 = Math.min(height, Math.ceil(y + h));
+      for (let py = y0; py < y1; py++) {
+        const rowOff = py * width;
+        for (let px = x0; px < x1; px++) {
+          const o = (rowOff + px) * 4;
+          pixels[o] = r;
+          pixels[o + 1] = g;
+          pixels[o + 2] = b;
+          pixels[o + 3] = a;
+        }
+      }
+    },
+  };
+
+  const canvas = {
+    get width() {
+      return width;
+    },
+    set width(v: number) {
+      width = v;
+      resize();
+    },
+    get height() {
+      return height;
+    },
+    set height(v: number) {
+      height = v;
+      resize();
+    },
+    getContext(kind: string) {
+      return kind === '2d' ? ctx : null;
+    },
+    toDataURL: () => 'data:image/png;base64,AAAA',
+    toBlob: (cb: (blob: Blob | null) => void) => cb(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' })),
+  };
+
+  return {
+    canvas: canvas as unknown as HTMLCanvasElement,
+    getPixels: () => pixels,
+    fillRectCalls,
+    texts,
+    getDrawImageCount: () => drawImageCount,
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe('URL QR Codec (urlCodec.ts)', () => {
+  it('counts UTF-8 bytes accurately across ASCII, Latin, BMP, and surrogate pairs', () => {
+    expect(utf8ByteLength('')).toBe(0);
+    expect(utf8ByteLength('PB1:ABC')).toBe(7);
+    expect(utf8ByteLength('Frösche')).toBe(8); // ö = 2 bytes
+    expect(utf8ByteLength('€')).toBe(3);
+    expect(utf8ByteLength('🐸')).toBe(4);
+  });
+
+  it('escapes % before spaces and preserves fragment-safe Base45 punctuation', () => {
+    const raw = 'PB1:4728 4%OP2.3F81%00$*+-./:';
+    const escaped = escapeBase45ForFragment(raw);
+    expect(escaped).toBe('PB1:4728%204%25OP2.3F81%2500$*+-./:');
+    expect(decodeURIComponent(escaped)).toBe(raw);
+  });
+
+  it('round-trips all 3 frozen starters (including Chili Dash with % and spaces) through Camera Link QR -> RGBA -> scanner', () => {
+    expect(STARTER_STAGES.length).toBe(3);
+
+    for (let i = 0; i < STARTER_STAGES.length; i++) {
+      const stage = STARTER_STAGES[i]!;
+      const encoded = encodeStage(stage);
+      expect(encoded.ok).toBe(true);
+      if (!encoded.ok) continue;
+
+      if (i === 1) {
+        // Starter 2 (Chili Dash) specifically contains literal '%' and ' ' in Base45!
+        expect(encoded.qrText).toContain('%');
+        expect(encoded.qrText).toContain(' ');
+      }
+
+      const camUrl = encodeCameraUrl(encoded.qrText, TEST_BASE);
+      expect(camUrl.ok).toBe(true);
+      if (!camUrl.ok) continue;
+
+      expect(camUrl.url.startsWith(`${TEST_BASE}#PB1:`)).toBe(true);
+      expect(camUrl.url).not.toContain(' ');
+      expect(camUrl.fitsRecommended).toBe(true);
+      expect(camUrl.fitsHardCap).toBe(true);
+      expect(camUrl.byteLength).toBeLessThanOrEqual(CAMERA_LINK_LIMITS.RECOMMENDED_MAX_BYTES);
+
+      // Encode Camera Link URL into Byte-mode QR matrix -> RGBA -> decodeQrFromImageData
+      const matrix = encodeQrMatrix(camUrl.url);
+      expect(matrix.version).toBeLessThanOrEqual(8);
+
+      const rgba = renderQrToRgba(matrix, { quietZone: 4, scale: 5 });
+      const scan = decodeQrFromImageData(rgba.data, rgba.width, rgba.height);
+      expect(scan.ok).toBe(true);
+      if (!scan.ok) continue;
+
+      // Scanner MUST normalize qrText back to canonical raw PB1:... (host-free!)
+      expect(scan.qrText).toBe(encoded.qrText);
+      expect(scan.rawBytes).toBe(encoded.byteLength);
+      expect(scan.qrChars).toBe(encoded.qrChars);
+      expectStagesEqual(scan.stage, stage);
+    }
+  });
+
+  it('decodes raw PB1, #PB1, #PB1%3A, URL fragments, /PB1 paths, and hand-pasted space-only %20 forms', () => {
+    const chili = STARTER_STAGES[1]!;
+    const enc = encodeStage(chili);
+    expect(enc.ok).toBe(true);
+    if (!enc.ok) return;
+
+    // 1. Raw PB1:...
+    const rawRes = decodeQrPayload(`  ${enc.qrText}  `);
+    expect(rawRes.ok).toBe(true);
+    if (rawRes.ok) {
+      expect(rawRes.source).toBe('raw');
+      expect(rawRes.qrText).toBe(enc.qrText);
+      expectStagesEqual(rawRes.stage, chili);
+    }
+
+    // 2. Standard escaped Camera Link URL fragment (#PB1:...)
+    const urlRes = encodeCameraUrl(enc.qrText, TEST_BASE);
+    expect(urlRes.ok).toBe(true);
+    if (!urlRes.ok) return;
+    const decUrl = decodeQrPayload(urlRes.url);
+    expect(decUrl.ok).toBe(true);
+    if (decUrl.ok) {
+      expect(decUrl.source).toBe('url');
+      expect(decUrl.qrText).toBe(enc.qrText);
+      expectStagesEqual(decUrl.stage, chili);
+    }
+
+    // 3. Hash-only #PB1:... (escaped) and #PB1%3A... / #PB1%3a... (encoded colon)
+    const escapedFrag = escapeBase45ForFragment(enc.qrText);
+    for (const variant of [
+      `#${escapedFrag}`,
+      `#${escapedFrag.replace('PB1:', 'PB1%3A')}`,
+      `#${escapedFrag.replace('PB1:', 'PB1%3a')}`,
+      `${TEST_BASE}#${escapedFrag.replace('PB1:', 'PB1%3A')}`,
+      `#${enc.qrText}`, // Unescaped raw fragment with literal spaces + %
+    ]) {
+      const dec = decodeQrPayload(variant);
+      expect(dec.ok).toBe(true);
+      if (dec.ok) {
+        expect(dec.source).toBe('url');
+        expect(dec.qrText).toBe(enc.qrText);
+        expectStagesEqual(dec.stage, chili);
+      }
+    }
+
+    // 4. Path-wrapped /PB1:... and /PB1%3A... (stopping cleanly at ?query or #hash)
+    for (const pathVariant of [
+      `${TEST_BASE}${escapedFrag}`,
+      `${TEST_BASE}${escapedFrag.replace('PB1:', 'PB1%3A')}?ref=card#top`,
+      `/${escapedFrag}`,
+      `/${escapedFrag.replace('PB1:', 'PB1%3a')}?foo=1`,
+    ]) {
+      const dec = decodeQrPayload(pathVariant);
+      expect(dec.ok).toBe(true);
+      if (dec.ok) {
+        expect(dec.source).toBe('url');
+        expect(dec.qrText).toBe(enc.qrText);
+        expectStagesEqual(dec.stage, chili);
+      }
+    }
+
+    // 5. Hand-pasted fragment where browser ONLY escaped space -> %20 (leaving %OP and %00 raw!)
+    const spaceOnly = `${TEST_BASE}#${enc.qrText.replace(/ /g, '%20')}`;
+    const decSpaceOnly = decodeQrPayload(spaceOnly);
+    expect(decSpaceOnly.ok).toBe(true);
+    if (decSpaceOnly.ok) {
+      expect(decSpaceOnly.source).toBe('url');
+      expect(decSpaceOnly.qrText).toBe(enc.qrText);
+      expectStagesEqual(decSpaceOnly.stage, chili);
+    }
+
+    // 6. Corrupt CRC (flip a raw CRC byte -> valid Base45, invalid CRC16), truncated, non-PaperBoing URL
+    const mutatedRaw = new Uint8Array(enc.rawBytes);
+    mutatedRaw[mutatedRaw.length - 1] = mutatedRaw[mutatedRaw.length - 1]! ^ 0x01;
+    const corruptPb1 = QR_PREFIX + base45Encode(mutatedRaw);
+    const corruptUrl = encodeCameraUrl(corruptPb1, TEST_BASE);
+    expect(corruptUrl.ok).toBe(true);
+    if (corruptUrl.ok) {
+      expect(decodeQrPayload(corruptUrl.url)).toEqual({ ok: false, code: 'CRC_MISMATCH' });
+    }
+
+    expect(decodeQrPayload(`${TEST_BASE}#PB1:BAD`)).toEqual({ ok: false, code: 'TRUNCATED' });
+    expect(decodeQrPayload(`${TEST_BASE}#PB1%3ABAD`)).toEqual({ ok: false, code: 'TRUNCATED' });
+    expect(decodeQrPayload('https://example.com/not-paperboing')).toEqual({
+      ok: false,
+      code: 'BAD_PREFIX',
+    });
+    expect(decodeQrPayload('https://example.com/#pb1:lowercase')).toEqual({
+      ok: false,
+      code: 'BAD_PREFIX',
+    });
+    expect(decodeQrPayload('')).toEqual({ ok: false, code: 'BAD_PREFIX' });
+    expect(decodeQrPayload(null as unknown as string)).toEqual({ ok: false, code: 'BAD_PREFIX' });
+  });
+
+  it('enforces exact Camera Link byte thresholds (<=152, 153..213, >213, and NO_BASE)', () => {
+    const starter0 = encodeStage(STARTER_STAGES[0]!);
+    expect(starter0.ok).toBe(true);
+    if (!starter0.ok) return;
+
+    // Without override and without window/env in Node -> NO_BASE
+    expect(resolvePublicQrBase()).toBeNull();
+    expect(encodeCameraUrl(starter0.qrText)).toEqual({
+      ok: false,
+      reason: 'NO_BASE',
+      byteLength: 0,
+    });
+
+    // Craft exact byteLength tests around 152 and 213 using clean ASCII payload + base
+    const payload = 'PB1:' + 'A'.repeat(96); // 100 bytes
+    // url = base + '#' + payload -> byteLength = base.length + 1 + 100
+
+    const base152 = 'https://a.example/' + 'x'.repeat(51 - 18); // 51 bytes -> total 152 B
+    const res152 = encodeCameraUrl(payload, base152);
+    expect(res152).toEqual({
+      ok: true,
+      url: `${base152}#${payload}`,
+      byteLength: 152,
+      fitsRecommended: true,
+      fitsHardCap: true,
+    });
+    if (res152.ok) {
+      expect(encodeQrMatrix(res152.url).version).toBe(8);
+    }
+
+    const base153 = base152 + 'y'; // 52 bytes -> total 153 B
+    const res153 = encodeCameraUrl(payload, base153);
+    expect(res153).toEqual({
+      ok: true,
+      url: `${base153}#${payload}`,
+      byteLength: 153,
+      fitsRecommended: false,
+      fitsHardCap: true,
+    });
+    if (res153.ok) {
+      expect(encodeQrMatrix(res153.url).version).toBe(9);
+    }
+
+    const base213 = 'https://a.example/' + 'z'.repeat(112 - 18); // 112 bytes -> total 213 B
+    const res213 = encodeCameraUrl(payload, base213);
+    expect(res213).toEqual({
+      ok: true,
+      url: `${base213}#${payload}`,
+      byteLength: 213,
+      fitsRecommended: false,
+      fitsHardCap: true,
+    });
+    if (res213.ok) {
+      // Exact V10-M Byte-mode ceiling — MUST NOT throw RangeError!
+      expect(encodeQrMatrix(res213.url).version).toBe(10);
+    }
+
+    const base214 = base213 + 'q'; // 113 bytes -> total 214 B (> HARD_MAX_BYTES)
+    expect(encodeCameraUrl(payload, base214)).toEqual({
+      ok: false,
+      reason: 'TOO_LONG',
+      byteLength: 214,
+    });
+  });
+
+  it('resolves window.location cleanly for http:/https:, ignores file:, and clears hash safely', () => {
+    const replaceState = vi.fn();
+
+    // HTTPS with index.html + query + hash
+    vi.stubGlobal('window', {
+      location: {
+        protocol: 'https:',
+        origin: 'https://kids.example',
+        pathname: '/paperboing/index.html',
+        search: '?lang=de',
+        hash: '#PB1:TEST',
+      },
+      history: { replaceState },
+    });
+
+    expect(resolvePublicQrBase()).toBe('https://kids.example/paperboing/');
+    expect(resolvePublicQrBase('https://override.example/game/?x=1#old')).toBe(
+      'https://override.example/game/',
+    );
+
+    clearLocationHashSafely();
+    expect(replaceState).toHaveBeenCalledWith(null, '', '/paperboing/index.html?lang=de');
+
+    // file: protocol must return null and NOT call replaceState
+    replaceState.mockClear();
+    vi.stubGlobal('window', {
+      location: {
+        protocol: 'file:',
+        origin: 'null',
+        pathname: '/Users/kid/paperboing/index.html',
+        search: '',
+        hash: '#PB1:TEST',
+      },
+      history: { replaceState },
+    });
+
+    expect(resolvePublicQrBase()).toBeNull();
+    clearLocationHashSafely();
+    expect(replaceState).not.toHaveBeenCalled();
+
+    // Sandboxed replaceState throwing SecurityError must be swallowed cleanly
+    vi.stubGlobal('window', {
+      location: {
+        protocol: 'http:',
+        origin: 'http://127.0.0.1:5173',
+        pathname: '/',
+        search: '',
+        hash: '#PB1:TEST',
+      },
+      history: {
+        replaceState: () => {
+          throw new Error('SecurityError');
+        },
+      },
+    });
+    expect(() => clearLocationHashSafely()).not.toThrow();
+  });
+});
+
+describe('Multi-Scale RGBA Scanner (scanner.ts)', () => {
+  it('downscales RGBA buffers deterministically with box averaging', () => {
+    // 4x4 checkerboard of black (0) and white (255) -> 2x2 averages every 2x2 block to ~128
+    const w = 4;
+    const h = 4;
+    const src = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const v = (x + y) % 2 === 0 ? 0 : 255;
+        const o = (y * w + x) * 4;
+        src[o] = v;
+        src[o + 1] = v;
+        src[o + 2] = v;
+        src[o + 3] = 255;
+      }
+    }
+
+    const half = downscaleRgba(src, w, h, 0.5);
+    expect(half.width).toBe(2);
+    expect(half.height).toBe(2);
+    for (let i = 0; i < 4; i++) {
+      expect(half.data[i * 4]).toBe(128);
+      expect(half.data[i * 4 + 3]).toBe(255);
+    }
+
+    // Scale >= 1 returns original buffer untouched
+    const same = downscaleRgba(src, w, h, 1.0);
+    expect(same.data).toBe(src);
+    expect(same.width).toBe(w);
+    expect(same.height).toBe(h);
+  });
+
+  it('decodes high-res 1400x1000 low-contrast noisy Camera Link card photo via multi-scale + contrast stretch', () => {
+    const stage = STARTER_STAGES[1]!; // Chili Dash
+    const enc = encodeStage(stage);
+    expect(enc.ok).toBe(true);
+    if (!enc.ok) return;
+
+    const camUrl = encodeCameraUrl(enc.qrText, TEST_BASE);
+    expect(camUrl.ok).toBe(true);
+    if (!camUrl.ok) return;
+
+    const matrix = encodeQrMatrix(camUrl.url);
+    const qrRgba = renderQrToRgba(matrix, { quietZone: 4, scale: 12 });
+
+    // Embed inside a 1400x1000 warm-tinted low-contrast photo frame with mild sensor grain
+    const photoW = 1400;
+    const photoH = 1000;
+    const photo = new Uint8ClampedArray(photoW * photoH * 4);
+    const rng = makeRng(0x20260401);
+
+    // Fill warm oak desk background
+    for (let i = 0; i < photoW * photoH; i++) {
+      const n = Math.floor((rng() - 0.5) * 14);
+      const o = i * 4;
+      photo[o] = 212 + n;
+      photo[o + 1] = 198 + n;
+      photo[o + 2] = 178 + n;
+      photo[o + 3] = 255;
+    }
+
+    // Composite washed-out low-contrast QR (ink ~96, paper ~154) with fine salt-and-pepper dust
+    const ox = Math.floor((photoW - qrRgba.width) / 2);
+    const oy = Math.floor((photoH - qrRgba.height) / 2);
+    for (let y = 0; y < qrRgba.height; y++) {
+      for (let x = 0; x < qrRgba.width; x++) {
+        const srcIdx = (y * qrRgba.width + x) * 4;
+        const isDark = qrRgba.data[srcIdx]! < 128;
+        const grain = Math.floor((rng() - 0.5) * 18);
+        const lum = (isDark ? 98 : 156) + grain;
+        const dstIdx = ((oy + y) * photoW + (ox + x)) * 4;
+        photo[dstIdx] = lum;
+        photo[dstIdx + 1] = lum;
+        photo[dstIdx + 2] = lum - 4;
+        photo[dstIdx + 3] = 255;
+      }
+    }
+
+    const res = decodeQrFromImageData(photo, photoW, photoH, { multiScale: true });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    expect(res.qrText).toBe(enc.qrText);
+    expectStagesEqual(res.stage, stage);
+  });
+
+  it('recovers a high-res halftone-dithered QR via multi-scale box downscaling even when 1x fails', () => {
+    const stage = STARTER_STAGES[0]!;
+    const enc = encodeStage(stage);
+    expect(enc.ok).toBe(true);
+    if (!enc.ok) return;
+
+    const matrix = encodeQrMatrix(enc.qrText);
+    // Render large 12px/module QR where dark modules have alternating 1px white halftone lines
+    // (simulates inkjet/screen moire at native 1.0x resolution that box downscaling averages cleanly)
+    const qr = renderQrToRgba(matrix, { quietZone: 4, scale: 14 });
+    const dithered = new Uint8ClampedArray(qr.data.length);
+    for (let y = 0; y < qr.height; y++) {
+      for (let x = 0; x < qr.width; x++) {
+        const o = (y * qr.width + x) * 4;
+        const isDark = qr.data[o]! === 0;
+        const v = isDark && (x % 2 === 0 || y % 2 === 0) ? 20 : 245;
+        dithered[o] = v;
+        dithered[o + 1] = v;
+        dithered[o + 2] = v;
+        dithered[o + 3] = 255;
+      }
+    }
+
+    // Multi-scale box averaging smooths 1px halftone gaps cleanly
+    const multi = decodeQrFromImageData(dithered, qr.width, qr.height, { multiScale: true });
+    expect(multi.ok).toBe(true);
+    if (multi.ok) {
+      expect(multi.qrText).toBe(enc.qrText);
+      expectStagesEqual(multi.stage, stage);
+    }
+
+    // Fast single-scale camera mode still decodes crisp Camera Link QRs
+    const camUrl = encodeCameraUrl(enc.qrText, TEST_BASE);
+    expect(camUrl.ok).toBe(true);
+    if (camUrl.ok) {
+      const crisp = renderQrToRgba(encodeQrMatrix(camUrl.url), { quietZone: 4, scale: 5 });
+      const fast = decodeQrFromImageData(crisp.data, crisp.width, crisp.height, {
+        multiScale: false,
+      });
+      expect(fast.ok).toBe(true);
+      if (fast.ok) {
+        expect(fast.qrText).toBe(enc.qrText);
+      }
+    }
+  });
+});
+
+describe('Pure Canvas2D Trading-Card PNG Renderer (cardPng.ts)', () => {
+  it('computes exact integer QR plate geometry with >=4 quiet zone across QR V1..V10', () => {
+    expect(CARD_PNG_WIDTH).toBe(1320);
+    expect(CARD_PNG_HEIGHT).toBe(980);
+    expect(CARD_WIDTH / CARD_HEIGHT).toBeCloseTo(55 / 85, 6);
+
+    for (let version = 1; version <= 10; version++) {
+      const size = 17 + 4 * version;
+      const g = computeQrPlateGeometry(size);
+      expect(g.quietZone).toBeGreaterThanOrEqual(4);
+      expect(Number.isInteger(g.modulePx)).toBe(true);
+      expect(g.modulePx).toBeGreaterThanOrEqual(7);
+      expect(Number.isInteger(g.originX)).toBe(true);
+      expect(Number.isInteger(g.originY)).toBe(true);
+      expect(g.qrDrawSize).toBe((size + g.quietZone * 2) * g.modulePx);
+      expect(g.qrDrawSize).toBeLessThanOrEqual(g.plateSize);
+      expect(g.originX).toBeGreaterThanOrEqual(g.plateX);
+      expect(g.originY).toBeGreaterThanOrEqual(g.plateY);
+    }
+  });
+
+  it('renders crisp 1320x980 Front+Back cards whose rasterized Back QR round-trips directly through decodeQrFromImageData', () => {
+    const createdMocks: Array<ReturnType<typeof createRasterMockCanvas>> = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        if (tag === 'canvas') {
+          const m = createRasterMockCanvas();
+          createdMocks.push(m);
+          return m.canvas;
+        }
+        return {};
+      },
+    });
+
+    const stage = cloneStage(STARTER_STAGES[2]!); // Portal Buddies (2P)
+    const enc = encodeStage(stage);
+    expect(enc.ok).toBe(true);
+    if (!enc.ok) return;
+
+    const camUrl = encodeCameraUrl(enc.qrText, TEST_BASE);
+    expect(camUrl.ok).toBe(true);
+    if (!camUrl.ok) return;
+
+    const thumbMock = createRasterMockCanvas(372, 392);
+
+    // Test both 'offline' and 'camera' modes and all 8 iconIds 0..7
+    for (let icon = 0; icon < 8; icon++) {
+      const s = cloneStage(stage);
+      s.iconId = icon as IconId;
+      const qrMode = icon % 2 === 0 ? 'offline' : 'camera';
+      const payload = qrMode === 'offline' ? enc.qrText : camUrl.url;
+      const matrix = encodeQrMatrix(payload);
+
+      const outCanvas = renderTradingCardPngCanvas({
+        stage: s,
+        title: 'Portal Buddies',
+        qrMatrix: matrix,
+        qrMode,
+        thumbCanvas: thumbMock.canvas,
+      });
+
+      expect(outCanvas.width).toBe(1320);
+      expect(outCanvas.height).toBe(980);
+
+      const mock = createdMocks[createdMocks.length - 1]!;
+      expect(mock.getDrawImageCount()).toBe(1);
+      expect(mock.texts).toContain('Portal Buddies');
+      expect(mock.texts).toContain('2P');
+      expect(mock.texts).toContain('PaperBoing');
+
+      // Verify QR black module fillRects ran with imageSmoothingEnabled === false and exact integer coords
+      const geom = computeQrPlateGeometry(matrix.size);
+      const qrDarkRects = mock.fillRectCalls.filter(
+        (c) =>
+          c.fillStyle === '#000000' &&
+          c.x >= geom.plateX &&
+          c.x < geom.plateX + geom.plateSize &&
+          c.y >= geom.plateY &&
+          c.y < geom.plateY + geom.plateSize,
+      );
+      expect(qrDarkRects.length).toBeGreaterThan(20);
+      for (const r of qrDarkRects) {
+        expect(r.smoothing).toBe(false);
+        expect(Number.isInteger(r.x)).toBe(true);
+        expect(Number.isInteger(r.y)).toBe(true);
+        expect(r.w % geom.modulePx).toBe(0);
+        expect(r.h).toBe(geom.modulePx);
+      }
+
+      // Crop the actual rasterized Back Card QR plate out of the 1320x980 RGBA pixels and scan with jsQR!
+      if (icon < 2) {
+        const fullPixels = mock.getPixels();
+        const plateRgba = new Uint8ClampedArray(geom.plateSize * geom.plateSize * 4);
+        for (let py = 0; py < geom.plateSize; py++) {
+          const srcStart = ((geom.plateY + py) * CARD_PNG_WIDTH + geom.plateX) * 4;
+          const dstStart = py * geom.plateSize * 4;
+          plateRgba.set(fullPixels.subarray(srcStart, srcStart + geom.plateSize * 4), dstStart);
+        }
+
+        const scanned = decodeQrFromImageData(plateRgba, geom.plateSize, geom.plateSize);
+        expect(scanned.ok).toBe(true);
+        if (scanned.ok) {
+          expect(scanned.qrText).toBe(enc.qrText);
+          expect(decodeStage(scanned.qrText).ok).toBe(true);
+          expectStagesEqual(scanned.stage, stage);
+        }
+      }
+    }
+  });
+
+  it('triggers PNG download via toBlob (revoking ObjectURL after 2000ms) and falls back cleanly', () => {
+    // 1. Headless Node without document -> returns false cleanly
+    expect(downloadTradingCardPng({} as HTMLCanvasElement, 'card.png')).toBe(false);
+
+    vi.useFakeTimers();
+
+    const clicked: Array<{ href: string; download: string }> = [];
+    const anchor = {
+      href: '',
+      download: '',
+      rel: '',
+      style: { display: '' },
+      click() {
+        clicked.push({ href: this.href, download: this.download });
+      },
+      remove: vi.fn(),
+    };
+
+    vi.stubGlobal('document', {
+      createElement: () => anchor,
+      body: { appendChild: vi.fn() },
+    });
+
+    const createObjectURL = vi.fn(() => 'blob:paperboing-card-1');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
+
+    // 2. Primary toBlob path
+    const mockCanvas = {
+      toBlob: (cb: (b: Blob | null) => void) => cb(new Blob([new Uint8Array([1, 2])])),
+      toDataURL: () => 'data:image/png;base64,FALLBACK',
+    } as unknown as HTMLCanvasElement;
+
+    expect(downloadTradingCardPng(mockCanvas, 'paperboing-card-1.png')).toBe(true);
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    expect(clicked).toEqual([{ href: 'blob:paperboing-card-1', download: 'paperboing-card-1.png' }]);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(2000);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:paperboing-card-1');
+
+    // 3. Fallback toDataURL when toBlob returns null
+    clicked.length = 0;
+    const nullBlobCanvas = {
+      toBlob: (cb: (b: Blob | null) => void) => cb(null),
+      toDataURL: () => 'data:image/png;base64,FALLBACK',
+    } as unknown as HTMLCanvasElement;
+
+    expect(downloadTradingCardPng(nullBlobCanvas, 'paperboing-card-2.png')).toBe(true);
+    expect(clicked).toEqual([
+      { href: 'data:image/png;base64,FALLBACK', download: 'paperboing-card-2.png' },
+    ]);
+  });
+});

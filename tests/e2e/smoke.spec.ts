@@ -2,12 +2,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import type { SimState, StageData } from '../../src/core/types';
+import { decodeStage, encodeStage } from '../../src/core/codec';
+import { STARTER_PACK } from '../../src/core/presets';
+import { encodeQrMatrix } from '../../src/core/qr';
+import { LIMITS, type SimState, type StageData } from '../../src/core/types';
+import { encodeCameraUrl, escapeBase45ForFragment } from '../../src/qr/urlCodec';
 
 interface PaperBoingDebugHook {
   getState: () => SimState;
   getStage: () => StageData;
   getQrText: () => string;
+  getCardBoxCount?: () => number;
 }
 
 declare global {
@@ -26,16 +31,36 @@ interface Box {
 const SCREENSHOT_DIR = path.resolve(process.cwd(), 'test-results', 'screenshots');
 fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
 
+const ARTIFACTS_DIR = path.resolve(process.cwd(), 'artifacts');
+fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
+
+// Frozen v0.1 Starter 0 Golden PB1: fixture (Spring Crown, 42B, 67 chars, QR V4-M)
+const V01_GOLDEN_STARTER_0 =
+  'PB1:112 O4CZC--3 J4M60Q60*Q8Y49N00812-24488676F8GW9I800A60FD00+0JPV';
+
 const PRIMARY_CONTROLS = [
-  'play-btn',
-  'stamp-btn',
-  'coop-btn',
-  'qr-btn',
-  'lang-btn',
-  'mute-btn',
   'starter-0',
   'starter-1',
   'starter-2',
+  'remix-btn',
+  'play-btn',
+  'stamp-btn',
+  'reset-btn',
+  'coop-btn',
+  'card-box-btn',
+  'qr-btn',
+  'touch-toggle-btn',
+  'lang-btn',
+  'mute-btn',
+] as const;
+
+const PWA_OFFLINE_ASSETS = [
+  '/manifest.webmanifest',
+  '/sw.js',
+  '/icon.svg',
+  '/apple-touch-icon.png',
+  '/icon-192.png',
+  '/icon-512.png',
 ] as const;
 
 function isAllowedRequestUrl(rawUrl: string): boolean {
@@ -176,7 +201,10 @@ async function assertCanvasNonBlank(page: Page): Promise<void> {
 
   expect(stats.ok, stats.reason).toBe(true);
   expect(stats.variance, 'Stage canvas pixel variance must be > 0').toBeGreaterThan(25);
-  expect(stats.distinct, 'Stage canvas must show rich sunlit art (multiple distinct colors)').toBeGreaterThanOrEqual(8);
+  expect(
+    stats.distinct,
+    'Stage canvas must show rich sunlit art (multiple distinct colors)',
+  ).toBeGreaterThanOrEqual(8);
 }
 
 async function assertLayoutGate(page: Page, label: string): Promise<void> {
@@ -252,9 +280,13 @@ async function assertLayoutGate(page: Page, label: string): Promise<void> {
 }
 
 /**
- * Generates a valid, spec-compliant non-QR PNG buffer in pure Node (no external assets).
+ * Pure-Node RGB PNG encoder (zero external deps, spec-compliant zlib IDAT + CRC32).
  */
-function createDummyPngBuffer(width = 128, height = 128): Buffer {
+function encodeRgbPng(
+  width: number,
+  height: number,
+  pixelAt: (x: number, y: number) => readonly [number, number, number],
+): Buffer {
   const crcTable = new Uint32Array(256);
   for (let n = 0; n < 256; n++) {
     let c = n;
@@ -296,11 +328,11 @@ function createDummyPngBuffer(width = 128, height = 128): Buffer {
     const row = Buffer.alloc(1 + width * 3);
     row[0] = 0; // filter none
     for (let x = 0; x < width; x++) {
+      const [r, g, b] = pixelAt(x, y);
       const off = 1 + x * 3;
-      // Warm cream/sky stripes — definitely not a QR code
-      row[off] = y % 16 < 8 ? 255 : 180;
-      row[off + 1] = 240;
-      row[off + 2] = 210;
+      row[off] = r;
+      row[off + 1] = g;
+      row[off + 2] = b;
     }
     rawRows.push(row);
   }
@@ -314,16 +346,58 @@ function createDummyPngBuffer(width = 128, height = 128): Buffer {
   ]);
 }
 
+function createDummyPngBuffer(width = 128, height = 128): Buffer {
+  return encodeRgbPng(width, height, (_x, y) => [y % 16 < 8 ? 255 : 180, 240, 210]);
+}
+
+function createQrPngBuffer(qrText: string, scale = 5, quietZone = 4): Buffer {
+  const matrix = encodeQrMatrix(qrText);
+  const totalMods = matrix.size + quietZone * 2;
+  const px = totalMods * scale;
+  return encodeRgbPng(px, px, (x, y) => {
+    const mx = Math.floor(x / scale) - quietZone;
+    const my = Math.floor(y / scale) - quietZone;
+    if (mx >= 0 && mx < matrix.size && my >= 0 && my < matrix.size) {
+      const dark = matrix.modules[my * matrix.size + mx] === 1;
+      return dark ? [0, 0, 0] : [255, 255, 255];
+    }
+    return [255, 255, 255];
+  });
+}
+
+function createRetinaQrPhotoBuffer(qrText: string, width = 1200, height = 900, scale = 10): Buffer {
+  const matrix = encodeQrMatrix(qrText);
+  const quietZone = 4;
+  const plateSize = (matrix.size + quietZone * 2) * scale;
+  const offsetX = Math.floor((width - plateSize) / 2);
+  const offsetY = Math.floor((height - plateSize) / 2);
+  return encodeRgbPng(width, height, (x, y) => {
+    const lx = x - offsetX;
+    const ly = y - offsetY;
+    if (lx >= 0 && lx < plateSize && ly >= 0 && ly < plateSize) {
+      const mx = Math.floor(lx / scale) - quietZone;
+      const my = Math.floor(ly / scale) - quietZone;
+      if (mx >= 0 && mx < matrix.size && my >= 0 && my < matrix.size) {
+        return matrix.modules[my * matrix.size + mx] === 1 ? [14, 14, 14] : [252, 252, 252];
+      }
+      return [252, 252, 252];
+    }
+    return [238, 224, 202];
+  });
+}
+
 async function getDebugSnapshot(page: Page): Promise<{
   status: string;
   tick: number;
-  players: Array<{ x: number; y: number }>;
+  players: Array<{ x: number; y: number; vx: number; vy: number; grounded: boolean }>;
   twoPlayer: boolean;
+  iconId: number;
   titleId: number;
   tiles: number[];
   actorsLen: number;
   rules: Array<{ subject: number; trigger: number; action: number; enabled: boolean }>;
   qrText: string;
+  cardBoxCount: number;
 }> {
   return page.evaluate(() => {
     const api = window.__PAPERBOING__;
@@ -335,19 +409,70 @@ async function getDebugSnapshot(page: Page): Promise<{
     return {
       status: state.status,
       tick: state.tick,
-      players: state.players.map((p) => ({ x: p.x, y: p.y })),
+      players: state.players.map((p) => ({
+        x: p.x,
+        y: p.y,
+        vx: p.vx,
+        vy: p.vy,
+        grounded: p.grounded,
+      })),
       twoPlayer: stage.twoPlayer,
+      iconId: stage.iconId,
       titleId: stage.titleId,
       tiles: Array.from(stage.tiles),
       actorsLen: stage.actors.length,
       rules: stage.rules.map((r) => ({ ...r })),
       qrText: api.getQrText(),
+      cardBoxCount: api.getCardBoxCount ? api.getCardBoxCount() : 0,
     };
   });
 }
 
+async function captureCanvasHash(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const canvas = document.querySelector<HTMLCanvasElement>('[data-testid="stage-canvas"]');
+    if (!canvas) return '';
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+    const { data, width, height } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    // Sample every 16th pixel across full stage to quickly detect visual overlay changes
+    for (let i = 0; i < width * height * 4; i += 64) {
+      h1 = Math.imul(h1 ^ (data[i] ?? 0), 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ (data[i + 1] ?? 0) ^ (data[i + 2] ?? 0), 0x85ebca6b) >>> 0;
+    }
+    return `${h1.toString(16)}-${h2.toString(16)}`;
+  });
+}
+
+async function dispatchTouchPointer(
+  locator: Locator,
+  type: 'pointerdown' | 'pointerup' | 'pointercancel',
+  pointerId: number,
+): Promise<void> {
+  await locator.evaluate(
+    (el, args) => {
+      const rect = el.getBoundingClientRect();
+      const ev = new PointerEvent(args.type, {
+        pointerId: args.pointerId,
+        pointerType: 'touch',
+        isPrimary: args.pointerId === 11,
+        button: 0,
+        buttons: args.type === 'pointerdown' ? 1 : 0,
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + rect.height / 2,
+        bubbles: true,
+        cancelable: true,
+      });
+      el.dispatchEvent(ev);
+    },
+    { type, pointerId },
+  );
+}
+
 test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
-  test('1. Desktop 1280x720: boot sunlit Play-ready, layout/hit-targets, Play -> Win -> Reset', async ({
+  test('1. Desktop 1280x720: boot sunlit Play-ready, layout/hit-targets, PWA assets, Play -> Win -> Reset', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
@@ -359,6 +484,15 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     await waitFrames(page, 6);
 
     await assertLayoutGate(page, '1280x720-EN');
+
+    // Verify all offline PWA icons, manifest, and service worker serve HTTP 200
+    for (const assetPath of PWA_OFFLINE_ASSETS) {
+      const res = await page.request.get(assetPath);
+      expect(res.status(), `PWA asset ${assetPath} must return HTTP 200`).toBe(200);
+      expect((await res.body()).byteLength, `PWA asset ${assetPath} must be non-empty`).toBeGreaterThan(
+        100,
+      );
+    }
 
     // Capture sunlit Desktop Play screenshot
     await page.screenshot({
@@ -386,16 +520,10 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
 
     await expect(page.getByTestId('win-overlay')).toBeVisible();
 
-    // Click Reset (directly if visible, else open Stamp Bar where reset-btn may live)
+    // Click Reset directly in Top Bar
     const resetBtn = page.getByTestId('reset-btn');
-    if (await resetBtn.isVisible()) {
-      await resetBtn.click();
-    } else {
-      await page.getByTestId('stamp-btn').click();
-      await expect(resetBtn).toBeVisible();
-      await resetBtn.click();
-      await page.getByTestId('play-btn').click();
-    }
+    await expect(resetBtn).toBeVisible();
+    await resetBtn.click();
 
     await waitFrames(page, 4);
     const restored = await getDebugSnapshot(page);
@@ -405,7 +533,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     guard.assertClean();
   });
 
-  test('2. Desktop 1280x720: Stamp Edit & Undo, Rule Rack swap + Edit/Picker screenshot', async ({
+  test('2. Desktop 1280x720: Stamp Edit & Undo, Spring-Arc preview, Rule Rack swap + Edit screenshot', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
@@ -423,7 +551,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     await expect(page.getByTestId('undo-btn')).toBeVisible();
     await expect(page.getByTestId('reset-btn')).toBeVisible();
 
-    // Ensure stamp-bar never overlaps top-bar, stage-canvas, or rule-rack
+    // Ensure stamp-bar never overlaps top-bar, stage-canvas, or rule-rack, and all 17 stamps fit cleanly
     const stampBox = await mustBoundingBox(page.getByTestId('stamp-bar'), 'stamp-bar');
     const topBox = await mustBoundingBox(page.getByTestId('top-bar'), 'top-bar');
     const canvasBox = await mustBoundingBox(page.getByTestId('stage-canvas'), 'stage-canvas');
@@ -431,6 +559,13 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     expect(boxesOverlap(stampBox, topBox)).toBe(false);
     expect(boxesOverlap(stampBox, canvasBox)).toBe(false);
     expect(boxesOverlap(stampBox, rackBox)).toBe(false);
+    const paletteOverflow = await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>('.stamp-palette');
+      return el ? el.scrollWidth - el.clientWidth : 999;
+    });
+    expect(paletteOverflow, 'All 17 desktop stamps must fit without horizontal clipping at >=1024px').toBeLessThanOrEqual(
+      2,
+    );
 
     // Stamp a tile in empty upper sky of Starter 1 (~30% x, ~25% y)
     await page.getByTestId('stage-canvas').click({
@@ -452,7 +587,32 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     expect(afterUndo.actorsLen).toBe(beforeEdit.actorsLen);
     expect(afterUndo.qrText).toBe(beforeEdit.qrText);
 
-    // Rule Rack Swap: open Action picker, verify inside viewport, capture Edit+Picker screenshot
+    // Select Spring stamp tool (ACTOR.SPRING = 2) and hover over open lower-right grass edge to reveal full live dotted Spring-Arc preview
+    const hashBeforeSpringHover = await captureCanvasHash(page);
+    await page.getByTestId('stamp-actor-2').click();
+    await page.mouse.move(
+      Math.round(canvasBox.x + canvasBox.width * 0.47),
+      Math.round(canvasBox.y + canvasBox.height * 0.75),
+    );
+    await waitFrames(page, 5);
+
+    const hashDuringSpringHover = await captureCanvasHash(page);
+    expect(
+      hashDuringSpringHover,
+      'Hovering Spring tool in Edit mode must render live ghost & dotted Spring-Arc preview',
+    ).not.toBe(hashBeforeSpringHover);
+
+    // Capture crisp Edit screenshot showcasing Stamp Bar + placed & hovered Spring-Arc preview!
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'desktop-1280x720-edit.png'),
+      fullPage: false,
+    });
+    await page.screenshot({
+      path: path.join(ARTIFACTS_DIR, 'e2e-desktop-edit.png'),
+      fullPage: false,
+    });
+
+    // Rule Rack Swap: open Action picker, verify inside viewport, swap action, add rule
     const initialAction = afterUndo.rules[0]?.action;
     expect(initialAction).toBeDefined();
 
@@ -460,19 +620,11 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     const picker = page.getByTestId('rule-picker');
     const pickerBox = await mustBoundingBox(picker, 'rule-picker');
     assertBoxInViewport(pickerBox, 1280, 720, 'rule-picker');
-    // Wait for picker-in CSS animation (140ms) to finish before capturing crisp visual QA screenshot
-    await page.waitForTimeout(220);
+    await page.waitForTimeout(180);
 
-    await page.screenshot({
-      path: path.join(SCREENSHOT_DIR, 'desktop-1280x720-edit.png'),
-      fullPage: false,
-    });
-
-    // Click a different action option in rule-picker
     const pickerButtons = picker.locator('button');
     const optionCount = await pickerButtons.count();
     expect(optionCount).toBeGreaterThanOrEqual(2);
-    // Pick an option whose index differs from initialAction (Starter 1 rule 0 action is BOING=0 -> click index 2)
     const targetIdx = initialAction === 0 ? 2 : 0;
     await pickerButtons.nth(Math.min(targetIdx, optionCount - 1)).click();
     await waitFrames(page, 3);
@@ -482,7 +634,6 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
       initialAction,
     );
 
-    // Also verify Add Rule works cleanly
     const ruleCountBefore = afterRuleSwap.rules.length;
     await page.getByTestId('rule-add-btn').click();
     await waitFrames(page, 2);
@@ -504,25 +655,26 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
 
     const starter1 = await getDebugSnapshot(page);
 
-    // Open QR Modal (Print tab default)
+    // Open QR Modal (Print tab default -> Single Card)
     await page.getByTestId('qr-btn').click();
     await expect(page.getByTestId('qr-modal')).toBeVisible();
     await expect(page.getByTestId('qr-tab-print')).toBeVisible();
     await expect(page.getByTestId('qr-tab-scan')).toBeVisible();
     await expect(page.getByTestId('qr-print-btn')).toBeVisible();
+    await expect(page.getByTestId('print-mode-single')).toHaveAttribute('aria-pressed', 'true');
 
     const gaugeText = (await page.getByTestId('qr-byte-gauge').textContent()) ?? '';
     const numMatch = gaugeText.match(/\d+/);
     expect(numMatch, `qr-byte-gauge should show numeric budget, got "${gaugeText}"`).not.toBeNull();
     const usedVal = Number(numMatch![0]);
     expect(usedVal).toBeGreaterThan(0);
-    expect(usedVal).toBeLessThanOrEqual(220);
+    expect(usedVal).toBeLessThanOrEqual(LIMITS.MAX_QR_CHARS);
 
     const qrContainer = page.getByTestId('qr-svg-container');
     const qrBox = await mustBoundingBox(qrContainer, 'qr-svg-container');
     assertBoxInViewport(qrBox, 1280, 720, 'qr-svg-container');
 
-    // Capture full-window QR modal screenshot
+    // Capture full-window QR modal screenshot (v0.1 Single Card preview)
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, 'desktop-1280x720-qr.png'),
       fullPage: false,
@@ -565,11 +717,10 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     expect(restoredFromQr.rules).toEqual(starter1.rules);
     expect(restoredFromQr.titleId).toBe(starter1.titleId);
 
-    // Upload a non-QR dummy PNG -> calm icon error feedback & active stage stays untouched!
-    if (!(await page.getByTestId('qr-modal').isVisible())) {
-      await page.getByTestId('qr-btn').click();
-      await expect(page.getByTestId('qr-modal')).toBeVisible();
-    }
+    // Wait for modal auto-close (320ms), then upload a non-QR dummy PNG -> calm icon error & stage untouched!
+    await expect(page.getByTestId('qr-modal')).toBeHidden({ timeout: 3000 });
+    await page.getByTestId('qr-btn').click();
+    await expect(page.getByTestId('qr-modal')).toBeVisible();
     await page.getByTestId('qr-tab-scan').click();
 
     const dummyPng = createDummyPngBuffer(128, 128);
@@ -594,16 +745,25 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     guard.assertClean();
   });
 
-  test('4. EN/DE layout parity (1280x720 & 1024x768) + 2P Co-Op independent controls + Tablet screenshot', async ({
+  test('4. EN/DE layout parity (1280x720, 1180x820, 1024x768) + desktop Touch toggle + 2P Co-Op controls', async ({
     page,
   }) => {
     const guard = attachCleanSessionGuard(page);
 
-    // Desktop 1280x720 DE layout check
+    // Desktop 1280x720 EN -> DE layout check
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.goto('/');
     await expect(page.getByTestId('studio-board')).toBeVisible();
     await waitFrames(page, 4);
+
+    // Desktop touch-toggle-btn defaults OFF and toggles touch-overlay cleanly
+    await expect(page.getByTestId('touch-overlay')).toBeHidden();
+    await expect(page.getByTestId('touch-toggle-btn')).toHaveAttribute('aria-pressed', 'false');
+    await page.getByTestId('touch-toggle-btn').click();
+    await expect(page.getByTestId('touch-overlay')).toBeVisible();
+    await expect(page.getByTestId('touch-toggle-btn')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('touch-toggle-btn').click();
+    await expect(page.getByTestId('touch-overlay')).toBeHidden();
 
     const enPlayLabel = ((await page.getByTestId('play-btn').textContent()) ?? '').trim();
     const enStampLabel = ((await page.getByTestId('stamp-btn').textContent()) ?? '').trim();
@@ -621,12 +781,23 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
 
     await assertLayoutGate(page, '1280x720-DE');
 
-    // Tablet 1024x768 DE layout check + 2P Co-Op
+    // iPad Air 1180x820 DE & EN layout check
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await waitFrames(page, 4);
+    await assertLayoutGate(page, '1180x820-DE');
+
+    await page.getByTestId('lang-btn').click();
+    await waitFrames(page, 3);
+    await assertLayoutGate(page, '1180x820-EN');
+
+    await page.getByTestId('lang-btn').click();
+    await waitFrames(page, 3);
+
+    // Tablet 1024x768 DE & EN layout check + 2P Co-Op
     await page.setViewportSize({ width: 1024, height: 768 });
     await waitFrames(page, 4);
     await assertLayoutGate(page, '1024x768-DE');
 
-    // Also verify Tablet EN briefly, then switch back to DE for screenshot + 2P test
     await page.getByTestId('lang-btn').click();
     await waitFrames(page, 3);
     await assertLayoutGate(page, '1024x768-EN');
@@ -645,6 +816,10 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     // Capture Tablet 1024x768 German + 2P Co-Op screenshot
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, 'tablet-1024x768-de.png'),
+      fullPage: false,
+    });
+    await page.screenshot({
+      path: path.join(ARTIFACTS_DIR, 'e2e-tablet-1024.png'),
       fullPage: false,
     });
 
@@ -677,5 +852,967 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     await waitFrames(page, 2);
 
     guard.assertClean();
+  });
+
+  test('5. Surprise Remix determinism + Undo + Offline Card Box persistence, CRUD & DSGVO audit', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const guard = attachCleanSessionGuard(page);
+
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+
+    const starter0 = await getDebugSnapshot(page);
+    expect(starter0.qrText).toBe(V01_GOLDEN_STARTER_0);
+
+    // 1. Surprise Remix: changes stage deterministically, stays <= 160 QR chars, Undo restores cleanly
+    await page.getByTestId('remix-btn').click();
+    await waitFrames(page, 4);
+    const remix1 = await getDebugSnapshot(page);
+    expect(remix1.qrText, 'Surprise Remix must generate a new stage').not.toBe(starter0.qrText);
+    expect(remix1.qrText.length, 'Remixed stage must stay <= 160 QR chars').toBeLessThanOrEqual(
+      LIMITS.STARTER_TARGET_CHARS,
+    );
+
+    // Undo via Edit Stamp Bar undo-btn restores Starter 0 bit-identically
+    await page.getByTestId('stamp-btn').click();
+    await expect(page.getByTestId('undo-btn')).toBeEnabled();
+    await page.getByTestId('undo-btn').click();
+    await waitFrames(page, 3);
+    const restoredAfterRemixUndo = await getDebugSnapshot(page);
+    expect(restoredAfterRemixUndo.qrText).toBe(starter0.qrText);
+
+    // Clicking Surprise Remix again from Starter 0 produces the exact same deterministic stage!
+    await page.getByTestId('remix-btn').click();
+    await waitFrames(page, 4);
+    const remixRepeat = await getDebugSnapshot(page);
+    expect(remixRepeat.qrText, 'Surprise Remix must be 100% deterministic').toBe(remix1.qrText);
+
+    // 2. Offline Card Box: Save current remixed stage + 2 more cards -> check badge + reload persistence
+    await page.getByTestId('card-box-btn').click();
+    await expect(page.getByTestId('card-box-modal')).toBeVisible();
+    await expect(page.getByTestId('card-box-empty')).toBeVisible();
+
+    // Save 1st card (Remixed stage)
+    await page.getByTestId('card-box-save-btn').click();
+    await expect(page.getByTestId('card-box-grid')).toBeVisible();
+    await expect(page.getByTestId('card-box-badge')).toHaveText('1');
+    await page.getByTestId('card-box-close-btn').click();
+
+    // Switch to Starter 1 (Chili Dash) and save 2nd card
+    await page.getByTestId('starter-1').click();
+    await waitFrames(page, 3);
+    const starter1Snap = await getDebugSnapshot(page);
+    await page.getByTestId('card-box-btn').click();
+    await page.getByTestId('card-box-save-btn').click();
+    await expect(page.getByTestId('card-box-badge')).toHaveText('2');
+    await page.getByTestId('card-box-close-btn').click();
+
+    // Switch to Starter 2 (Portal Buddies 2P) and save 3rd card
+    await page.getByTestId('starter-2').click();
+    await waitFrames(page, 3);
+    await page.getByTestId('card-box-btn').click();
+    await page.getByTestId('card-box-save-btn').click();
+    await expect(page.getByTestId('card-box-badge')).toHaveText('3');
+
+    // Select 2 cards via checkboxes and capture Card Box visual QA screenshot
+    const items = page.locator('[data-testid^="card-box-item-"]');
+    await expect(items).toHaveCount(3);
+    const selectButtons = page.locator('[data-testid^="card-box-select-"]');
+    await selectButtons.nth(0).click();
+    await selectButtons.nth(1).click();
+    await waitFrames(page, 4);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'desktop-1280x720-cardbox.png'),
+      fullPage: false,
+    });
+
+    // 3. DSGVO / Zero-PII localStorage payload audit
+    const rawStored = await page.evaluate(() => localStorage.getItem('paperboing_cardbox_v1'));
+    expect(rawStored, 'Card Box must persist to paperboing_cardbox_v1').not.toBeNull();
+    const parsed = JSON.parse(rawStored!) as {
+      version: number;
+      nextSeq: number;
+      cards: Array<Record<string, unknown>>;
+    };
+    expect(parsed.version).toBe(1);
+    expect(parsed.cards.length).toBe(3);
+
+    const allowedKeys = new Set([
+      'id',
+      'qrText',
+      'titleId',
+      'iconId',
+      'themeId',
+      'twoPlayer',
+      'qrChars',
+      'source',
+      'seq',
+    ]);
+    const allowedSources = new Set(['created', 'scanned', 'remixed']);
+    for (const entry of parsed.cards) {
+      for (const k of Object.keys(entry)) {
+        expect(allowedKeys.has(k), `Unexpected stored key "${k}" (no PII/timestamps allowed)`).toBe(
+          true,
+        );
+      }
+      expect(typeof entry.id).toBe('string');
+      expect(String(entry.id)).toMatch(/^card-[1-9]\d*$/);
+      expect(typeof entry.qrText).toBe('string');
+      expect(String(entry.qrText).startsWith('PB1:')).toBe(true);
+      const dec = decodeStage(String(entry.qrText));
+      expect(dec.ok, 'Every persisted QR string must decode validly').toBe(true);
+      expect(allowedSources.has(String(entry.source))).toBe(true);
+      expect(typeof entry.titleId).toBe('number');
+      expect(typeof entry.iconId).toBe('number');
+      expect(typeof entry.themeId).toBe('number');
+      expect(typeof entry.twoPlayer).toBe('boolean');
+      expect(typeof entry.seq).toBe('number');
+    }
+
+    // 4. Reload persistence check!
+    await page.reload();
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+    await expect(page.getByTestId('card-box-badge')).toHaveText('3');
+
+    // Open Card Box -> verify all 3 cards survived reload -> test Load & Play
+    await page.getByTestId('card-box-btn').click();
+    await expect(page.locator('[data-testid^="card-box-item-"]')).toHaveCount(3);
+
+    // Card at index 1 is Starter 1 (newest-first order: [Starter 2, Starter 1, Remix 1])
+    await page.locator('[data-testid^="card-box-load-"]').nth(1).click();
+    await expect(page.getByTestId('card-box-modal')).toBeHidden();
+    await waitFrames(page, 3);
+    const loadedSnap = await getDebugSnapshot(page);
+    expect(loadedSnap.qrText, 'Load & Play must restore exact saved stage').toBe(
+      starter1Snap.qrText,
+    );
+
+    // 5. Duplicate/Remix & Delete + Undo inside Card Box
+    await page.getByTestId('card-box-btn').click();
+    await expect(page.locator('[data-testid^="card-box-item-"]')).toHaveCount(3);
+
+    await page.locator('[data-testid^="card-box-dup-"]').first().click();
+    await expect(page.locator('[data-testid^="card-box-item-"]')).toHaveCount(4);
+    await expect(page.getByTestId('card-box-badge')).toHaveText('4');
+
+    // Delete newest duplicated card -> Undo toast appears -> 1-tap Undo restores count to 4!
+    await page.locator('[data-testid^="card-box-del-"]').first().click();
+    await expect(page.locator('[data-testid^="card-box-item-"]')).toHaveCount(3);
+    await expect(page.getByTestId('card-box-undo-toast')).toBeVisible();
+
+    await page.getByTestId('card-box-undo-btn').click();
+    await expect(page.locator('[data-testid^="card-box-item-"]')).toHaveCount(4);
+    await expect(page.getByTestId('card-box-badge')).toHaveText('4');
+    await expect(page.getByTestId('card-box-undo-toast')).toBeHidden();
+
+    await page.getByTestId('card-box-close-btn').click();
+    guard.assertClean();
+  });
+
+  test('6. v0.1 Golden QR Scan + Non-Blocking Save Toast + A4 Print Sheets & @media print audit', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const guard = attachCleanSessionGuard(page);
+
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+
+    // Switch to Starter 1 so scanning Starter 0 Golden QR clearly changes the stage
+    await page.getByTestId('starter-1').click();
+    await waitFrames(page, 3);
+    const onStarter1 = await getDebugSnapshot(page);
+    expect(onStarter1.qrText).not.toBe(V01_GOLDEN_STARTER_0);
+
+    // Render frozen v0.1 Starter 0 Golden PB1: QR PNG in pure Node and upload via Scan tab
+    const goldenPng = createQrPngBuffer(V01_GOLDEN_STARTER_0, 5, 4);
+    await page.getByTestId('qr-btn').click();
+    await expect(page.getByTestId('qr-modal')).toBeVisible();
+    await page.getByTestId('qr-tab-scan').click();
+    await page.getByTestId('qr-file-input').setInputFiles({
+      name: 'v01-golden-starter0.png',
+      mimeType: 'image/png',
+      buffer: goldenPng,
+    });
+
+    // Starter 0 loads immediately & modal auto-closes & non-blocking Save Toast appears!
+    await expect
+      .poll(async () => (await getDebugSnapshot(page)).qrText, { timeout: 6000, intervals: [100] })
+      .toBe(V01_GOLDEN_STARTER_0);
+    await expect(page.getByTestId('qr-modal')).toBeHidden({ timeout: 3000 });
+    await expect(page.getByTestId('scan-save-toast')).toBeVisible();
+
+    // 1-tap Save to Card Box from toast
+    await page.getByTestId('scan-save-btn').click();
+    await expect(page.getByTestId('scan-save-toast')).toBeHidden();
+    await expect(page.getByTestId('card-box-badge')).toHaveText('1');
+    expect((await getDebugSnapshot(page)).cardBoxCount).toBe(1);
+
+    // Save 3 more cards (Starter 1, Starter 2, and a Surprise Remix) for a 4-card A4 deck
+    await page.getByTestId('starter-1').click();
+    await page.getByTestId('card-box-btn').click();
+    await page.getByTestId('card-box-save-btn').click();
+    await page.getByTestId('card-box-close-btn').click();
+
+    await page.getByTestId('starter-2').click();
+    await page.getByTestId('card-box-btn').click();
+    await page.getByTestId('card-box-save-btn').click();
+    await page.getByTestId('card-box-close-btn').click();
+
+    await page.getByTestId('remix-btn').click();
+    await page.getByTestId('card-box-btn').click();
+    await page.getByTestId('card-box-save-btn').click();
+    await expect(page.getByTestId('card-box-badge')).toHaveText('4');
+
+    // Select All 4 cards -> Print A4 -> QrModal opens in 4x A4 Fold mode
+    await page.getByTestId('card-box-select-all-btn').click();
+    await page.getByTestId('card-box-print-selected-btn').click();
+
+    await expect(page.getByTestId('qr-modal')).toBeVisible();
+    await expect(page.getByTestId('qr-print-modes')).toBeVisible();
+    await expect(page.getByTestId('print-mode-a4-fold')).toHaveAttribute('aria-pressed', 'true');
+    const a4Preview = page.getByTestId('qr-a4-preview');
+    await expect(a4Preview).toBeVisible();
+    await expect(a4Preview).toHaveAttribute('data-print-mode', 'a4-fold');
+    await waitFrames(page, 4);
+
+    // Capture 4x A4 Fold sheet preview screenshot
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'desktop-1280x720-a4-print.png'),
+      fullPage: false,
+    });
+
+    try {
+      // Verify @media print CSS & pure B/W QR SVGs for 4x A4 Fold mode
+      await page.emulateMedia({ media: 'print' });
+      const foldAudit = await page.evaluate(() => {
+        const displayOf = (sel: string): string => {
+          const el = document.querySelector<HTMLElement>(sel);
+          return el ? window.getComputedStyle(el).display : 'missing';
+        };
+        const sheet = document.querySelector<HTMLElement>('#paperboing-print-sheet');
+        const pairs = Array.from(document.querySelectorAll('.print-fold-pair'));
+        const qrSvgs = Array.from(document.querySelectorAll('.print-qr-plate svg')).map((svg) => ({
+          viewBox: svg.getAttribute('viewBox') ?? '',
+          shapeRendering: svg.getAttribute('shape-rendering') ?? '',
+          html: svg.outerHTML,
+        }));
+        return {
+          appDisplay: displayOf('#app'),
+          modalDisplay: displayOf('.qr-modal-backdrop'),
+          touchDisplay: displayOf('.touch-overlay'),
+          toastDisplay: displayOf('.scan-save-toast'),
+          sheetDisplay: sheet ? window.getComputedStyle(sheet).display : 'missing',
+          pairCount: pairs.length,
+          frontCount: document.querySelectorAll('.print-fold-pair .print-card-front').length,
+          backCount: document.querySelectorAll('.print-fold-pair .print-card-back').length,
+          qrSvgs,
+        };
+      });
+
+      expect(foldAudit.appDisplay).toBe('none');
+      expect(foldAudit.modalDisplay).toBe('none');
+      expect(foldAudit.touchDisplay).toBe('none');
+      expect(foldAudit.toastDisplay).toBe('none');
+      expect(foldAudit.sheetDisplay).toBe('block');
+      expect(foldAudit.pairCount).toBe(4);
+      expect(foldAudit.frontCount).toBe(4);
+      expect(foldAudit.backCount).toBe(4);
+      expect(foldAudit.qrSvgs.length).toBe(4);
+      for (const qr of foldAudit.qrSvgs) {
+        expect(qr.shapeRendering).toBe('crispEdges');
+        expect(qr.html).toContain('fill="#FFFFFF"');
+        expect(qr.html).toContain('fill="#000000"');
+        // viewBox="0 0 N N" where N = (17 + 4*ver) + 2*quietZone(>=4) => N >= 29 and (N - 17 - 8) % 4 === 0
+        const vbParts = qr.viewBox.split(/\s+/).map(Number);
+        expect(vbParts.length).toBe(4);
+        const totalMods = vbParts[2] ?? 0;
+        expect(totalMods).toBeGreaterThanOrEqual(29);
+        expect((totalMods - 8 - 17) % 4, 'QR viewBox must include >=4 quiet zone').toBe(0);
+      }
+
+      // Restore screen media & switch to 9x A4 Deck mode + toggle Fronts / Backs preview
+      await page.emulateMedia({ media: 'screen' });
+      await page.getByTestId('print-mode-a4-9up').click();
+      await expect(page.getByTestId('print-mode-a4-9up')).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByTestId('qr-a4-preview')).toHaveAttribute('data-print-mode', 'a4-9up');
+      await expect(page.getByTestId('qr-a4-preview')).toHaveAttribute('data-page-side', 'fronts');
+
+      const pageToggle = page.getByTestId('qr-a4-page-toggle');
+      await expect(pageToggle).toBeVisible();
+      await pageToggle.click();
+      await expect(page.getByTestId('qr-a4-preview')).toHaveAttribute('data-page-side', 'backs');
+
+      // Verify preview Backs row mirroring [c2, c1, c0, c5, c4, c3, c8, c7, c6]
+      const previewBackOrder = await page.evaluate(() =>
+        Array.from(
+          document.querySelectorAll<HTMLElement>('.qr-mini-9up-grid > .qr-mini-9up-cell'),
+        ).map((el) => el.dataset.duplexSource),
+      );
+      expect(previewBackOrder).toEqual(['2', '1', '0', '5', '4', '3', '8', '7', '6']);
+
+      // Verify @media print CSS for 9x A4 Deck (3x3 Fronts + row-mirrored 3x3 Backs)
+      await page.emulateMedia({ media: 'print' });
+      const nineUpAudit = await page.evaluate(() => {
+        const sheet = document.querySelector<HTMLElement>('#paperboing-print-sheet');
+        const frontCells = Array.from(
+          document.querySelectorAll<HTMLElement>('.print-a4-9up-fronts .print-9up-grid > *'),
+        );
+        const backCells = Array.from(
+          document.querySelectorAll<HTMLElement>('.print-a4-9up-backs .print-9up-grid > *'),
+        );
+        const qrSvgs = Array.from(
+          document.querySelectorAll('.print-a4-9up-backs .print-qr-plate svg'),
+        ).map((svg) => ({
+          viewBox: svg.getAttribute('viewBox') ?? '',
+          html: svg.outerHTML,
+        }));
+        return {
+          sheetDisplay: sheet ? window.getComputedStyle(sheet).display : 'missing',
+          frontTotal: frontCells.length,
+          frontFilled: frontCells.filter((el) => el.classList.contains('print-9up-cell')).length,
+          backTotal: backCells.length,
+          backOrder: backCells.map((el) => el.dataset.duplexSource),
+          backFilledSources: backCells
+            .filter((el) => el.classList.contains('print-9up-cell'))
+            .map((el) => el.dataset.duplexSource),
+          qrSvgs,
+        };
+      });
+
+      expect(nineUpAudit.sheetDisplay).toBe('block');
+      expect(nineUpAudit.frontTotal).toBe(9);
+      expect(nineUpAudit.frontFilled).toBe(4);
+      expect(nineUpAudit.backTotal).toBe(9);
+      expect(nineUpAudit.backOrder).toEqual(['2', '1', '0', '5', '4', '3', '8', '7', '6']);
+      // Cards 0,1,2 occupy row 0 -> mirrored to [2,1,0]; card 3 is row 1 col 0 -> mirrored to row 1 col 2!
+      expect(nineUpAudit.backFilledSources).toEqual(['2', '1', '0', '3']);
+      expect(nineUpAudit.qrSvgs.length).toBe(4);
+      for (const qr of nineUpAudit.qrSvgs) {
+        expect(qr.html).toContain('fill="#FFFFFF"');
+        expect(qr.html).toContain('fill="#000000"');
+        expect(qr.html).toContain('shape-rendering="crispEdges"');
+      }
+    } finally {
+      await page.emulateMedia({ media: 'screen' });
+    }
+
+    await page.getByTestId('qr-close-btn').click();
+    guard.assertClean();
+  });
+
+  test('7. iPad Touch Play (1180x820 1P & 1024x768 DE 2P Split-Screen) + Multi-Touch + Touch Edit', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 1180, height: 820 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
+    const guard = attachCleanSessionGuard(page);
+
+    try {
+      await page.goto('/');
+      await expect(page.getByTestId('studio-board')).toBeVisible();
+      await waitFrames(page, 6);
+
+      // 1. iPad Air 1180x820 EN Layout + Auto-Enabled 1P Touch Overlay
+      await assertLayoutGate(page, 'iPad-1180x820-EN');
+      await expect(page.getByTestId('touch-overlay')).toBeVisible();
+      await expect(page.getByTestId('touch-toggle-btn')).toHaveAttribute('aria-pressed', 'true');
+
+      const p1TouchIds = ['touch-p1-left', 'touch-p1-right', 'touch-p1-jump'] as const;
+      const p1Boxes: Array<{ id: string; box: Box }> = [];
+      for (const id of p1TouchIds) {
+        const box = await mustBoundingBox(page.getByTestId(id), `iPad-1P:${id}`);
+        expect(box.width, `${id} width >= 48px`).toBeGreaterThanOrEqual(48);
+        expect(box.height, `${id} height >= 48px`).toBeGreaterThanOrEqual(48);
+        assertBoxInViewport(box, 1180, 820, `iPad-1P:${id}`);
+        p1Boxes.push({ id, box });
+      }
+      for (let i = 0; i < p1Boxes.length; i++) {
+        for (let j = i + 1; j < p1Boxes.length; j++) {
+          expect(
+            boxesOverlap(p1Boxes[i]!.box, p1Boxes[j]!.box),
+            `1P touch ${p1Boxes[i]!.id} must not overlap ${p1Boxes[j]!.id}`,
+          ).toBe(false);
+        }
+      }
+
+      // Capture iPad Air 1180x820 Play with 1P translucent touch controls
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, 'ipad-1180x820-touch-1p.png'),
+        fullPage: false,
+      });
+      await page.screenshot({
+        path: path.join(ARTIFACTS_DIR, 'e2e-ipad-1p.png'),
+        fullPage: false,
+      });
+
+      // 2. Simultaneous Hold-Direction + Tap-Jump via Multi-Touch Pointer Events
+      // Hold Right briefly then tap Jump while Right is still held on Starter 0
+      const start1P = await getDebugSnapshot(page);
+      const startX = start1P.players[0]!.x;
+      const startY = start1P.players[0]!.y;
+
+      const rightBtn = page.getByTestId('touch-p1-right');
+      const jumpBtn = page.getByTestId('touch-p1-jump');
+
+      // Finger 1 holds Right; Finger 2 taps Jump while Finger 1 stays down
+      await dispatchTouchPointer(rightBtn, 'pointerdown', 11);
+      await page.waitForTimeout(90);
+      await dispatchTouchPointer(jumpBtn, 'pointerdown', 12);
+      await page.waitForTimeout(130);
+
+      const midAir = await getDebugSnapshot(page);
+      const p1Mid = midAir.players[0]!;
+      expect(p1Mid.x, 'P1 must move right during touch-p1-right hold').toBeGreaterThan(startX + 0.15);
+      expect(
+        p1Mid.y < startY - 0.1 || p1Mid.vy < -0.5 || !p1Mid.grounded,
+        'P1 must jump simultaneously while holding right',
+      ).toBe(true);
+
+      // Release both pointers -> immediately zero .is-pressed classes, and velocity settles to 0 on landing
+      await dispatchTouchPointer(jumpBtn, 'pointerup', 12);
+      await dispatchTouchPointer(rightBtn, 'pointerup', 11);
+      const pressedCount = await page.locator('.touch-btn.is-pressed').count();
+      expect(pressedCount, 'Zero touch buttons should remain pressed after release').toBe(0);
+
+      await expect
+        .poll(
+          async () => {
+            const snap = await getDebugSnapshot(page);
+            const p = snap.players[0]!;
+            return p.grounded && Math.abs(p.vx) < 0.05;
+          },
+          { timeout: 3000, intervals: [80] },
+        )
+        .toBe(true);
+
+      // 3. Edit Mode on iPad: roomy Stamp Bar (>= 44-48px), smooth touch swipe painting, Spring-Arc preview
+      await page.getByTestId('stamp-btn').click();
+      await expect(page.getByTestId('stamp-bar')).toBeVisible();
+      await expect(page.getByTestId('touch-overlay')).toBeHidden();
+
+      const tileStampBox = await mustBoundingBox(page.getByTestId('stamp-tile-1'), 'iPad:stamp-tile-1');
+      const springStampBox = await mustBoundingBox(
+        page.getByTestId('stamp-actor-2'),
+        'iPad:stamp-actor-2',
+      );
+      expect(tileStampBox.width, 'iPad stamp button width >= 44px').toBeGreaterThanOrEqual(44);
+      expect(tileStampBox.height, 'iPad stamp button height >= 46px').toBeGreaterThanOrEqual(46);
+      expect(springStampBox.width, 'iPad actor stamp width >= 44px').toBeGreaterThanOrEqual(44);
+      expect(springStampBox.height, 'iPad actor stamp height >= 46px').toBeGreaterThanOrEqual(46);
+
+      // Smooth touch swipe painting across 4 sky cells via Pointer Events (pointerType: 'touch')
+      const beforeSwipe = await getDebugSnapshot(page);
+      const canvasEl = page.getByTestId('stage-canvas');
+      const canvasBox = await mustBoundingBox(canvasEl, 'iPad:stage-canvas');
+
+      await canvasEl.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const mk = (type: string, fx: number, fy: number) =>
+          new PointerEvent(type, {
+            pointerId: 31,
+            pointerType: 'touch',
+            isPrimary: true,
+            button: 0,
+            buttons: type === 'pointerup' ? 0 : 1,
+            clientX: r.left + r.width * fx,
+            clientY: r.top + r.height * fy,
+            bubbles: true,
+            cancelable: true,
+          });
+        el.dispatchEvent(mk('pointerdown', 0.25, 0.2));
+        el.dispatchEvent(mk('pointermove', 0.45, 0.2));
+        el.dispatchEvent(mk('pointerup', 0.45, 0.2));
+      });
+      await waitFrames(page, 3);
+
+      const afterSwipe = await getDebugSnapshot(page);
+      let changedTiles = 0;
+      for (let i = 0; i < beforeSwipe.tiles.length; i++) {
+        if (beforeSwipe.tiles[i] !== afterSwipe.tiles[i]) changedTiles++;
+      }
+      expect(changedTiles, 'Touch swipe painting should paint multiple continuous cells').toBeGreaterThanOrEqual(
+        3,
+      );
+
+      // Undo restores swipe cleanly
+      await page.getByTestId('undo-btn').click();
+      await waitFrames(page, 2);
+      expect((await getDebugSnapshot(page)).tiles).toEqual(beforeSwipe.tiles);
+
+      // Select Spring tool and verify live dotted Spring-Arc preview on iPad
+      const hashBeforeArc = await captureCanvasHash(page);
+      await page.getByTestId('stamp-actor-2').click();
+      await canvasEl.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        el.dispatchEvent(
+          new PointerEvent('pointermove', {
+            pointerId: 32,
+            pointerType: 'touch',
+            clientX: r.left + r.width * 0.5,
+            clientY: r.top + r.height * 0.68,
+            bubbles: true,
+          }),
+        );
+      });
+      await waitFrames(page, 4);
+      const hashAfterArc = await captureCanvasHash(page);
+      expect(hashAfterArc, 'Spring-Arc preview must render on iPad Edit mode').not.toBe(
+        hashBeforeArc,
+      );
+
+      // Return to Play mode -> touch overlay returns
+      await page.getByTestId('play-btn').click();
+      await expect(page.getByTestId('touch-overlay')).toBeVisible();
+
+      // 4. iPad 1024x768 DE 2P Split-Screen Touch Layout
+      await page.setViewportSize({ width: 1024, height: 768 });
+      await page.getByTestId('starter-0').click();
+      await page.getByTestId('lang-btn').click(); // switch to DE
+      await page.getByTestId('coop-btn').click(); // enable 2P
+      await waitFrames(page, 6);
+
+      await assertLayoutGate(page, 'iPad-1024x768-DE');
+      await expect(page.getByTestId('touch-overlay')).toBeVisible();
+      await expect(page.getByTestId('touch-overlay')).toHaveClass(/is-two-player/);
+      // Desktop keyboard coop HUD pills must stay hidden when Touch Overlay is active
+      await expect(page.locator('.coop-hud')).toBeHidden();
+
+      const all2PTouchIds = [
+        'touch-p1-left',
+        'touch-p1-right',
+        'touch-p1-jump',
+        'touch-p2-left',
+        'touch-p2-right',
+        'touch-p2-jump',
+      ] as const;
+      const twoPBoxes: Array<{ id: string; box: Box }> = [];
+      for (const id of all2PTouchIds) {
+        const box = await mustBoundingBox(page.getByTestId(id), `iPad-2P:${id}`);
+        expect(box.width, `${id} width >= 48px`).toBeGreaterThanOrEqual(48);
+        expect(box.height, `${id} height >= 48px`).toBeGreaterThanOrEqual(48);
+        assertBoxInViewport(box, 1024, 768, `iPad-2P:${id}`);
+        twoPBoxes.push({ id, box });
+      }
+      for (let i = 0; i < twoPBoxes.length; i++) {
+        for (let j = i + 1; j < twoPBoxes.length; j++) {
+          expect(
+            boxesOverlap(twoPBoxes[i]!.box, twoPBoxes[j]!.box),
+            `2P touch ${twoPBoxes[i]!.id} must not overlap ${twoPBoxes[j]!.id}`,
+          ).toBe(false);
+        }
+      }
+
+      // Capture iPad 1024x768 DE 2P split-screen touch controls screenshot
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, 'ipad-1024x768-touch-2p.png'),
+        fullPage: false,
+      });
+      await page.screenshot({
+        path: path.join(ARTIFACTS_DIR, 'e2e-ipad-2p.png'),
+        fullPage: false,
+      });
+
+      // Verify independent P1 & P2 movement via split-screen touch controls
+      const start2P = await getDebugSnapshot(page);
+      expect(start2P.twoPlayer).toBe(true);
+      expect(start2P.players.length).toBe(2);
+      const p1InitX = start2P.players[0]!.x;
+      const p2InitX = start2P.players[1]!.x;
+
+      // Move P1 right only
+      await dispatchTouchPointer(page.getByTestId('touch-p1-right'), 'pointerdown', 21);
+      await page.waitForTimeout(240);
+      await dispatchTouchPointer(page.getByTestId('touch-p1-right'), 'pointerup', 21);
+      await waitFrames(page, 3);
+
+      const afterTouchP1 = await getDebugSnapshot(page);
+      expect(afterTouchP1.players[0]!.x, 'P1 must move right on touch-p1-right').toBeGreaterThan(
+        p1InitX + 0.25,
+      );
+      expect(
+        Math.abs(afterTouchP1.players[1]!.x - p2InitX),
+        'P2 must stay unaffected by P1 touch',
+      ).toBeLessThan(0.25);
+
+      // Move P2 right only
+      await dispatchTouchPointer(page.getByTestId('touch-p2-right'), 'pointerdown', 22);
+      await page.waitForTimeout(240);
+      await dispatchTouchPointer(page.getByTestId('touch-p2-right'), 'pointerup', 22);
+      await waitFrames(page, 3);
+
+      const afterTouchP2 = await getDebugSnapshot(page);
+      expect(afterTouchP2.players[1]!.x, 'P2 must move right on touch-p2-right').toBeGreaterThan(
+        afterTouchP1.players[1]!.x + 0.25,
+      );
+
+      // Confirm zero stuck touch inputs and horizontal velocities settle to 0 on both P1 and P2
+      expect(await page.locator('.touch-btn.is-pressed').count()).toBe(0);
+      await expect
+        .poll(
+          async () => {
+            const snap = await getDebugSnapshot(page);
+            const p1 = snap.players[0]!;
+            const p2 = snap.players[1]!;
+            return Math.abs(p1.vx) < 0.05 && Math.abs(p2.vx) < 0.05;
+          },
+          { timeout: 3000, intervals: [80] },
+        )
+        .toBe(true);
+
+      // Check clean canvas box reference wasn't zero
+      expect(canvasBox.width).toBeGreaterThan(400);
+
+      guard.assertClean();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('8. Wave 3: First-Visit Rule Rack Bounce Hint + Hash Boot Auto-Import & Corrupt Hash Resilience', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const guard = attachCleanSessionGuard(page);
+
+    // 1. Fresh visit shows non-blocking rule-rack-hint
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 6);
+
+    const hint = page.getByTestId('rule-rack-hint');
+    await expect(hint).toBeVisible();
+    const hintPointerEvents = await hint.evaluate((el) => window.getComputedStyle(el).pointerEvents);
+    expect(hintPointerEvents, 'rule-rack-hint must be non-blocking (pointer-events: none)').toBe(
+      'none',
+    );
+
+    // Capture clean Desktop Play screenshot showing first-visit rule-rack-hint
+    await page.screenshot({
+      path: path.join(ARTIFACTS_DIR, 'e2e-desktop-play.png'),
+      fullPage: false,
+    });
+
+    // First tap on rule-rack dismisses hint permanently
+    await page.getByTestId('rule-slot-action').click();
+    await expect(hint).toBeHidden();
+    const hintSeen = await page.evaluate(() => localStorage.getItem('paperboing_rule_hint_seen'));
+    expect(hintSeen).toBe('1');
+
+    // Reload stays dismissed
+    await page.reload();
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+    await expect(page.getByTestId('rule-rack-hint')).toBeHidden();
+
+    // 2. Valid #PB1:... Hash Boot Auto-Import (Starter Pack #4 = Sky Hop)
+    const skyHop = STARTER_PACK[3]!;
+    const skyEnc = encodeStage(skyHop);
+    expect(skyEnc.ok).toBe(true);
+    if (!skyEnc.ok) return;
+
+    const fragment = escapeBase45ForFragment(skyEnc.qrText);
+    await page.goto(`/#${fragment}`);
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+
+    const importedSnap = await getDebugSnapshot(page);
+    expect(importedSnap.qrText, 'Hash boot must load the encoded stage directly').toBe(
+      skyEnc.qrText,
+    );
+    expect(importedSnap.titleId).toBe(skyHop.titleId);
+    expect(importedSnap.status).toBe('playing');
+    await expect(page.getByTestId('scan-save-toast')).toBeVisible();
+    const hashAfterImport = await page.evaluate(() => window.location.hash);
+    expect(hashAfterImport, 'Location hash must be cleared cleanly after import').toBe('');
+
+    // 3. Corrupt Hash Resilience (#PB1:INVALID_CRC_TEST via hashchange keeps active stage untouched!)
+    await page.evaluate(() => {
+      window.location.hash = '#PB1:INVALID_CRC_TEST';
+    });
+    await expect(page.getByTestId('hash-error-toast')).toBeVisible();
+    const afterCorrupt = await getDebugSnapshot(page);
+    expect(afterCorrupt.qrText, 'Corrupt hash must NOT wipe active stage').toBe(skyEnc.qrText);
+    const hashAfterCorrupt = await page.evaluate(() => window.location.hash);
+    expect(hashAfterCorrupt).toBe('');
+
+    guard.assertClean();
+  });
+
+  test('9. Wave 3: Dual-QR Toggle, Card Customizer, Save Card PNG, A4 Fold Print Legend & URL-Wrapped Retina Photo Decode', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const guard = attachCleanSessionGuard(page);
+
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+
+    const starter0 = await getDebugSnapshot(page);
+
+    // Open QR Modal
+    await page.getByTestId('qr-btn').click();
+    const modal = page.getByTestId('qr-modal');
+    await expect(modal).toBeVisible();
+    await expect(page.getByTestId('qr-mode-offline')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('qr-mode-url')).toHaveAttribute('aria-pressed', 'false');
+
+    const offlineQrSvg = await page.getByTestId('qr-svg-container').innerHTML();
+
+    // Toggle to Camera Link
+    await page.getByTestId('qr-mode-url').click();
+    await expect(page.getByTestId('qr-mode-url')).toHaveAttribute('aria-pressed', 'true');
+    const urlQrSvg = await page.getByTestId('qr-svg-container').innerHTML();
+    expect(urlQrSvg, 'Toggling Camera Link must re-encode the QR matrix').not.toBe(offlineQrSvg);
+
+    const hintText = ((await page.getByTestId('qr-payload-hint').textContent()) ?? '').trim();
+    expect(
+      hintText.includes('Phone Camera Ready') || hintText.includes('Dense'),
+      `Expected cameraLinkReady or inkjetHint, got "${hintText}"`,
+    ).toBe(true);
+
+    // Customize Card Icon (3 = Crown) and Card Title (next)
+    await page.getByTestId('card-icon-3').click();
+    await expect(page.getByTestId('card-icon-3')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('card-title-next').click();
+    await waitFrames(page, 3);
+
+    const customizedSnap = await getDebugSnapshot(page);
+    expect(customizedSnap.iconId).toBe(3);
+    expect(customizedSnap.titleId).toBe((starter0.titleId + 1) % 8);
+    expect(customizedSnap.qrText).not.toBe(starter0.qrText);
+
+    const afterCustomizeQrSvg = await page.getByTestId('qr-svg-container').innerHTML();
+    expect(afterCustomizeQrSvg, 'Customizing card metadata must re-encode QR').not.toBe(urlQrSvg);
+
+    // Verify modal fits cleanly inside 1280x720 with zero viewport clipping
+    const modalBox = await mustBoundingBox(modal, 'qr-modal-dual-customizer');
+    assertBoxInViewport(modalBox, 1280, 720, 'qr-modal-dual-customizer');
+
+    // Capture Dual-QR + Card Customizer screenshot
+    await page.screenshot({
+      path: path.join(ARTIFACTS_DIR, 'e2e-qr-dual-customizer.png'),
+      fullPage: false,
+    });
+
+    // Save Card PNG download verification (magic bytes 89 50 4E 47)
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('qr-save-png-btn').click(),
+    ]);
+    expect(download.suggestedFilename()).toMatch(/^paperboing-card-\d+\.png$/);
+    const pngPath = await download.path();
+    expect(pngPath).not.toBeNull();
+    const pngBytes = fs.readFileSync(pngPath!);
+    expect(pngBytes.byteLength, 'Exported trading card PNG must be non-trivial').toBeGreaterThan(
+      2000,
+    );
+    expect([pngBytes[0], pngBytes[1], pngBytes[2], pngBytes[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+    // Switch to A4 Fold mode & capture screenshot
+    await page.getByTestId('print-mode-a4-fold').click();
+    await expect(page.getByTestId('qr-a4-preview')).toBeVisible();
+    await waitFrames(page, 4);
+    await page.screenshot({
+      path: path.join(ARTIFACTS_DIR, 'e2e-qr-a4-fold.png'),
+      fullPage: false,
+    });
+
+    // Emulate @media print and verify .print-sheet-legend + hidden portrait-guard & rule-rack-hint
+    try {
+      await page.emulateMedia({ media: 'print' });
+      const printAudit = await page.evaluate(() => {
+        const legend = document.querySelector<HTMLElement>('.print-sheet-legend');
+        const guardEl = document.querySelector<HTMLElement>('.portrait-guard');
+        const hintEl = document.querySelector<HTMLElement>('.rule-rack-hint');
+        const qrPlates = document.querySelectorAll('.print-qr-plate svg').length;
+        const cards = document.querySelectorAll('.print-card').length;
+        return {
+          legendPresent: legend !== null,
+          legendDisplay: legend ? window.getComputedStyle(legend).display : 'missing',
+          legendSvgCount: legend ? legend.querySelectorAll('svg').length : 0,
+          guardDisplay: guardEl ? window.getComputedStyle(guardEl).display : 'missing',
+          hintDisplay: hintEl ? window.getComputedStyle(hintEl).display : 'missing',
+          qrPlates,
+          cards,
+        };
+      });
+      expect(printAudit.legendPresent).toBe(true);
+      expect(printAudit.legendDisplay).not.toBe('none');
+      expect(printAudit.legendSvgCount).toBeGreaterThanOrEqual(2);
+      expect(printAudit.guardDisplay).toBe('none');
+      expect(printAudit.hintDisplay).toBe('none');
+      expect(printAudit.qrPlates).toBeGreaterThanOrEqual(1);
+      expect(printAudit.cards).toBeGreaterThanOrEqual(2);
+    } finally {
+      await page.emulateMedia({ media: 'screen' });
+    }
+
+    // Scan tab: upload a large/Retina PNG containing a URL-wrapped Camera Link QR (Starter 1 = Chili Dash)
+    const chiliEnc = encodeStage(STARTER_PACK[1]!);
+    expect(chiliEnc.ok).toBe(true);
+    if (!chiliEnc.ok) return;
+    const camUrl = encodeCameraUrl(chiliEnc.qrText, 'https://paperboing.example/play/');
+    expect(camUrl.ok).toBe(true);
+    if (!camUrl.ok) return;
+
+    const retinaPhotoPng = createRetinaQrPhotoBuffer(camUrl.url, 1200, 900, 10);
+    await page.getByTestId('qr-tab-scan').click();
+    await page.getByTestId('qr-file-input').setInputFiles({
+      name: 'retina-camera-link-card.png',
+      mimeType: 'image/png',
+      buffer: retinaPhotoPng,
+    });
+
+    await expect
+      .poll(async () => (await getDebugSnapshot(page)).qrText, { timeout: 6000, intervals: [100] })
+      .toBe(chiliEnc.qrText);
+    await expect(page.getByTestId('qr-modal')).toBeHidden({ timeout: 3000 });
+
+    guard.assertClean();
+  });
+
+  test('10. Wave 3: 8-Level Starter Pack Shelf inside CardBoxModal, Multi-Select Print A4 & 2P Twin Leap Play', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const guard = attachCleanSessionGuard(page);
+
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+
+    // Open Card Box -> switch to Starter Pack tab
+    await page.getByTestId('card-box-btn').click();
+    await expect(page.getByTestId('card-box-modal')).toBeVisible();
+    await page.getByTestId('cardbox-tab-starters').click();
+    await expect(page.getByTestId('starter-pack-grid')).toBeVisible();
+    await waitFrames(page, 4);
+
+    // Verify all 8 starter pack items render with zero horizontal overflow
+    for (let i = 0; i < 8; i++) {
+      await expect(page.getByTestId(`starter-pack-item-${i}`)).toBeAttached();
+    }
+    const shelfOverflow = await page.evaluate(() => {
+      const body = document.querySelector<HTMLElement>('.cardbox-body');
+      return body ? body.scrollWidth - body.clientWidth : 999;
+    });
+    expect(shelfOverflow, 'Starter Pack shelf must have zero horizontal overflow').toBeLessThanOrEqual(
+      2,
+    );
+
+    // Capture Starter Pack shelf screenshot
+    await page.screenshot({
+      path: path.join(ARTIFACTS_DIR, 'e2e-cardbox-shelf.png'),
+      fullPage: false,
+    });
+
+    // Select 4 starters and click Print A4 -> opens QrModal in A4 Fold preview
+    for (let i = 0; i < 4; i++) {
+      await page.getByTestId(`starter-pack-select-${i}`).click();
+    }
+    await page.getByTestId('card-box-print-selected-btn').click();
+    await expect(page.getByTestId('qr-modal')).toBeVisible();
+    await expect(page.getByTestId('print-mode-a4-fold')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('qr-a4-preview')).toBeVisible();
+    await page.getByTestId('qr-close-btn').click();
+    await expect(page.getByTestId('qr-modal')).toBeHidden();
+
+    // Play Starter Pack #6 (Twin Leap, 2P)
+    await page.getByTestId('card-box-btn').click();
+    await page.getByTestId('cardbox-tab-starters').click();
+    await page.getByTestId('starter-pack-play-6').click();
+    await expect(page.getByTestId('card-box-modal')).toBeHidden();
+    await waitFrames(page, 4);
+
+    const twinSnap = await getDebugSnapshot(page);
+    expect(twinSnap.twoPlayer, 'Twin Leap (#6) must load as 2P co-op').toBe(true);
+    expect(twinSnap.players.length).toBe(2);
+    expect(twinSnap.titleId).toBe(STARTER_PACK[6]!.titleId);
+    expect(twinSnap.status).toBe('playing');
+
+    guard.assertClean();
+  });
+
+  test('11. Wave 3: iPad Zero-Zoom CSS, Gapless D-Pad & Animated Frog Portrait Guard', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 1180, height: 820 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
+    const guard = attachCleanSessionGuard(page);
+
+    try {
+      await page.goto('/');
+      await expect(page.getByTestId('studio-board')).toBeVisible();
+      await waitFrames(page, 5);
+
+      // Verify computed touch-action hierarchy
+      const touchActions = await page.evaluate(() => {
+        const ta = (sel: string): string => {
+          const el = document.querySelector<HTMLElement>(sel);
+          return el ? window.getComputedStyle(el).touchAction : 'missing';
+        };
+        const leftBtn = document.querySelector<HTMLElement>('[data-testid="touch-p1-left"]');
+        const beforeContent = leftBtn ? window.getComputedStyle(leftBtn, '::before').content : '';
+        return {
+          body: ta('body'),
+          playBtn: ta('[data-testid="play-btn"]'),
+          stageWrap: ta('.stage-wrap'),
+          touchOverlay: ta('.touch-overlay'),
+          touchDpad: ta('.touch-dpad'),
+          beforeContent,
+        };
+      });
+
+      expect(touchActions.body).toBe('manipulation');
+      expect(touchActions.playBtn).toBe('manipulation');
+      expect(touchActions.stageWrap).toBe('none');
+      expect(touchActions.touchOverlay).toBe('none');
+      expect(touchActions.touchDpad).toBe('none');
+      expect(touchActions.beforeContent, 'Gapless D-pad ::before hit-extension active').toBe('""');
+
+      // Gapless D-pad preserves boxesOverlap === false
+      const leftBox = await mustBoundingBox(page.getByTestId('touch-p1-left'), 'dpad-left');
+      const rightBox = await mustBoundingBox(page.getByTestId('touch-p1-right'), 'dpad-right');
+      expect(boxesOverlap(leftBox, rightBox)).toBe(false);
+
+      // Landscape hides portrait-guard
+      await expect(page.getByTestId('portrait-guard')).toBeHidden();
+
+      // Emulate iPad Portrait (768x1024) -> portrait-guard appears immediately
+      await page.setViewportSize({ width: 768, height: 1024 });
+      await waitFrames(page, 4);
+      await expect(page.getByTestId('portrait-guard')).toBeVisible();
+
+      // Capture iPad Portrait Guard screenshot
+      await page.screenshot({
+        path: path.join(ARTIFACTS_DIR, 'e2e-ipad-portrait.png'),
+        fullPage: false,
+      });
+
+      // Rotate back to Landscape (1024x768) -> portrait-guard auto-dismisses immediately
+      await page.setViewportSize({ width: 1024, height: 768 });
+      await waitFrames(page, 4);
+      await expect(page.getByTestId('portrait-guard')).toBeHidden();
+
+      guard.assertClean();
+    } finally {
+      await context.close();
+    }
   });
 });

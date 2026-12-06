@@ -1,0 +1,677 @@
+import { describe, expect, it } from 'vitest';
+import { decodeStage, encodeStage } from '../src/core/codec';
+import { STARTER_STAGES, getStarterStage } from '../src/core/presets';
+import {
+  QR_PREFIX,
+  SCHEMA_VERSION,
+  cloneStage,
+  type StageData,
+} from '../src/core/types';
+import {
+  CARD_BOX_LIMITS,
+  cardBox,
+  createCardBox,
+  deleteCard,
+  duplicateCard,
+  getCard,
+  hasQrText,
+  listCards,
+  restoreCard,
+  saveCard,
+  saveQrText,
+  type SavedCard,
+  type StorageLike,
+} from '../src/storage/cardBox';
+
+function makeMemoryStorage(initial?: Record<string, string>): StorageLike & {
+  dump: () => Record<string, string>;
+} {
+  const map = new Map<string, string>(Object.entries(initial ?? {}));
+  return {
+    getItem(key: string): string | null {
+      return map.has(key) ? map.get(key)! : null;
+    },
+    setItem(key: string, value: string): void {
+      map.set(key, String(value));
+    },
+    removeItem(key: string): void {
+      map.delete(key);
+    },
+    dump(): Record<string, string> {
+      return Object.fromEntries(map.entries());
+    },
+  };
+}
+
+function makeStageWithSeed(seed: number, baseIndex = 0): StageData {
+  const stage = getStarterStage(baseIndex);
+  stage.seed = seed & 0xffff;
+  return stage;
+}
+
+function encodeOrThrow(stage: StageData): string {
+  const res = encodeStage(stage);
+  if (!res.ok) {
+    throw new Error(`Expected valid stage, got ${res.code}`);
+  }
+  return res.qrText;
+}
+
+describe('Offline Card Box Storage (src/storage/cardBox.ts)', () => {
+  it('supports full CRUD lifecycle and persists across store reloads', () => {
+    const storage = makeMemoryStorage();
+    const box = createCardBox(storage);
+
+    expect(box.count()).toBe(0);
+    expect(box.listCards()).toEqual([]);
+
+    const s0 = getStarterStage(0);
+    const s1 = getStarterStage(1);
+    const s2 = getStarterStage(2);
+
+    const r0 = box.saveCard(s0, 'created');
+    expect(r0.ok).toBe(true);
+    if (!r0.ok) return;
+    expect(r0.persisted).toBe(true);
+    expect(r0.value.id).toBe('card-1');
+    expect(r0.value.seq).toBe(1);
+    expect(r0.value.source).toBe('created');
+    expect(r0.value.titleId).toBe(s0.titleId);
+    expect(r0.value.iconId).toBe(s0.iconId);
+    expect(r0.value.themeId).toBe(s0.themeId);
+    expect(r0.value.twoPlayer).toBe(s0.twoPlayer);
+    expect(r0.value.qrChars).toBe(r0.value.qrText.length);
+
+    const qr1 = encodeOrThrow(s1);
+    const r1 = box.saveQrText(`  ${qr1}  `, 'scanned');
+    expect(r1.ok).toBe(true);
+    if (!r1.ok) return;
+    expect(r1.persisted).toBe(true);
+    expect(r1.value.id).toBe('card-2');
+    expect(r1.value.seq).toBe(2);
+    expect(r1.value.source).toBe('scanned');
+    expect(r1.value.qrText).toBe(qr1);
+
+    const r2 = box.saveCard(s2, 'remixed');
+    expect(r2.ok).toBe(true);
+    if (!r2.ok) return;
+    expect(r2.value.twoPlayer).toBe(true);
+    expect(r2.value.seq).toBe(3);
+
+    expect(box.count()).toBe(3);
+    expect(box.hasQrText(qr1)).toBe(true);
+    expect(box.hasQrText(`  ${qr1}\n`)).toBe(true);
+    expect(box.hasQrText('PB1:NONEXISTENT')).toBe(false);
+
+    // Newest-first order (descending seq)
+    const listed = box.listCards();
+    expect(listed.map((c) => c.id)).toEqual(['card-3', 'card-2', 'card-1']);
+    expect(listed.map((c) => c.seq)).toEqual([3, 2, 1]);
+
+    // Defensive clones: mutating returned objects must not alter store
+    (listed[0] as { id: string }).id = 'mutated';
+    expect(box.listCards()[0]?.id).toBe('card-3');
+
+    // getCard returns validated card + decoded StageData
+    const loaded = box.getCard('card-2');
+    expect(loaded).not.toBeNull();
+    expect(loaded?.card.qrText).toBe(qr1);
+    expect(loaded?.stage.titleId).toBe(s1.titleId);
+    expect(Array.from(loaded?.stage.tiles ?? [])).toEqual(Array.from(s1.tiles));
+    expect(loaded?.stage.actors).toEqual(s1.actors);
+    expect(loaded?.stage.rules).toEqual(s1.rules);
+    expect(box.getCard('card-999')).toBeNull();
+    expect(box.getCard('')).toBeNull();
+
+    // Reload from backing storage -> identical deck and nextSeq continuation
+    const reloaded = createCardBox(storage);
+    expect(reloaded.count()).toBe(3);
+    expect(reloaded.listCards()).toEqual(box.listCards());
+    const r3 = reloaded.saveCard(makeStageWithSeed(999, 0));
+    expect(r3.ok).toBe(true);
+    if (!r3.ok) return;
+    expect(r3.value.id).toBe('card-4');
+    expect(r3.value.seq).toBe(4);
+  });
+
+  it('deduplicates exact qrText on saveCard and saveQrText without growing deck', () => {
+    const storage = makeMemoryStorage();
+    const box = createCardBox(storage);
+    const stage = getStarterStage(0);
+    const qrText = encodeOrThrow(stage);
+
+    const first = box.saveCard(stage, 'created');
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+
+    const second = box.saveCard(cloneStage(stage), 'remixed');
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.value).toEqual(first.value);
+
+    const third = box.saveQrText(` ${qrText} `, 'scanned');
+    expect(third.ok).toBe(true);
+    if (!third.ok) return;
+    expect(third.value).toEqual(first.value);
+
+    expect(box.count()).toBe(1);
+  });
+
+  it('duplicateCard clones stage, increments seed with uint16 wraparound & collision retry, and marks source remixed', () => {
+    const storage = makeMemoryStorage();
+    const box = createCardBox(storage);
+
+    const base = makeStageWithSeed(0xffff, 0);
+    const saved = box.saveCard(base, 'created');
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) return;
+
+    // Seed 0xffff -> wraps to 0
+    const dup1 = box.duplicateCard(saved.value.id);
+    expect(dup1.ok).toBe(true);
+    if (!dup1.ok) return;
+    expect(dup1.persisted).toBe(true);
+    expect(dup1.value.id).not.toBe(saved.value.id);
+    expect(dup1.value.qrText).not.toBe(saved.value.qrText);
+    expect(dup1.value.source).toBe('remixed');
+    const dec1 = decodeStage(dup1.value.qrText);
+    expect(dec1.ok).toBe(true);
+    if (!dec1.ok) return;
+    expect(dec1.stage.seed).toBe(0);
+    expect(Array.from(dec1.stage.tiles)).toEqual(Array.from(base.tiles));
+
+    // Duplicating original again collides on seed 0 -> retries and lands on seed 1
+    const dup2 = box.duplicateCard(saved.value.id);
+    expect(dup2.ok).toBe(true);
+    if (!dup2.ok) return;
+    const dec2 = decodeStage(dup2.value.qrText);
+    expect(dec2.ok).toBe(true);
+    if (!dec2.ok) return;
+    expect(dec2.stage.seed).toBe(1);
+    expect(box.count()).toBe(3);
+
+    // Missing id returns NOT_FOUND
+    const missing = box.duplicateCard('card-9999');
+    expect(missing).toEqual({ ok: false, code: 'NOT_FOUND' });
+  });
+
+  it('supports deleteCard and undo via restoreCard at exact index and natural seq order', () => {
+    const storage = makeMemoryStorage();
+    const box = createCardBox(storage);
+
+    const c1 = box.saveCard(makeStageWithSeed(10, 0));
+    const c2 = box.saveCard(makeStageWithSeed(20, 1));
+    const c3 = box.saveCard(makeStageWithSeed(30, 2));
+    expect(c1.ok && c2.ok && c3.ok).toBe(true);
+    if (!c1.ok || !c2.ok || !c3.ok) return;
+
+    // Order is [card-3, card-2, card-1]
+    const del = box.deleteCard(c2.value.id);
+    expect(del.ok).toBe(true);
+    if (!del.ok) return;
+    expect(del.persisted).toBe(true);
+    expect(del.value.index).toBe(1);
+    expect(del.value.deleted).toEqual(c2.value);
+    expect(box.listCards().map((c) => c.id)).toEqual(['card-3', 'card-1']);
+
+    // Undo with exact index restores card-2 to middle slot
+    const restored = box.restoreCard(del.value.deleted, del.value.index);
+    expect(restored.ok).toBe(true);
+    if (!restored.ok) return;
+    expect(restored.value).toEqual(c2.value);
+    expect(box.listCards().map((c) => c.id)).toEqual(['card-3', 'card-2', 'card-1']);
+
+    // Delete again and restore WITHOUT index -> still lands in natural seq order
+    const del2 = box.deleteCard(c2.value.id);
+    expect(del2.ok).toBe(true);
+    if (!del2.ok) return;
+    const restoredNoIdx = box.restoreCard(del2.value.deleted);
+    expect(restoredNoIdx.ok).toBe(true);
+    expect(box.listCards().map((c) => c.id)).toEqual(['card-3', 'card-2', 'card-1']);
+
+    // Deleting unknown card returns NOT_FOUND
+    expect(box.deleteCard('card-nope')).toEqual({ ok: false, code: 'NOT_FOUND' });
+
+    // restoreCard rejects corrupt QR and sanitizes tampered metadata
+    expect(
+      box.restoreCard({ ...c2.value, qrText: 'NOT_A_PB1_CODE' }),
+    ).toEqual({ ok: false, code: 'INVALID_QR' });
+
+    const del3 = box.deleteCard(c1.value.id);
+    expect(del3.ok).toBe(true);
+    if (!del3.ok) return;
+    const tamperedRestore = {
+      ...del3.value.deleted,
+      titleId: 7 as const,
+      themeId: 3 as const,
+      twoPlayer: true,
+      qrChars: 999,
+      userName: 'Alice',
+    } as unknown as SavedCard;
+    const cleanRestored = box.restoreCard(tamperedRestore, del3.value.index);
+    expect(cleanRestored.ok).toBe(true);
+    if (!cleanRestored.ok) return;
+    expect(cleanRestored.value.titleId).toBe(STARTER_STAGES[0]!.titleId);
+    expect(cleanRestored.value.themeId).toBe(STARTER_STAGES[0]!.themeId);
+    expect(cleanRestored.value.twoPlayer).toBe(false);
+    expect(cleanRestored.value.qrChars).toBe(del3.value.deleted.qrText.length);
+    expect('userName' in cleanRestored.value).toBe(false);
+  });
+
+  it('rejects corrupt, invalid, and non-PB1 inputs on write', () => {
+    const box = createCardBox(makeMemoryStorage());
+
+    const invalidStage = cloneStage(getStarterStage(0));
+    (invalidStage as { version: number }).version = 99;
+    expect(box.saveCard(invalidStage)).toEqual({ ok: false, code: 'INVALID_STAGE' });
+
+    const badTiles = cloneStage(getStarterStage(0));
+    badTiles.tiles = new Uint8Array(10);
+    expect(box.saveCard(badTiles)).toEqual({ ok: false, code: 'INVALID_STAGE' });
+
+    expect(box.saveCard(null as unknown as StageData)).toEqual({
+      ok: false,
+      code: 'INVALID_STAGE',
+    });
+
+    const validQr = encodeOrThrow(getStarterStage(0));
+    const flippedCrc =
+      validQr.slice(0, -1) + (validQr.endsWith('0') ? '1' : '0');
+
+    const badQrInputs = [
+      '',
+      '   ',
+      'https://example.com/game',
+      'PB2:123456',
+      'PB1:!!!NOT_BASE45!!!',
+      'PB1:1234',
+      flippedCrc,
+    ];
+    for (const bad of badQrInputs) {
+      expect(box.saveQrText(bad)).toEqual({ ok: false, code: 'INVALID_QR' });
+    }
+    expect(box.count()).toBe(0);
+  });
+
+  it('silently drops corrupt/tampered JSON entries and recomputes metadata on read', () => {
+    const validStage = getStarterStage(1);
+    const validQr = encodeOrThrow(validStage);
+    const tamperedPayload = {
+      version: CARD_BOX_LIMITS.SCHEMA_VERSION,
+      nextSeq: 10,
+      cards: [
+        {
+          id: 'card-5',
+          qrText: validQr,
+          // Tampered metadata + illicit PII/free-text/timestamp fields
+          titleId: 7,
+          iconId: 7,
+          themeId: 3,
+          twoPlayer: true,
+          qrChars: 1,
+          source: 'scanned',
+          seq: 5,
+          playerName: 'Secret Kid Name',
+          email: 'kid@example.com',
+          notes: 'free text note',
+          createdAt: 1700000000000,
+        },
+        // Duplicate QR should be dropped
+        {
+          id: 'card-6',
+          qrText: validQr,
+          source: 'created',
+          seq: 6,
+        },
+        // Corrupt CRC should be dropped
+        {
+          id: 'card-7',
+          qrText: validQr.slice(0, -1) + (validQr.endsWith('A') ? 'B' : 'A'),
+          source: 'created',
+          seq: 7,
+        },
+        // Non-PB1 string should be dropped
+        {
+          id: 'card-8',
+          qrText: 'https://evil.example/payload',
+          source: 'scanned',
+          seq: 8,
+        },
+        // Malformed entry
+        null,
+        'garbage',
+      ],
+    };
+
+    const storage = makeMemoryStorage({
+      [CARD_BOX_LIMITS.STORAGE_KEY]: JSON.stringify(tamperedPayload),
+    });
+
+    const box = createCardBox(storage);
+    expect(box.count()).toBe(1);
+    const [card] = box.listCards();
+    expect(card).toBeDefined();
+    if (!card) return;
+
+    // Metadata strictly recomputed from decodeStage(validQr)
+    expect(card.id).toBe('card-5');
+    expect(card.qrText).toBe(validQr);
+    expect(card.titleId).toBe(validStage.titleId);
+    expect(card.iconId).toBe(validStage.iconId);
+    expect(card.themeId).toBe(validStage.themeId);
+    expect(card.twoPlayer).toBe(validStage.twoPlayer);
+    expect(card.qrChars).toBe(validQr.length);
+    expect(card.source).toBe('scanned');
+    expect(card.seq).toBe(5);
+    expect(Object.keys(card).sort()).toEqual([
+      'iconId',
+      'id',
+      'qrChars',
+      'qrText',
+      'seq',
+      'source',
+      'themeId',
+      'titleId',
+      'twoPlayer',
+    ]);
+
+    // Totally corrupt JSON or wrong schema version starts clean without throwing
+    const badJsonBox = createCardBox(
+      makeMemoryStorage({ [CARD_BOX_LIMITS.STORAGE_KEY]: '{not-valid-json' }),
+    );
+    expect(badJsonBox.count()).toBe(0);
+
+    const wrongVersionBox = createCardBox(
+      makeMemoryStorage({
+        [CARD_BOX_LIMITS.STORAGE_KEY]: JSON.stringify({
+          version: 99,
+          nextSeq: 2,
+          cards: [{ id: 'card-1', qrText: validQr, source: 'created', seq: 1 }],
+        }),
+      }),
+    );
+    expect(wrongVersionBox.count()).toBe(0);
+
+    // Tampered PII card ID is replaced with opaque local 'card-<seq>'
+    const piiIdBox = createCardBox(
+      makeMemoryStorage({
+        [CARD_BOX_LIMITS.STORAGE_KEY]: JSON.stringify({
+          version: 1,
+          nextSeq: 2,
+          cards: [{ id: 'alice-personal-uuid', qrText: validQr, source: 'evil', seq: 3 }],
+        }),
+      }),
+    );
+    expect(piiIdBox.listCards()[0]?.id).toBe('card-3');
+    expect(piiIdBox.listCards()[0]?.source).toBe('created');
+  });
+
+  it('falls back seamlessly to in-memory session deck when storage is null or blocked (Safari Private Mode)', () => {
+    // Explicit null storage
+    const memBox = createCardBox(null);
+    const saved = memBox.saveCard(getStarterStage(0), 'created');
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) return;
+    expect(saved.persisted).toBe(false);
+    expect(memBox.count()).toBe(1);
+
+    const dup = memBox.duplicateCard(saved.value.id);
+    expect(dup.ok).toBe(true);
+    if (!dup.ok) return;
+    expect(dup.persisted).toBe(false);
+    expect(memBox.count()).toBe(2);
+
+    // Blocked getItem (SecurityError)
+    const blockedGetStorage: StorageLike = {
+      getItem() {
+        const err = new Error('Blocked');
+        err.name = 'SecurityError';
+        throw err;
+      },
+      setItem() {
+        const err = new Error('Blocked');
+        err.name = 'SecurityError';
+        throw err;
+      },
+      removeItem() {},
+    };
+    const boxGetBlocked = createCardBox(blockedGetStorage);
+    const rBlocked = boxGetBlocked.saveCard(getStarterStage(1));
+    expect(rBlocked.ok).toBe(true);
+    if (!rBlocked.ok) return;
+    expect(rBlocked.persisted).toBe(false);
+    expect(boxGetBlocked.count()).toBe(1);
+
+    // getItem succeeds, setItem throws SecurityError (Safari Private Mode write block)
+    const blockedSetStorage: StorageLike = {
+      getItem() {
+        return null;
+      },
+      setItem() {
+        const err = new Error('Private mode blocked');
+        err.name = 'SecurityError';
+        throw err;
+      },
+      removeItem() {},
+    };
+    const boxSetBlocked = createCardBox(blockedSetStorage);
+    const rSetBlocked = boxSetBlocked.saveCard(getStarterStage(2));
+    expect(rSetBlocked.ok).toBe(true);
+    if (!rSetBlocked.ok) return;
+    expect(rSetBlocked.persisted).toBe(false);
+    expect(boxSetBlocked.count()).toBe(1);
+    expect(boxSetBlocked.getCard(rSetBlocked.value.id)?.stage.twoPlayer).toBe(true);
+  });
+
+  it('rolls back in-memory state atomically on QuotaExceededError across all browser error shapes', () => {
+    const quotaErrors: unknown[] = [
+      Object.assign(new Error('Quota exceeded'), { name: 'QuotaExceededError' }),
+      Object.assign(new Error('Firefox quota'), { name: 'NS_ERROR_DOM_QUOTA_REACHED' }),
+      Object.assign(new Error('Legacy Safari code 22'), { code: 22 }),
+      Object.assign(new Error('Legacy Firefox code 1014'), { code: 1014 }),
+    ];
+
+    for (const quotaErr of quotaErrors) {
+      let failWrites = false;
+      const backing = makeMemoryStorage();
+      const flakyStorage: StorageLike = {
+        getItem: (k) => backing.getItem(k),
+        removeItem: (k) => backing.removeItem(k),
+        setItem(k, v) {
+          if (failWrites) {
+            throw quotaErr;
+          }
+          backing.setItem(k, v);
+        },
+      };
+
+      const box = createCardBox(flakyStorage);
+      const initial = box.saveCard(makeStageWithSeed(1, 0));
+      expect(initial.ok).toBe(true);
+      if (!initial.ok) return;
+
+      failWrites = true;
+
+      // saveCard fails and rolls back
+      const saveFail = box.saveCard(makeStageWithSeed(2, 1));
+      expect(saveFail).toEqual({ ok: false, code: 'QUOTA_EXCEEDED' });
+      expect(box.count()).toBe(1);
+      expect(box.listCards().map((c) => c.id)).toEqual(['card-1']);
+
+      // saveQrText fails and rolls back
+      const qrFail = box.saveQrText(encodeOrThrow(makeStageWithSeed(3, 2)));
+      expect(qrFail).toEqual({ ok: false, code: 'QUOTA_EXCEEDED' });
+      expect(box.count()).toBe(1);
+
+      // duplicateCard fails and rolls back
+      const dupFail = box.duplicateCard('card-1');
+      expect(dupFail).toEqual({ ok: false, code: 'QUOTA_EXCEEDED' });
+      expect(box.count()).toBe(1);
+
+      // deleteCard fails and rolls back (card stays intact!)
+      const delFail = box.deleteCard('card-1');
+      expect(delFail).toEqual({ ok: false, code: 'QUOTA_EXCEEDED' });
+      expect(box.count()).toBe(1);
+
+      // Once quota clears, nextSeq was cleanly rolled back -> next card is still card-2
+      failWrites = false;
+      const recovered = box.saveCard(makeStageWithSeed(2, 1));
+      expect(recovered.ok).toBe(true);
+      if (!recovered.ok) return;
+      expect(recovered.value.id).toBe('card-2');
+      expect(recovered.value.seq).toBe(2);
+    }
+  });
+
+  it('enforces CARD_BOX_LIMITS.MAX_CARDS (36) with DECK_FULL and allows dedup when full', () => {
+    const storage = makeMemoryStorage();
+    const box = createCardBox(storage);
+
+    const savedIds: string[] = [];
+    for (let i = 0; i < CARD_BOX_LIMITS.MAX_CARDS; i += 1) {
+      const res = box.saveCard(makeStageWithSeed(1000 + i, i % 3));
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        savedIds.push(res.value.id);
+      }
+    }
+    expect(box.count()).toBe(CARD_BOX_LIMITS.MAX_CARDS);
+
+    // 37th unique card fails with DECK_FULL
+    const extraStage = makeStageWithSeed(5000, 0);
+    expect(box.saveCard(extraStage)).toEqual({ ok: false, code: 'DECK_FULL' });
+    expect(box.saveQrText(encodeOrThrow(extraStage))).toEqual({ ok: false, code: 'DECK_FULL' });
+    expect(box.duplicateCard(savedIds[0]!)).toEqual({ ok: false, code: 'DECK_FULL' });
+
+    // Saving an already-present card still deduplicates cleanly even when full
+    const existingStage = makeStageWithSeed(1000, 0);
+    const dedup = box.saveCard(existingStage);
+    expect(dedup.ok).toBe(true);
+    expect(box.count()).toBe(CARD_BOX_LIMITS.MAX_CARDS);
+
+    // Deleting 1 card frees a slot for 1 new card
+    const removed = box.deleteCard(savedIds[0]!);
+    expect(removed.ok).toBe(true);
+    expect(box.count()).toBe(CARD_BOX_LIMITS.MAX_CARDS - 1);
+    const addedAfterDelete = box.saveCard(extraStage);
+    expect(addedAfterDelete.ok).toBe(true);
+    expect(box.count()).toBe(CARD_BOX_LIMITS.MAX_CARDS);
+
+    // Restoring deleted card when full again returns DECK_FULL
+    if (removed.ok) {
+      expect(box.restoreCard(removed.value.deleted, removed.value.index)).toEqual({
+        ok: false,
+        code: 'DECK_FULL',
+      });
+    }
+
+    // Stored JSON with > MAX_CARDS valid entries is clamped to MAX_CARDS on load
+    const bloatedCards = Array.from({ length: CARD_BOX_LIMITS.MAX_CARDS + 5 }, (_, idx) => ({
+      id: `card-${idx + 1}`,
+      qrText: encodeOrThrow(makeStageWithSeed(2000 + idx, idx % 3)),
+      source: 'created',
+      seq: idx + 1,
+    }));
+    const clampedBox = createCardBox(
+      makeMemoryStorage({
+        [CARD_BOX_LIMITS.STORAGE_KEY]: JSON.stringify({
+          version: CARD_BOX_LIMITS.SCHEMA_VERSION,
+          nextSeq: bloatedCards.length + 1,
+          cards: bloatedCards,
+        }),
+      }),
+    );
+    expect(clampedBox.count()).toBe(CARD_BOX_LIMITS.MAX_CARDS);
+  });
+
+  it('persists ZERO PII, ZERO free-text, ZERO UUIDs, and ZERO wall-clock timestamps', () => {
+    const storage = makeMemoryStorage();
+    const box = createCardBox(storage);
+
+    box.saveCard(getStarterStage(0), 'created');
+    box.saveQrText(encodeOrThrow(getStarterStage(1)), 'scanned');
+    box.saveCard(getStarterStage(2), 'remixed');
+
+    const raw = storage.getItem(CARD_BOX_LIMITS.STORAGE_KEY);
+    expect(raw).not.toBeNull();
+    if (!raw) return;
+
+    const parsed = JSON.parse(raw) as {
+      version: number;
+      nextSeq: number;
+      cards: Array<Record<string, unknown>>;
+    };
+
+    expect(Object.keys(parsed).sort()).toEqual(['cards', 'nextSeq', 'version']);
+    expect(parsed.version).toBe(SCHEMA_VERSION);
+    expect(parsed.nextSeq).toBe(4);
+    expect(parsed.cards.length).toBe(3);
+
+    const uuidRe = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+    const isoDateRe = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+    expect(uuidRe.test(raw)).toBe(false);
+    expect(isoDateRe.test(raw)).toBe(false);
+
+    for (const card of parsed.cards) {
+      expect(Object.keys(card).sort()).toEqual([
+        'iconId',
+        'id',
+        'qrChars',
+        'qrText',
+        'seq',
+        'source',
+        'themeId',
+        'titleId',
+        'twoPlayer',
+      ]);
+      expect(String(card.id)).toMatch(/^card-[1-9]\d*$/);
+      expect(String(card.qrText).startsWith(QR_PREFIX)).toBe(true);
+      expect(['created', 'scanned', 'remixed']).toContain(card.source);
+      expect(typeof card.titleId).toBe('number');
+      expect(typeof card.iconId).toBe('number');
+      expect(typeof card.themeId).toBe('number');
+      expect(typeof card.twoPlayer).toBe('boolean');
+      // seq is a small local monotonic integer, never an epoch ms wall-clock timestamp
+      expect(Number(card.seq)).toBeGreaterThanOrEqual(1);
+      expect(Number(card.seq)).toBeLessThan(1000);
+    }
+  });
+
+  it('exposes working default singleton cardBox and bound convenience functions', () => {
+    expect(typeof cardBox.listCards).toBe('function');
+    expect(typeof listCards).toBe('function');
+    expect(typeof getCard).toBe('function');
+    expect(typeof hasQrText).toBe('function');
+    expect(typeof saveCard).toBe('function');
+    expect(typeof saveQrText).toBe('function');
+    expect(typeof duplicateCard).toBe('function');
+    expect(typeof deleteCard).toBe('function');
+    expect(typeof restoreCard).toBe('function');
+
+    const initialCount = listCards().length;
+    const stage = makeStageWithSeed(42424, 0);
+    const saved = saveCard(stage, 'created');
+    expect(saved.ok).toBe(true);
+    if (!saved.ok) return;
+
+    expect(hasQrText(saved.value.qrText)).toBe(true);
+    expect(getCard(saved.value.id)?.stage.seed).toBe(42424);
+
+    const dup = duplicateCard(saved.value.id);
+    expect(dup.ok).toBe(true);
+
+    // Clean up singleton after test
+    if (dup.ok) {
+      const delDup = deleteCard(dup.value.id);
+      expect(delDup.ok).toBe(true);
+    }
+    const delOrig = deleteCard(saved.value.id);
+    expect(delOrig.ok).toBe(true);
+    if (delOrig.ok) {
+      const restored = restoreCard(delOrig.value.deleted, delOrig.value.index);
+      expect(restored.ok).toBe(true);
+      expect(deleteCard(saved.value.id).ok).toBe(true);
+    }
+    expect(listCards().length).toBe(initialCount);
+  });
+});

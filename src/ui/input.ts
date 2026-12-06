@@ -1,12 +1,15 @@
 /**
- * Tactile Keyboard + Gamepad input manager for PaperBoing.
+ * Tactile Keyboard + Gamepad + Multi-Touch input manager for PaperBoing.
  *
- * 1P mode: Both WASD and Arrow keys (+ Space / Gamepad 0) drive P1 so kids can
+ * 1P mode: Both WASD and Arrow keys (+ Space / Gamepad 0 / Touch) drive P1 so kids can
  * play immediately with whichever hand feels natural.
- * 2P mode: WASD (+ Space / Gamepad 0) drives P1; Arrow keys (+ Gamepad 1) drive P2.
+ * 2P mode: WASD (+ Space / Gamepad 0 / Touch P1) drives P1;
+ *          Arrow keys (+ Gamepad 1 / Touch P2) drive P2.
  */
 
 import { INPUT, type InputFrame } from '../core/types';
+
+const VALID_INPUT_MASK = INPUT.LEFT | INPUT.RIGHT | INPUT.JUMP | INPUT.ACTION;
 
 export interface MovementFlags {
   p1Moved: boolean;
@@ -15,6 +18,8 @@ export interface MovementFlags {
 
 export class InputManager {
   private readonly keys = new Set<string>();
+  private touchP1 = 0;
+  private touchP2 = 0;
   private p1Moved = false;
   private p2Moved = false;
   private enabled = true;
@@ -26,9 +31,11 @@ export class InputManager {
     this.onKeyDownBound = (e) => this.handleKeyDown(e);
     this.onKeyUpBound = (e) => this.handleKeyUp(e);
     this.onBlurBound = () => this.clear();
-    window.addEventListener('keydown', this.onKeyDownBound);
-    window.addEventListener('keyup', this.onKeyUpBound);
-    window.addEventListener('blur', this.onBlurBound);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('keydown', this.onKeyDownBound);
+      window.addEventListener('keyup', this.onKeyUpBound);
+      window.addEventListener('blur', this.onBlurBound);
+    }
   }
 
   public setEnabled(enabled: boolean): void {
@@ -38,8 +45,15 @@ export class InputManager {
     }
   }
 
+  public setTouchInput(p1Bits: number, p2Bits: number): void {
+    this.touchP1 = (p1Bits | 0) & VALID_INPUT_MASK;
+    this.touchP2 = (p2Bits | 0) & VALID_INPUT_MASK;
+  }
+
   public clear(): void {
     this.keys.clear();
+    this.touchP1 = 0;
+    this.touchP2 = 0;
   }
 
   public resetMovementFlags(): void {
@@ -52,9 +66,11 @@ export class InputManager {
   }
 
   public destroy(): void {
-    window.removeEventListener('keydown', this.onKeyDownBound);
-    window.removeEventListener('keyup', this.onKeyUpBound);
-    window.removeEventListener('blur', this.onBlurBound);
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('keydown', this.onKeyDownBound);
+      window.removeEventListener('keyup', this.onKeyUpBound);
+      window.removeEventListener('blur', this.onBlurBound);
+    }
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
@@ -119,10 +135,10 @@ export class InputManager {
     let p1 = 0;
     let p2 = 0;
     if (twoPlayer) {
-      p1 = wasd | gp0;
-      p2 = arrows | gp1;
+      p1 = wasd | gp0 | this.touchP1;
+      p2 = arrows | gp1 | this.touchP2;
     } else {
-      p1 = wasd | arrows | gp0;
+      p1 = wasd | arrows | gp0 | this.touchP1 | this.touchP2;
       p2 = 0;
     }
 

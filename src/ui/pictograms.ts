@@ -1,5 +1,6 @@
 import type {
   ActorKind,
+  IconId,
   RuleAction,
   RuleSubject,
   RuleTrigger,
@@ -29,7 +30,24 @@ export type UiIconName =
   | 'eraser'
   | 'checkOk'
   | 'frogCurious'
-  | 'close';
+  | 'close'
+  | 'cardBox'
+  | 'gamepad'
+  | 'dice'
+  | 'copy'
+  | 'save'
+  | 'chevronLeft'
+  | 'chevronRight'
+  | 'chevronUp'
+  | 'sheetFold'
+  | 'sheetGrid'
+  | 'link'
+  | 'download'
+  | 'scissors'
+  | 'fold'
+  | 'pack'
+  | 'arrowDown'
+  | 'rotateTablet';
 
 function svg(body: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
@@ -556,7 +574,177 @@ const UI_ICON_SVGS: Record<UiIconName, string> = {
   close: svg(`
     <path d="M14 14L34 34M34 14L14 34" stroke="currentColor" stroke-width="3.8"/>
   `),
+
+  // Fanned cream trading cards matching north_star_mockup.png
+  cardBox: svg(`
+    <g transform="rotate(-11 19 26)">
+      <rect x="7.5" y="10" width="21" height="29" rx="4.5" fill="#FFE6B8" stroke="#6E4B2A" stroke-width="2.4"/>
+      <circle cx="18" cy="20" r="5" fill="#FFD23F" stroke="#9C6009" stroke-width="1.6"/>
+    </g>
+    <g transform="rotate(6 29 25)">
+      <rect x="17.5" y="9" width="22.5" height="30.5" rx="4.8" fill="#FFFDF6" stroke="#24303F" stroke-width="2.5"/>
+      <rect x="21" y="12.5" width="15.5" height="16.5" rx="2.8" fill="#7AC8FF" stroke="#2D6A9F" stroke-width="1.6"/>
+      <path d="M21 25.5H36.5V29H21Z" fill="#39C05E"/>
+      <circle cx="28.8" cy="21" r="3.4" fill="#39C05E" stroke="#1B4332" stroke-width="1.5"/>
+      <circle cx="24" cy="34" r="1.8" fill="#39C05E"/>
+      <circle cx="28.8" cy="34" r="1.8" fill="#EE4D3A"/>
+      <circle cx="33.6" cy="34" r="1.8" fill="#FFD23F"/>
+    </g>
+  `),
+
+  // Pastel toy gamepad matching north_star_mockup.png
+  gamepad: svg(`
+    <rect x="5" y="13" width="38" height="22" rx="11" fill="#68B5F8" stroke="#24303F" stroke-width="2.5"/>
+    <path d="M13 17H35" stroke="#A6D6FF" stroke-width="2.2"/>
+    <path d="M14.5 20V28M10.5 24H18.5" stroke="#FFFDF6" stroke-width="3.4"/>
+    <circle cx="33" cy="20.2" r="2.2" fill="#FFD23F" stroke="#24303F" stroke-width="1.2"/>
+    <circle cx="37" cy="24" r="2.2" fill="#EE4D3A" stroke="#24303F" stroke-width="1.2"/>
+    <circle cx="33" cy="27.8" r="2.2" fill="#39C05E" stroke="#24303F" stroke-width="1.2"/>
+    <circle cx="29" cy="24" r="2.2" fill="#2E8BE6" stroke="#24303F" stroke-width="1.2"/>
+    <path d="M22 25.5L24.5 23.5" stroke="#FFFDF6" stroke-width="2"/>
+  `),
+
+  // Chunky surprise remix die
+  dice: svg(`
+    <rect x="8.5" y="8.5" width="31" height="31" rx="8" fill="#FFFDF6" stroke="#24303F" stroke-width="2.6"/>
+    <path d="M14 12.5H31" stroke="#FFFFFF" stroke-width="2"/>
+    <circle cx="16.5" cy="16.5" r="2.8" fill="#24303F"/>
+    <circle cx="31.5" cy="16.5" r="2.8" fill="#24303F"/>
+    <circle cx="24" cy="24" r="3.1" fill="#EA5B44"/>
+    <circle cx="16.5" cy="31.5" r="2.8" fill="#24303F"/>
+    <circle cx="31.5" cy="31.5" r="2.8" fill="#24303F"/>
+  `),
+
+  // Duplicate / Remix copy cards
+  copy: svg(`
+    <rect x="9" y="13" width="21" height="26" rx="4.5" stroke="currentColor" stroke-width="3"/>
+    <path d="M18 13V10.5C18 8.8 19.3 7.5 21 7.5H35.5C37.2 7.5 38.5 8.8 38.5 10.5V30.5C38.5 32.2 37.2 33.5 35.5 33.5H30" stroke="currentColor" stroke-width="3"/>
+    <path d="M19.5 21.5V30.5M15 26H24" stroke="currentColor" stroke-width="2.8"/>
+  `),
+
+  // Save card into box
+  save: svg(`
+    <path d="M24 9V27M16.5 20.5L24 28L31.5 20.5" stroke="currentColor" stroke-width="3.4"/>
+    <path d="M9.5 28.5V35C9.5 37.2 11.3 39 13.5 39H34.5C36.7 39 38.5 37.2 38.5 35V28.5" stroke="currentColor" stroke-width="3.4"/>
+  `),
+
+  chevronLeft: svg(`
+    <path d="M29 11L16 24L29 37" stroke="currentColor" stroke-width="4.6"/>
+  `),
+
+  chevronRight: svg(`
+    <path d="M19 11L32 24L19 37" stroke="currentColor" stroke-width="4.6"/>
+  `),
+
+  chevronUp: svg(`
+    <path d="M11 29L24 16L37 29" stroke="currentColor" stroke-width="4.6"/>
+  `),
+
+  // A4 4x Fold sheet icon
+  sheetFold: svg(`
+    <rect x="9" y="6" width="30" height="36" rx="4" stroke="currentColor" stroke-width="2.8"/>
+    <rect x="13" y="10.5" width="9" height="11.5" rx="1.5" stroke="currentColor" stroke-width="2.2"/>
+    <rect x="26" y="10.5" width="9" height="11.5" rx="1.5" stroke="currentColor" stroke-width="2.2"/>
+    <rect x="13" y="26" width="9" height="11.5" rx="1.5" stroke="currentColor" stroke-width="2.2"/>
+    <rect x="26" y="26" width="9" height="11.5" rx="1.5" stroke="currentColor" stroke-width="2.2"/>
+    <path d="M13 16.2H22M26 16.2H35M13 31.8H22M26 31.8H35" stroke="currentColor" stroke-width="1.8" stroke-dasharray="2 2"/>
+  `),
+
+  // A4 9x Grid deck sheet icon
+  sheetGrid: svg(`
+    <rect x="9" y="6" width="30" height="36" rx="4" stroke="currentColor" stroke-width="2.8"/>
+    <rect x="13" y="10.5" width="5.5" height="7" rx="1" fill="currentColor"/>
+    <rect x="21.25" y="10.5" width="5.5" height="7" rx="1" fill="currentColor"/>
+    <rect x="29.5" y="10.5" width="5.5" height="7" rx="1" fill="currentColor"/>
+    <rect x="13" y="20.5" width="5.5" height="7" rx="1" fill="currentColor"/>
+    <rect x="21.25" y="20.5" width="5.5" height="7" rx="1" fill="currentColor"/>
+    <rect x="29.5" y="20.5" width="5.5" height="7" rx="1" fill="currentColor"/>
+    <rect x="13" y="30.5" width="5.5" height="7" rx="1" fill="currentColor"/>
+    <rect x="21.25" y="30.5" width="5.5" height="7" rx="1" fill="currentColor"/>
+    <rect x="29.5" y="30.5" width="5.5" height="7" rx="1" fill="currentColor"/>
+  `),
+
+  // Camera Link chain icon
+  link: svg(`
+    <path d="M20.5 27.5L27.5 20.5" stroke="currentColor" stroke-width="3.6"/>
+    <path d="M26 14.5L29.2 11.3C32.2 8.3 37 8.3 40 11.3C43 14.3 43 19.1 40 22.1L34.5 27.6C31.5 30.6 26.7 30.6 23.7 27.6" stroke="currentColor" stroke-width="3.6"/>
+    <path d="M22 33.5L18.8 36.7C15.8 39.7 11 39.7 8 36.7C5 33.7 5 28.9 8 25.9L13.5 20.4C16.5 17.4 21.3 17.4 24.3 20.4" stroke="currentColor" stroke-width="3.6"/>
+  `),
+
+  // Crisp Save PNG download icon
+  download: svg(`
+    <path d="M24 10V29M15.5 21.5L24 30L32.5 21.5" stroke="currentColor" stroke-width="3.6"/>
+    <path d="M10 30V35.5C10 37.4 11.6 39 13.5 39H34.5C36.4 39 38 37.4 38 35.5V30" stroke="currentColor" stroke-width="3.6"/>
+  `),
+
+  // Icon-only print cut scissors
+  scissors: svg(`
+    <circle cx="14.5" cy="15.5" r="5" stroke="currentColor" stroke-width="3.2"/>
+    <circle cx="14.5" cy="32.5" r="5" stroke="currentColor" stroke-width="3.2"/>
+    <path d="M18.8 18.2L39 30.5M18.8 29.8L39 17.5" stroke="currentColor" stroke-width="3.2"/>
+  `),
+
+  // Icon-only card fold crease mark
+  fold: svg(`
+    <path d="M9 12.5L24 8.5V39.5L9 35.5Z" stroke="currentColor" stroke-width="3"/>
+    <path d="M39 12.5L24 8.5V39.5L39 35.5Z" stroke="currentColor" stroke-width="3"/>
+    <path d="M24 6V42" stroke="currentColor" stroke-width="2.4" stroke-dasharray="3 3"/>
+  `),
+
+  // Curated 8-Level Starter Pack card bundle icon
+  pack: svg(`
+    <rect x="8" y="13" width="23" height="27" rx="5" fill="#FFE6B8" stroke="#6E4B2A" stroke-width="2.4"/>
+    <rect x="15" y="8" width="25" height="31" rx="5.5" fill="#FFFDF6" stroke="#24303F" stroke-width="2.5"/>
+    <path d="M27.5 14.5L29.6 19.3L34.8 19.9L30.9 23.4L32 28.5L27.5 25.9L23 28.5L24.1 23.4L20.2 19.9L25.4 19.3Z" fill="#FFD23F" stroke="#9C6009" stroke-width="2"/>
+    <path d="M21 33.5H34" stroke="#30C567" stroke-width="2.8"/>
+  `),
+
+  // Chunky downward bounce arrow for first-visit Rule Rack hint
+  arrowDown: svg(`
+    <path d="M24 9V34" stroke="currentColor" stroke-width="5"/>
+    <path d="M13 24.5L24 36.5L35 24.5" stroke="currentColor" stroke-width="5"/>
+  `),
+
+  // Rotating tablet + curved turn arrow for portrait guard
+  rotateTablet: svg(`
+    <rect x="12" y="10" width="20" height="28" rx="4.5" fill="#E6EEF6" stroke="#24303F" stroke-width="2.6"/>
+    <rect x="15.5" y="14" width="13" height="19" rx="2" fill="#8CD4FF" stroke="#2D6A9F" stroke-width="1.6"/>
+    <circle cx="22" cy="35.5" r="1.4" fill="#24303F"/>
+    <path d="M35 14C39.5 17.5 41 24 38.5 30.5" stroke="#30C567" stroke-width="3.2"/>
+    <path d="M34.5 27.5L38.2 31.8L42.5 28" stroke="#30C567" stroke-width="3"/>
+    <path d="M36 9.5L37 11.7L39.2 12.7L37 13.7L36 15.9L35 13.7L32.8 12.7L35 11.7Z" fill="#FFD23F"/>
+  `),
 };
+
+// ---------------------------------------------------------------------------
+// Trading Card Badge Icons (IconId 0..7) & Matching Pastel Pill Backgrounds
+// ---------------------------------------------------------------------------
+
+export const CARD_ICON_BG: Record<IconId, string> = {
+  0: '#E2F7E9', // Green Frog
+  1: '#FFE8E3', // Chili
+  2: '#E3EEFF', // Portal
+  3: '#FFF5CC', // Crown
+  4: '#FFF7D6', // Star
+  5: '#FFEEDB', // Spring
+  6: '#DCF6FA', // Both Frogs
+  7: '#FDE8E6', // Mushroom
+};
+
+const CARD_ICON_SVGS: Record<IconId, string> = {
+  0: SVG_FROG_GREEN,
+  1: SVG_CHILI,
+  2: SVG_PORTAL_BLUE,
+  3: SVG_CROWN,
+  4: SVG_STAR,
+  5: SVG_SPRING,
+  6: SVG_BOTH_FROGS,
+  7: ACTOR_STAMP_SVGS[8],
+};
+
+export function getCardIconSvg(iconId: IconId): string {
+  return CARD_ICON_SVGS[iconId] ?? CARD_ICON_SVGS[0];
+}
 
 export function getSubjectSvg(subject: RuleSubject): string {
   return SUBJECT_SVGS[subject] ?? SUBJECT_SVGS[0];

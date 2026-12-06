@@ -3,16 +3,21 @@
  *
  * Orchestrates:
  * - Fixed 60Hz deterministic simulation loop (stepSim) + HiDPI Canvas2D renderer
- * - Top Bar (brand, 3 starters, Play, Stamp, Reset, 2P Co-Op, QR Card, EN/DE, Mute)
+ * - Top Bar (brand, 3 starters + Surprise Remix, Play, Stamp, Reset, 2P Co-Op,
+ *   Card Box, QR Card, Touch Pad toggle, EN/DE, Mute)
  * - Non-overlapping Edit-only Stamp Bar (tiles, actors, theme, eraser, Undo)
+ *   with single-pointer touch painting & Bresenham line interpolation
  * - Oversized 3-Slot Picture Rule Rack
- * - Printable/Scannable QR Trading Card Modal
+ * - Multi-Touch Play Overlay (1P + 2P Split Co-Op)
+ * - Offline Card Box Drawer + Non-blocking Scanned Card Save Toast
+ * - Printable/Scannable QR Trading Card & A4 Deck Sheet Modal
  * - Read-only window.__PAPERBOING__ test inspection hook
  */
 
 import { encodeStage } from '../core/codec';
 import { createSim, stepSim } from '../core/physics';
 import { getStarterStage } from '../core/presets';
+import { remixStage } from '../core/remix';
 import {
   ACTOR,
   FIXED_DT,
@@ -31,6 +36,9 @@ import {
 } from '../core/types';
 import { toySynth } from '../audio/synth';
 import { loadLang, saveLang, t, type StringKey } from '../i18n/strings';
+import { clearLocationHashSafely, decodeQrPayload } from '../qr/urlCodec';
+import { cardBox } from '../storage/cardBox';
+import { CardBoxModal } from './CardBoxModal';
 import { InputManager } from './input';
 import {
   getActorStampSvg,
@@ -41,10 +49,48 @@ import {
 import { QrModal } from './QrModal';
 import { StageRenderer, type StampTool } from './renderer';
 import { RuleRack } from './RuleRack';
+import {
+  TouchControls,
+  createPortraitGuard,
+  installTouchGestureGuards,
+} from './touchControls';
 
 export type StudioMode = 'play' | 'edit';
 
 const MAX_UNDO_STEPS = 25;
+const RULE_HINT_STORAGE_KEY = 'paperboing_rule_hint_seen';
+
+const GAMEPLAY_HINT_KEYS = new Set<string>([
+  'ArrowLeft',
+  'ArrowRight',
+  'ArrowUp',
+  'Space',
+  'KeyW',
+  'KeyA',
+  'KeyS',
+  'KeyD',
+]);
+
+function loadRuleHintSeen(): boolean {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem(RULE_HINT_STORAGE_KEY) === '1';
+    }
+  } catch {
+    // Ignore storage read errors in private mode or locked tablets
+  }
+  return false;
+}
+
+function saveRuleHintSeen(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(RULE_HINT_STORAGE_KEY, '1');
+    }
+  } catch {
+    // Ignore storage write errors in private mode or locked tablets
+  }
+}
 
 const STAMP_TILES: readonly TileId[] = [
   TILE.GRASS,
@@ -105,6 +151,8 @@ export class PaperBoingApp {
 
   private hoverCell: { gx: number; gy: number } | null = null;
   private isPainting = false;
+  private activePaintPointerId: number | null = null;
+  private lastPaintedCell: { gx: number; gy: number } | null = null;
   private paintEraseMode = false;
   private lastPaintedKey = '';
   private lastStampSfxMs = 0;
@@ -113,6 +161,14 @@ export class PaperBoingApp {
   private readonly renderer: StageRenderer;
   private readonly ruleRack: RuleRack;
   private readonly qrModal: QrModal;
+  private readonly cardBoxModal: CardBoxModal;
+  private readonly touchControls: TouchControls;
+  private readonly portraitGuard: {
+    el: HTMLDivElement;
+    setLabel: (label: string) => void;
+    destroy: () => void;
+  };
+  private readonly disposeGestureGuards: () => void;
 
   // Key DOM refs
   private readonly boardEl: HTMLElement;
@@ -124,6 +180,16 @@ export class PaperBoingApp {
   private readonly p1PillEl: HTMLDivElement;
   private readonly p2PillEl: HTMLDivElement;
   private readonly winOverlayEl: HTMLDivElement;
+  private readonly scanSaveToastEl: HTMLDivElement;
+  private readonly hashErrorToastEl: HTMLDivElement;
+  private readonly ruleHintEl: HTMLDivElement;
+
+  private scanToastStage: StageData | null = null;
+  private scanToastTimer: number | null = null;
+  private hashErrorVisible = false;
+  private hashErrorTimer: number | null = null;
+  private ruleHintDismissed: boolean;
+  private qrModalTracksActiveStage = true;
 
   private rafId = 0;
   private lastFrameMs = 0;
@@ -133,10 +199,13 @@ export class PaperBoingApp {
 
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onBeforePrintBound: () => void;
+  private readonly onHashChangeBound: () => void;
+  private readonly onRuleRackInteractBound: () => void;
 
   constructor(root: HTMLElement) {
     this.root = root;
     this.lang = loadLang();
+    this.ruleHintDismissed = loadRuleHintSeen();
     this.stage = getStarterStage(0);
     this.sim = createSim(this.stage);
     this.input = new InputManager();
@@ -169,7 +238,7 @@ export class PaperBoingApp {
     canvas.dataset.testid = 'stage-canvas';
     this.canvasEl = canvas;
 
-    // 2P Corner HUD (pointer-events: none)
+    // 2P Corner HUD (pointer-events: none; hidden while Touch Overlay active)
     const coopHud = document.createElement('div');
     coopHud.className = 'coop-hud is-hidden';
     const p1Pill = document.createElement('div');
@@ -181,25 +250,59 @@ export class PaperBoingApp {
     this.p1PillEl = p1Pill;
     this.p2PillEl = p2Pill;
 
+    // Non-blocking Scanned-Card Save Toast inside stage-wrap
+    const scanSaveToast = document.createElement('div');
+    scanSaveToast.className = 'scan-save-toast is-hidden';
+    scanSaveToast.dataset.testid = 'scan-save-toast';
+    this.scanSaveToastEl = scanSaveToast;
+
+    // Non-blocking Hash Import Error Toast inside stage-wrap
+    const hashErrorToast = document.createElement('div');
+    hashErrorToast.className = 'hash-error-toast is-hidden';
+    hashErrorToast.dataset.testid = 'hash-error-toast';
+    hashErrorToast.setAttribute('role', 'status');
+    this.hashErrorToastEl = hashErrorToast;
+
     // Non-blocking Win Celebration Overlay
     const winOverlay = document.createElement('div');
     winOverlay.className = 'win-overlay is-hidden';
     winOverlay.dataset.testid = 'win-overlay';
     this.winOverlayEl = winOverlay;
 
-    stageWrap.append(canvas, coopHud, winOverlay);
+    // First-visit Rule Rack Bounce Hint (mounted in stage-wrap so RuleRack.render() never wipes it)
+    const ruleHint = document.createElement('div');
+    ruleHint.className = 'rule-rack-hint is-hidden';
+    ruleHint.dataset.testid = 'rule-rack-hint';
+    ruleHint.setAttribute('aria-hidden', 'true');
+    this.ruleHintEl = ruleHint;
+
+    stageWrap.append(canvas, coopHud, scanSaveToast, hashErrorToast, winOverlay, ruleHint);
 
     const ruleRackEl = document.createElement('section');
     ruleRackEl.className = 'rule-rack';
     ruleRackEl.dataset.testid = 'rule-rack';
     this.ruleRackEl = ruleRackEl;
 
+    this.portraitGuard = createPortraitGuard(t(this.lang, 'rotateLandscape'));
+
     board.append(topBar, stampBar, stageWrap, ruleRackEl);
-    desk.append(board);
+    desk.append(board, this.portraitGuard.el);
     this.root.append(desk);
+
+    // Install iPad/tablet gesture guards (blocks pinch-zoom, preserves modal scrolling)
+    this.disposeGestureGuards = installTouchGestureGuards(stageWrap);
 
     // Initialize subsystems
     this.renderer = new StageRenderer(this.canvasEl);
+
+    this.touchControls = new TouchControls(stageWrap, {
+      onChange: (p1Bits, p2Bits) => {
+        if (p1Bits !== 0 || p2Bits !== 0) {
+          this.dismissRuleHint();
+        }
+        this.input.setTouchInput(p1Bits, p2Bits);
+      },
+    });
 
     this.ruleRack = new RuleRack(this.ruleRackEl, {
       onUpdateRule: (index, next) => this.handleUpdateRule(index, next),
@@ -207,28 +310,87 @@ export class PaperBoingApp {
       onDeleteRule: (index) => this.handleDeleteRule(index),
     });
 
+    this.onRuleRackInteractBound = () => {
+      this.dismissRuleHint();
+    };
+    this.ruleRackEl.addEventListener('pointerdown', this.onRuleRackInteractBound);
+    this.ruleRackEl.addEventListener('click', this.onRuleRackInteractBound);
+
     this.qrModal = new QrModal(this.renderer, {
-      onImportStage: (imported) => this.handleImportStage(imported),
+      onImportStage: (imported, qrText) => this.handleImportStage(imported, qrText),
+      onStageMetaChange: (patch) => {
+        if (!this.qrModalTracksActiveStage) return;
+        this.pushUndoSnapshot();
+        if (patch.iconId !== undefined) this.stage.iconId = patch.iconId;
+        if (patch.titleId !== undefined) this.stage.titleId = patch.titleId;
+        this.updateUndoButtonState();
+      },
       onClose: () => {
-        this.input.setEnabled(this.mode === 'play');
+        this.syncControlsState();
+        this.renderCoopHud();
+        this.renderRuleHint();
+      },
+    });
+
+    this.cardBoxModal = new CardBoxModal(cardBox, this.renderer, {
+      onLoadStage: (loaded) => this.handleLoadFromCardBox(loaded),
+      onPrintDeck: (stages) => {
+        toySynth.play('cardFlip');
+        this.dismissScanSaveToast();
+        this.qrModalTracksActiveStage = false;
+        this.qrModal.openDeck(stages, this.lang);
+        this.syncControlsState();
+      },
+      onPrintSingle: (starterStage) => {
+        toySynth.play('cardFlip');
+        this.dismissScanSaveToast();
+        this.qrModalTracksActiveStage = false;
+        const copy = cloneStage(starterStage);
+        this.qrModal.open(copy, createSim(copy), this.lang, 'print');
+        this.syncControlsState();
+      },
+      onDeckChanged: () => {
+        this.renderTopBar();
+      },
+      onClose: () => {
+        this.syncControlsState();
+        this.renderCoopHud();
+        this.renderRuleHint();
       },
     });
 
     this.bindCanvasPointerEvents();
 
     this.onKeyDownBound = (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !this.qrModal.isOpen()) {
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.key.toLowerCase() === 'z' &&
+        !this.isAnyModalOpen()
+      ) {
         if (this.undoStack.length > 0) {
           e.preventDefault();
           this.handleUndo();
         }
+        return;
+      }
+      if (
+        !this.ruleHintDismissed &&
+        this.mode === 'play' &&
+        !this.isAnyModalOpen() &&
+        GAMEPLAY_HINT_KEYS.has(e.code)
+      ) {
+        this.dismissRuleHint();
       }
     };
     this.onBeforePrintBound = () => {
       this.qrModal.syncPrintSheet();
     };
+    this.onHashChangeBound = () => {
+      this.tryImportFromLocation(false);
+    };
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('beforeprint', this.onBeforePrintBound);
+    window.addEventListener('hashchange', this.onHashChangeBound);
 
     // Expose read-only inspection hook for E2E verification
     (
@@ -237,6 +399,7 @@ export class PaperBoingApp {
           getState: () => SimState;
           getStage: () => StageData;
           getQrText: () => string;
+          getCardBoxCount: () => number;
         };
       }
     ).__PAPERBOING__ = {
@@ -246,10 +409,15 @@ export class PaperBoingApp {
         const res = encodeStage(this.stage);
         return res.ok ? res.qrText : '';
       },
+      getCardBoxCount: () => cardBox.count(),
     };
+
+    // Hash Boot Auto-Import (#PB1:... or /PB1:...) before initial render
+    this.tryImportFromLocation(true);
 
     // Initial UI render + start 60Hz loop
     document.documentElement.lang = this.lang;
+    this.syncControlsState();
     this.renderAllChrome();
     this.lastFrameMs = performance.now();
     this.rafId = window.requestAnimationFrame((now) => this.tickLoop(now));
@@ -259,9 +427,30 @@ export class PaperBoingApp {
     window.cancelAnimationFrame(this.rafId);
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('beforeprint', this.onBeforePrintBound);
+    window.removeEventListener('hashchange', this.onHashChangeBound);
+    this.ruleRackEl.removeEventListener('pointerdown', this.onRuleRackInteractBound);
+    this.ruleRackEl.removeEventListener('click', this.onRuleRackInteractBound);
+    this.dismissScanSaveToast();
+    this.dismissHashErrorToast();
+    this.disposeGestureGuards();
+    this.portraitGuard.destroy();
+    this.touchControls.destroy();
     this.input.destroy();
     this.ruleRack.destroy();
     this.qrModal.destroy();
+    this.cardBoxModal.destroy();
+  }
+
+  private isAnyModalOpen(): boolean {
+    return this.qrModal.isOpen() || this.cardBoxModal.isOpen();
+  }
+
+  private syncControlsState(): void {
+    const playActive = this.mode === 'play' && !this.isAnyModalOpen();
+    this.input.setEnabled(playActive);
+    this.touchControls.setTwoPlayer(this.stage.twoPlayer);
+    this.touchControls.setVisible(playActive);
+    this.renderRuleHint();
   }
 
   private renderAllChrome(): void {
@@ -269,6 +458,9 @@ export class PaperBoingApp {
     this.renderStampBar();
     this.renderCoopHud();
     this.renderWinOverlay();
+    this.renderScanSaveToast();
+    this.renderHashErrorToast();
+    this.renderRuleHint();
     this.ruleRack.setState(this.stage.rules, this.lang);
     this.boardEl.classList.toggle('is-edit-mode', this.mode === 'edit');
     this.stampBarEl.classList.toggle('is-hidden', this.mode !== 'edit');
@@ -277,7 +469,7 @@ export class PaperBoingApp {
   private renderTopBar(): void {
     this.topBarEl.innerHTML = '';
 
-    // Left: Brand + 3 Starter Pills
+    // Left: Brand + Starter Tray (3 Starters + Amber Surprise Remix Dice)
     const leftGroup = document.createElement('div');
     leftGroup.className = 'top-group top-left';
 
@@ -303,13 +495,24 @@ export class PaperBoingApp {
       starterTray.append(btn);
     }
 
+    // Surprise Remix Dice Button (Amber)
+    const remixBtn = document.createElement('button');
+    remixBtn.type = 'button';
+    remixBtn.className = 'toy-btn toy-btn-amber remix-btn';
+    remixBtn.dataset.testid = 'remix-btn';
+    remixBtn.title = t(this.lang, 'remix');
+    remixBtn.setAttribute('aria-label', t(this.lang, 'remix'));
+    remixBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('dice')}</span>`;
+    remixBtn.addEventListener('click', () => this.handleSurpriseRemix());
+    starterTray.append(remixBtn);
+
     leftGroup.append(brand, starterTray);
 
-    // Right: Play, Stamp, Reset, 2P, QR, EN/DE, Mute
+    // Right: Play, Stamp, Reset, 2P, Card Box, QR, Touch Pad, EN/DE, Mute
     const rightGroup = document.createElement('div');
     rightGroup.className = 'top-group top-right';
 
-    // Play Button (Emerald — always enters/restarts Play cleanly!)
+    // 1. Play Button (Emerald — always enters/restarts Play cleanly!)
     const playBtn = document.createElement('button');
     playBtn.type = 'button';
     playBtn.className = `toy-btn toy-btn-emerald play-btn ${this.mode === 'play' ? 'is-mode-active' : 'is-play-invite'}`;
@@ -320,7 +523,7 @@ export class PaperBoingApp {
       this.enterPlayMode(true);
     });
 
-    // Stamp / Edit Toggle Button (Coral)
+    // 2. Stamp / Edit Toggle Button (Coral)
     const stampBtn = document.createElement('button');
     stampBtn.type = 'button';
     stampBtn.className = `toy-btn toy-btn-coral icon-toy-btn ${this.mode === 'edit' ? 'is-active' : ''}`;
@@ -337,7 +540,7 @@ export class PaperBoingApp {
       }
     });
 
-    // 1-Tap Reset Button (Cream utility — always 1 tap away in Play & Edit!)
+    // 3. 1-Tap Reset Button (Cream utility — ONLY reset-btn in DOM!)
     const resetBtn = document.createElement('button');
     resetBtn.type = 'button';
     resetBtn.className = 'toy-btn toy-btn-cream icon-toy-btn';
@@ -350,7 +553,7 @@ export class PaperBoingApp {
       this.handleReset();
     });
 
-    // 2P Couch Co-Op Toggle (Violet)
+    // 4. 2P Couch Co-Op Toggle (Violet)
     const coopBtn = document.createElement('button');
     coopBtn.type = 'button';
     coopBtn.className = `toy-btn toy-btn-violet coop-btn ${this.stage.twoPlayer ? 'is-active' : ''}`;
@@ -364,11 +567,33 @@ export class PaperBoingApp {
       this.pushUndoSnapshot();
       this.stage.twoPlayer = !this.stage.twoPlayer;
       this.resetSim();
+      this.syncControlsState();
       this.renderTopBar();
       this.renderCoopHud();
     });
 
-    // QR Trading Card Modal Button (Cobalt)
+    // 5. Offline Card Box Button (Cream + Count Badge when count > 0)
+    const boxCount = cardBox.count();
+    const cardBoxBtn = document.createElement('button');
+    cardBoxBtn.type = 'button';
+    cardBoxBtn.className = 'toy-btn toy-btn-cream icon-toy-btn card-box-btn';
+    cardBoxBtn.dataset.testid = 'card-box-btn';
+    cardBoxBtn.title = t(this.lang, 'cardBox');
+    cardBoxBtn.setAttribute('aria-label', t(this.lang, 'cardBox'));
+    cardBoxBtn.innerHTML =
+      `<span class="btn-icon">${getUiIconSvg('cardBox')}</span>` +
+      (boxCount > 0
+        ? `<span class="card-box-badge" data-testid="card-box-badge">${boxCount}</span>`
+        : '');
+    cardBoxBtn.addEventListener('click', () => {
+      toySynth.play('cardFlip');
+      this.ruleRack.closePicker();
+      this.dismissScanSaveToast();
+      this.cardBoxModal.open(this.stage, this.lang);
+      this.syncControlsState();
+    });
+
+    // 6. QR Trading Card Modal Button (Cobalt)
     const qrBtn = document.createElement('button');
     qrBtn.type = 'button';
     qrBtn.className = 'toy-btn toy-btn-cobalt icon-toy-btn';
@@ -377,15 +602,35 @@ export class PaperBoingApp {
     qrBtn.setAttribute('aria-label', t(this.lang, 'qrCard'));
     qrBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('qr')}</span>`;
     qrBtn.addEventListener('click', () => {
-      toySynth.play('uiPop');
+      toySynth.play('cardFlip');
       this.ruleRack.closePicker();
-      this.input.setEnabled(false);
+      this.dismissScanSaveToast();
+      this.qrModalTracksActiveStage = true;
       // Use a clean preview sim so card front shows crisp frogs & items
       const previewSim = this.mode === 'play' ? this.sim : createSim(this.stage);
       this.qrModal.open(this.stage, previewSim, this.lang, 'print');
+      this.syncControlsState();
     });
 
-    // Language Switcher (EN / DE)
+    // 7. Touch Pad Overlay Toggle (Cream -> Sky-blue tint when enabled)
+    const touchOn = this.touchControls.isEnabled();
+    const touchBtn = document.createElement('button');
+    touchBtn.type = 'button';
+    touchBtn.className = `toy-btn toy-btn-cream icon-toy-btn touch-toggle-btn ${touchOn ? 'is-touch-on' : ''}`;
+    touchBtn.dataset.testid = 'touch-toggle-btn';
+    touchBtn.title = t(this.lang, 'touchControls');
+    touchBtn.setAttribute('aria-label', t(this.lang, 'touchControls'));
+    touchBtn.setAttribute('aria-pressed', String(touchOn));
+    touchBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('gamepad')}</span>`;
+    touchBtn.addEventListener('click', () => {
+      toySynth.play('uiPop');
+      this.touchControls.toggleEnabled();
+      this.syncControlsState();
+      this.renderTopBar();
+      this.renderCoopHud();
+    });
+
+    // 8. Language Switcher (EN / DE)
     const langBtn = document.createElement('button');
     langBtn.type = 'button';
     langBtn.className = 'toy-btn toy-btn-cream lang-btn';
@@ -397,11 +642,13 @@ export class PaperBoingApp {
       this.lang = this.lang === 'en' ? 'de' : 'en';
       saveLang(this.lang);
       document.documentElement.lang = this.lang;
+      this.portraitGuard.setLabel(t(this.lang, 'rotateLandscape'));
       this.renderAllChrome();
       this.qrModal.setLang(this.lang);
+      this.cardBoxModal.setLang(this.lang);
     });
 
-    // 1-Tap Mute Toggle
+    // 9. 1-Tap Mute Toggle
     const muted = toySynth.isMuted();
     const muteBtn = document.createElement('button');
     muteBtn.type = 'button';
@@ -417,7 +664,17 @@ export class PaperBoingApp {
       this.renderTopBar();
     });
 
-    rightGroup.append(playBtn, stampBtn, resetBtn, coopBtn, qrBtn, langBtn, muteBtn);
+    rightGroup.append(
+      playBtn,
+      stampBtn,
+      resetBtn,
+      coopBtn,
+      cardBoxBtn,
+      qrBtn,
+      touchBtn,
+      langBtn,
+      muteBtn,
+    );
     this.topBarEl.append(leftGroup, rightGroup);
   }
 
@@ -471,7 +728,7 @@ export class PaperBoingApp {
       palette.append(btn);
     }
 
-    // Pinned Right Controls: Theme Cycle + Eraser + Undo
+    // Pinned Right Controls: Theme Cycle + Eraser + Undo (NO duplicate reset-btn!)
     const utils = document.createElement('div');
     utils.className = 'stamp-utils';
 
@@ -519,7 +776,9 @@ export class PaperBoingApp {
   }
 
   private renderCoopHud(): void {
-    const show = this.stage.twoPlayer && this.mode === 'play';
+    const touchActive =
+      this.mode === 'play' && !this.isAnyModalOpen() && this.touchControls.isEnabled();
+    const show = this.stage.twoPlayer && this.mode === 'play' && !touchActive;
     this.coopHudEl.classList.toggle('is-hidden', !show);
     this.p1PillEl.innerHTML = `<span class="coop-dot coop-dot-p1"></span><span>${t(this.lang, 'p1Controls')}</span>`;
     this.p2PillEl.innerHTML = `<span class="coop-dot coop-dot-p2"></span><span>${t(this.lang, 'p2Controls')}</span>`;
@@ -559,6 +818,186 @@ export class PaperBoingApp {
     this.winOverlayEl.append(card);
   }
 
+  private showScanSaveToast(stage: StageData): void {
+    this.dismissScanSaveToast();
+    this.scanToastStage = stage;
+    this.renderScanSaveToast();
+    this.scanToastTimer = window.setTimeout(() => {
+      this.scanToastTimer = null;
+      this.scanToastStage = null;
+      this.renderScanSaveToast();
+    }, 8000);
+  }
+
+  private dismissScanSaveToast(): void {
+    if (this.scanToastTimer !== null) {
+      window.clearTimeout(this.scanToastTimer);
+      this.scanToastTimer = null;
+    }
+    this.scanToastStage = null;
+    this.renderScanSaveToast();
+  }
+
+  private renderScanSaveToast(): void {
+    const stage = this.scanToastStage;
+    this.scanSaveToastEl.classList.toggle('is-hidden', !stage);
+    this.scanSaveToastEl.innerHTML = '';
+    if (!stage) return;
+
+    const ic = document.createElement('span');
+    ic.className = 'scan-toast-ic';
+    ic.innerHTML = getUiIconSvg('checkOk');
+
+    const text = document.createElement('span');
+    text.className = 'scan-toast-text';
+    text.textContent = t(this.lang, 'scanSuccess');
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'toy-btn toy-btn-emerald scan-save-btn';
+    saveBtn.dataset.testid = 'scan-save-btn';
+    saveBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('save')}</span><span class="btn-label">${t(this.lang, 'saveToBox')}</span>`;
+    saveBtn.addEventListener('click', () => {
+      const res = cardBox.saveCard(stage, 'scanned');
+      if (res.ok) {
+        toySynth.play('scanOk');
+      } else {
+        toySynth.play('scanErr');
+      }
+      this.dismissScanSaveToast();
+      this.renderTopBar();
+    });
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'toy-btn toy-btn-cream scan-save-dismiss';
+    dismissBtn.dataset.testid = 'scan-save-dismiss';
+    dismissBtn.title = t(this.lang, 'close');
+    dismissBtn.setAttribute('aria-label', t(this.lang, 'close'));
+    dismissBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('close')}</span>`;
+    dismissBtn.addEventListener('click', () => {
+      toySynth.play('uiPop');
+      this.dismissScanSaveToast();
+    });
+
+    this.scanSaveToastEl.append(ic, text, saveBtn, dismissBtn);
+  }
+
+  private extractRawHashOrPathPayload(): string | null {
+    if (typeof window === 'undefined' || !window.location) return null;
+    const hash = window.location.hash ?? '';
+    if (/#PB1(?::|%3A)/i.test(hash)) {
+      return hash;
+    }
+    const pathname = window.location.pathname ?? '';
+    if (/\/PB1(?::|%3A)/i.test(pathname)) {
+      return pathname;
+    }
+    return null;
+  }
+
+  private tryImportFromLocation(isBoot: boolean): void {
+    const raw = this.extractRawHashOrPathPayload();
+    if (!raw) return;
+
+    const res = decodeQrPayload(raw);
+    clearLocationHashSafely();
+
+    if (res.ok) {
+      if (!isBoot) {
+        this.pushUndoSnapshot();
+        toySynth.play('scanOk');
+      }
+      this.stage = cloneStage(res.stage);
+      this.activeStarterIdx = -1;
+      this.mode = 'play';
+      this.ruleRack.closePicker();
+      this.dismissHashErrorToast();
+      this.resetSim();
+      this.syncControlsState();
+      if (!isBoot) {
+        this.renderAllChrome();
+      }
+      if (!cardBox.hasQrText(res.qrText)) {
+        this.showScanSaveToast(cloneStage(this.stage));
+      } else {
+        this.dismissScanSaveToast();
+      }
+    } else {
+      toySynth.play('scanErr');
+      this.showHashErrorToast();
+    }
+  }
+
+  private showHashErrorToast(): void {
+    this.dismissHashErrorToast();
+    this.hashErrorVisible = true;
+    this.renderHashErrorToast();
+    this.hashErrorTimer = window.setTimeout(() => {
+      this.hashErrorTimer = null;
+      this.hashErrorVisible = false;
+      this.renderHashErrorToast();
+    }, 5000);
+  }
+
+  private dismissHashErrorToast(): void {
+    if (this.hashErrorTimer !== null) {
+      window.clearTimeout(this.hashErrorTimer);
+      this.hashErrorTimer = null;
+    }
+    this.hashErrorVisible = false;
+    this.renderHashErrorToast();
+  }
+
+  private renderHashErrorToast(): void {
+    this.hashErrorToastEl.classList.toggle('is-hidden', !this.hashErrorVisible);
+    this.hashErrorToastEl.innerHTML = '';
+    if (!this.hashErrorVisible) return;
+
+    const ic = document.createElement('span');
+    ic.className = 'hash-error-ic';
+    ic.innerHTML = getUiIconSvg('frogCurious');
+
+    const text = document.createElement('span');
+    text.className = 'hash-error-text';
+    text.textContent = t(this.lang, 'scanRetry');
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'toy-btn toy-btn-cream scan-save-dismiss';
+    closeBtn.title = t(this.lang, 'close');
+    closeBtn.setAttribute('aria-label', t(this.lang, 'close'));
+    closeBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('close')}</span>`;
+    closeBtn.addEventListener('click', () => {
+      toySynth.play('uiPop');
+      this.dismissHashErrorToast();
+    });
+
+    this.hashErrorToastEl.append(ic, text, closeBtn);
+  }
+
+  private dismissRuleHint(): void {
+    if (this.ruleHintDismissed) return;
+    this.ruleHintDismissed = true;
+    saveRuleHintSeen();
+    this.renderRuleHint();
+  }
+
+  private renderRuleHint(): void {
+    const pickerOpen = document.querySelector('[data-testid="rule-picker"]') !== null;
+    const show =
+      !this.ruleHintDismissed &&
+      this.mode === 'play' &&
+      !this.isAnyModalOpen() &&
+      !pickerOpen;
+    this.ruleHintEl.classList.toggle('is-hidden', !show);
+    if (!show) return;
+    this.ruleHintEl.innerHTML = `
+      <span class="rule-rack-hint-arrow">${getUiIconSvg('arrowDown')}</span>
+      <span class="rule-rack-hint-text">${t(this.lang, 'ruleHint')}</span>
+    `;
+  }
+
   private selectStarter(index: number): void {
     toySynth.play('uiPop');
     this.pushUndoSnapshot();
@@ -566,8 +1005,35 @@ export class PaperBoingApp {
     this.stage = getStarterStage(index);
     this.mode = 'play';
     this.ruleRack.closePicker();
+    this.dismissScanSaveToast();
     this.resetSim();
-    this.input.setEnabled(true);
+    this.syncControlsState();
+    this.renderAllChrome();
+  }
+
+  private handleSurpriseRemix(): void {
+    toySynth.play('diceRattle');
+    this.pushUndoSnapshot();
+    const nextSeed = (this.stage.seed * 251 + 17) & 0xffff;
+    this.stage = remixStage(this.stage, nextSeed);
+    this.activeStarterIdx = -1;
+    this.mode = 'play';
+    this.ruleRack.closePicker();
+    this.dismissScanSaveToast();
+    this.resetSim();
+    this.syncControlsState();
+    this.renderAllChrome();
+  }
+
+  private handleLoadFromCardBox(loaded: StageData): void {
+    this.pushUndoSnapshot();
+    this.stage = cloneStage(loaded);
+    this.activeStarterIdx = -1;
+    this.mode = 'play';
+    this.ruleRack.closePicker();
+    this.dismissScanSaveToast();
+    this.resetSim();
+    this.syncControlsState();
     this.renderAllChrome();
   }
 
@@ -576,26 +1042,31 @@ export class PaperBoingApp {
     this.mode = 'play';
     this.hoverCell = null;
     this.isPainting = false;
+    this.activePaintPointerId = null;
+    this.lastPaintedCell = null;
     this.ruleRack.closePicker();
     if (wasEdit || restartIfAlreadyPlaying || this.sim.status === 'won') {
       this.resetSim();
     }
-    this.input.setEnabled(true);
+    this.syncControlsState();
     this.renderAllChrome();
   }
 
   private enterEditMode(): void {
     this.mode = 'edit';
-    this.input.setEnabled(false);
+    this.dismissScanSaveToast();
     this.resetSim();
+    this.syncControlsState();
     this.renderAllChrome();
   }
 
   private handleReset(): void {
     if (this.mode === 'edit') {
       this.pushUndoSnapshot();
-      this.stage = getStarterStage(this.activeStarterIdx);
+      const idx = this.activeStarterIdx >= 0 ? this.activeStarterIdx : 0;
+      this.stage = getStarterStage(idx);
       this.resetSim();
+      this.syncControlsState();
       this.renderAllChrome();
     } else {
       this.resetSim();
@@ -635,6 +1106,7 @@ export class PaperBoingApp {
     toySynth.play('uiPop');
     this.stage = prev;
     this.resetSim();
+    this.syncControlsState();
     this.renderAllChrome();
   }
 
@@ -663,15 +1135,27 @@ export class PaperBoingApp {
     this.updateUndoButtonState();
   }
 
-  private handleImportStage(imported: StageData): void {
+  private handleImportStage(imported: StageData, qrText?: string): void {
     this.pushUndoSnapshot();
     this.stage = cloneStage(imported);
     this.activeStarterIdx = -1;
     this.mode = 'play';
     this.ruleRack.closePicker();
     this.resetSim();
-    this.input.setEnabled(true);
+    this.syncControlsState();
     this.renderAllChrome();
+
+    // Offer 1-tap Save to Card Box via non-blocking toast (skip if already saved)
+    let resolvedQr = qrText ?? '';
+    if (!resolvedQr) {
+      const enc = encodeStage(this.stage);
+      if (enc.ok) resolvedQr = enc.qrText;
+    }
+    if (resolvedQr && !cardBox.hasQrText(resolvedQr)) {
+      this.showScanSaveToast(cloneStage(this.stage));
+    } else {
+      this.dismissScanSaveToast();
+    }
   }
 
   private bindCanvasPointerEvents(): void {
@@ -682,36 +1166,110 @@ export class PaperBoingApp {
     });
 
     this.canvasEl.addEventListener('pointerdown', (e) => {
+      this.dismissRuleHint();
       if (this.mode !== 'edit') return;
+      // Ignore secondary fingers / resting palm while a stroke is already active
+      if (this.activePaintPointerId !== null) return;
       const cell = this.renderer.clientToGrid(e.clientX, e.clientY);
       if (!cell) return;
-      this.canvasEl.setPointerCapture(e.pointerId);
+      this.activePaintPointerId = e.pointerId;
+      try {
+        this.canvasEl.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic pointer events may reject capture
+      }
       this.isPainting = true;
       this.paintEraseMode = e.button === 2 || this.stampTool.kind === 'eraser';
       this.lastPaintedKey = '';
+      this.lastPaintedCell = cell;
+      this.hoverCell = cell;
       this.pushUndoSnapshot();
       this.applyStampAt(cell.gx, cell.gy, this.paintEraseMode);
     });
 
     this.canvasEl.addEventListener('pointermove', (e) => {
       if (this.mode !== 'edit') return;
+      if (this.isPainting) {
+        if (e.pointerId !== this.activePaintPointerId) return;
+        const cell = this.renderer.clientToGrid(e.clientX, e.clientY);
+        this.hoverCell = cell;
+        if (cell) {
+          if (this.lastPaintedCell) {
+            this.applyStampLine(
+              this.lastPaintedCell.gx,
+              this.lastPaintedCell.gy,
+              cell.gx,
+              cell.gy,
+              this.paintEraseMode,
+            );
+          } else {
+            this.applyStampAt(cell.gx, cell.gy, this.paintEraseMode);
+          }
+          this.lastPaintedCell = cell;
+        }
+        return;
+      }
       const cell = this.renderer.clientToGrid(e.clientX, e.clientY);
       this.hoverCell = cell;
-      if (this.isPainting && cell) {
-        this.applyStampAt(cell.gx, cell.gy, this.paintEraseMode);
-      }
     });
 
-    const endPaint = (): void => {
+    const endPaint = (e: PointerEvent): void => {
+      if (this.activePaintPointerId !== null && e.pointerId !== this.activePaintPointerId) {
+        return;
+      }
       this.isPainting = false;
+      this.activePaintPointerId = null;
       this.lastPaintedKey = '';
+      this.lastPaintedCell = null;
+      if (e.pointerType === 'touch') {
+        this.hoverCell = null;
+      }
     };
     this.canvasEl.addEventListener('pointerup', endPaint);
     this.canvasEl.addEventListener('pointercancel', endPaint);
-    this.canvasEl.addEventListener('pointerleave', () => {
-      this.hoverCell = null;
-      endPaint();
+    this.canvasEl.addEventListener('pointerleave', (e) => {
+      if (this.activePaintPointerId === null) {
+        this.hoverCell = null;
+      } else if (e.pointerId === this.activePaintPointerId && e.pointerType === 'mouse') {
+        this.hoverCell = null;
+        endPaint(e);
+      }
     });
+  }
+
+  /**
+   * Bresenham grid line interpolation so rapid finger swipes paint continuous
+   * platforms without skipping cells.
+   */
+  private applyStampLine(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    forceErase: boolean,
+  ): void {
+    let cx = x0;
+    let cy = y0;
+    const dx = Math.abs(x1 - x0);
+    const dy = Math.abs(y1 - y0);
+    const sx = x0 < x1 ? 1 : -1;
+    const sy = y0 < y1 ? 1 : -1;
+    let err = dx - dy;
+
+    let guard = 0;
+    while (guard++ < 48) {
+      this.applyStampAt(cx, cy, forceErase);
+      if (cx === x1 && cy === y1) break;
+      const e2 = err * 2;
+      if (e2 > -dy) {
+        err -= dy;
+        cx += sx;
+      }
+      if (e2 < dx) {
+        err += dx;
+        cy += sy;
+      }
+    }
   }
 
   private applyStampAt(gx: number, gy: number, forceErase: boolean): void {
@@ -784,7 +1342,7 @@ export class PaperBoingApp {
     this.lastFrameMs = nowMs;
     this.animTimeSec += rawDt;
 
-    if (this.mode === 'play' && !this.qrModal.isOpen()) {
+    if (this.mode === 'play' && !this.isAnyModalOpen()) {
       this.accumulator += rawDt;
       let steps = 0;
       while (this.accumulator >= FIXED_DT && steps < 4) {

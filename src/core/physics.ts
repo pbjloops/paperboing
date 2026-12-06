@@ -629,7 +629,7 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
       player.squashX = 0.8;
       player.squashY = 1.24;
       state.events.push(
-        { type: 'sfx', sound: 'jump' },
+        { type: 'sfx', sound: 'jump', ...(player.id === 1 ? { pitch: 1.18 } : {}) },
         { type: 'fx', kind: 'dust', x: player.x + 0.5, y: player.y + 0.96 },
       );
     } else if (jumpJustReleased && player.vy < -4.0 && player.vy > -10.5) {

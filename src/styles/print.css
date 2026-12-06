@@ -1,10 +1,17 @@
 /*
- * PaperBoing Exact 55mm x 85mm Inkjet QR Trading Card Print Stylesheet
+ * PaperBoing Exact 55mm x 85mm Inkjet QR Trading Card & A4 Deck Print Stylesheet
  *
  * - Hidden completely on screen.
- * - On print: hides all studio chrome and outputs ONLY two side-by-side
- *   exact 55mm x 85mm trading cards (Front + Back) with hairline cut guides,
- *   exact colors, and pure #000000 on #FFFFFF crisp vector QR (>= 4-module quiet zone).
+ * - Unified @page { size: A4 portrait; margin: 10mm; } (190mm x 277mm printable area)
+ *   across all 3 print modes so home inkjets & Safari/Firefox/Chrome match 1:1.
+ *   1) Single (1x): exact v0.1 55mm x 85mm Front + Back side-by-side.
+ *   2) A4 Fold (4x): 2x2 grid of 85mm x 110mm slots containing 90deg-rotated
+ *      110mm x 85mm Front+Back pairs (178mm x 232mm total) with center dotted
+ *      #2e8be6 fold crease, outer dashed #7c8a9d cut lines & 3mm L-crop marks.
+ *   3) A4 9-Up (9x): 2-page A4 duplex sheet (165mm x 255mm 3x3 contiguous grid):
+ *      Page 1 = Fronts, Page 2 = row-mirrored Backs [c2, c1, c0].
+ * - Every QR plate across all modes: exact 46mm x 46mm, #000000 on #FFFFFF,
+ *   >= 4-module quiet zone, shape-rendering: crispEdges, exact print colors.
  */
 
 .print-sheet {
@@ -14,7 +21,7 @@
 @media print {
   @page {
     size: A4 portrait;
-    margin: 12mm;
+    margin: 10mm;
   }
 
   html,
@@ -31,11 +38,31 @@
 
   #app,
   .qr-modal-backdrop,
-  .rule-picker {
+  .cardbox-modal-backdrop,
+  .rule-picker,
+  .touch-overlay,
+  .touch-controls,
+  .scan-save-toast,
+  .hash-error-toast,
+  .rule-rack-hint,
+  .portrait-guard {
     display: none !important;
   }
 
   .print-sheet {
+    display: block !important;
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+
+  /* =========================================================================
+   * Mode 1: Single Card (1x Front + Back, exact v0.1 55mm x 85mm)
+   * ========================================================================= */
+
+  .print-single-sheet {
     display: flex !important;
     flex-direction: row;
     align-items: flex-start;
@@ -44,6 +71,218 @@
     padding: 4mm;
     background: #ffffff;
   }
+
+  /* =========================================================================
+   * Mode 2: A4 Fold (4x Foldable Front+Back Pairs on 1 A4 Portrait Page)
+   * 2 cols x 2 rows of 85mm x 110mm slots, gap 12mm row / 8mm col -> 178mm x 232mm
+   * ========================================================================= */
+
+  .print-a4-page {
+    position: relative;
+    width: 190mm;
+    min-height: 270mm;
+    box-sizing: border-box;
+    display: flex !important;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: #ffffff !important;
+    break-after: page;
+    page-break-after: always;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+
+  .print-sheet-legend {
+    position: absolute;
+    bottom: 0.5mm;
+    left: 0;
+    right: 0;
+    height: 5.5mm;
+    display: flex !important;
+    align-items: center;
+    justify-content: center;
+    gap: 5mm;
+    color: #627082;
+    font-family: ui-rounded, system-ui, sans-serif;
+    font-size: 7.5pt;
+    font-weight: 800;
+    pointer-events: none;
+  }
+
+  .print-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 2mm;
+  }
+
+  .print-legend-ic {
+    width: 4mm;
+    height: 4mm;
+    display: inline-flex;
+  }
+
+  .print-legend-ic svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .print-legend-dash {
+    width: 10mm;
+    height: 0;
+    border-top: 0.35mm dashed #7c8a9d;
+    display: inline-block;
+  }
+
+  .print-legend-fold {
+    width: 10mm;
+    height: 0;
+    border-top: 0.4mm dotted #2e8be6;
+    display: inline-block;
+  }
+
+  .print-legend-sep {
+    opacity: 0.6;
+  }
+
+  .print-legend-page {
+    letter-spacing: 0.04em;
+  }
+
+  .print-a4-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+
+  .print-fold-grid {
+    display: grid !important;
+    grid-template-columns: repeat(2, 85mm);
+    grid-template-rows: repeat(2, 110mm);
+    gap: 12mm 8mm;
+    width: 178mm;
+    height: 232mm;
+    margin: 0 auto;
+  }
+
+  .print-fold-slot {
+    width: 85mm;
+    height: 110mm;
+    position: relative;
+    box-sizing: border-box;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-fold-slot-empty {
+    width: 85mm;
+    height: 110mm;
+    box-sizing: border-box;
+  }
+
+  .print-fold-pair {
+    width: 110mm !important;
+    height: 85mm !important;
+    display: flex !important;
+    flex-direction: row;
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%) rotate(90deg);
+    transform-origin: center center;
+    outline: 0.3mm dashed #7c8a9d;
+    outline-offset: 0;
+    box-sizing: border-box;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+
+  .print-fold-pair .print-card {
+    border: none !important;
+    border-radius: 0 !important;
+  }
+
+  .print-fold-pair .print-card-back {
+    border-left: 0.35mm dotted #2e8be6 !important;
+  }
+
+  /* 3mm Corner L-Crop Marks on Fold Slots (outside card cut edge) */
+  .print-crop {
+    position: absolute;
+    width: 3mm;
+    height: 3mm;
+    pointer-events: none;
+    box-sizing: border-box;
+  }
+
+  .print-crop-tl {
+    top: -1.2mm;
+    left: -1.2mm;
+    border-top: 0.3mm solid #24303f;
+    border-left: 0.3mm solid #24303f;
+  }
+
+  .print-crop-tr {
+    top: -1.2mm;
+    right: -1.2mm;
+    border-top: 0.3mm solid #24303f;
+    border-right: 0.3mm solid #24303f;
+  }
+
+  .print-crop-bl {
+    bottom: -1.2mm;
+    left: -1.2mm;
+    border-bottom: 0.3mm solid #24303f;
+    border-left: 0.3mm solid #24303f;
+  }
+
+  .print-crop-br {
+    bottom: -1.2mm;
+    right: -1.2mm;
+    border-bottom: 0.3mm solid #24303f;
+    border-right: 0.3mm solid #24303f;
+  }
+
+  /* =========================================================================
+   * Mode 3: A4 9-Up (3x3 Fronts Page 1 + 3x3 Mirrored Backs Page 2)
+   * 3 x 55mm = 165mm wide, 3 x 85mm = 255mm tall, gap: 0
+   * ========================================================================= */
+
+  .print-9up-grid {
+    display: grid !important;
+    grid-template-columns: repeat(3, 55mm);
+    grid-template-rows: repeat(3, 85mm);
+    gap: 0;
+    width: 165mm;
+    height: 255mm;
+    margin: 0 auto;
+    position: relative;
+  }
+
+  .print-9up-cell {
+    width: 55mm;
+    height: 85mm;
+    position: relative;
+    box-sizing: border-box;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-9up-cell .print-card {
+    border: 0.25mm dashed #8c99aa !important;
+    border-radius: 0 !important;
+  }
+
+  .print-card-empty {
+    width: 55mm;
+    height: 85mm;
+    background: transparent;
+    box-sizing: border-box;
+  }
+
+  /* =========================================================================
+   * Shared Exact 55mm x 85mm Trading Card & 46mm x 46mm Pure B/W QR Plate
+   * ========================================================================= */
 
   .print-card {
     width: 55mm !important;
@@ -79,6 +318,36 @@
     color: #24303f;
     text-align: center;
     line-height: 1.1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1.4mm;
+    max-width: 100%;
+  }
+
+  .print-title-emblem {
+    width: 5mm;
+    height: 5mm;
+    border-radius: 999px;
+    padding: 0.5mm;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+
+  .print-title-emblem svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .print-title-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .print-card-rules {
@@ -113,11 +382,13 @@
     width: 18mm;
     height: 7.5mm;
     border-radius: 999px;
-    background: #e2f7e9 !important;
+    background: #e2f7e9;
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 1mm;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
   }
 
   .print-frog-pill svg {
@@ -125,7 +396,7 @@
     height: 5.5mm;
   }
 
-  /* Pure #000000 on #FFFFFF crisp QR plate (>= 46mm square, >= 0.81mm/module at V8-M) */
+  /* Pure #000000 on #FFFFFF crisp QR plate (exact 46mm x 46mm, >= 0.81mm/module at V8-M) */
   .print-qr-plate {
     width: 46mm !important;
     height: 46mm !important;
