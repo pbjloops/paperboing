@@ -1,0 +1,898 @@
+/**
+ * Deterministic 60Hz pure-core platformer physics for PaperBoing.
+ * Coordinate space: tile units 0..16 x 0..10 (1 tile = 1.0 unit).
+ * PlayerState.x/y, EntityState.x/y, MoverState.x/y use 1x1 cell top-left coordinates.
+ * Player hitbox (w=0.68, h=0.72) is centered horizontally and bottom-aligned to y + 1.0.
+ */
+
+import {
+  ACTOR,
+  FIXED_DT,
+  GRID_H,
+  GRID_W,
+  INPUT,
+  LIMITS,
+  RULE_TRIGGER,
+  TILE,
+  TILE_COUNT,
+  tileIndex,
+  type ActorKind,
+  type CrumbleState,
+  type EntityState,
+  type InputFrame,
+  type MoverState,
+  type PlayerState,
+  type RuleTrigger,
+  type SimState,
+  type StageData,
+} from './types';
+import { nextRng } from './rng';
+import { applyTriggers, type TriggerHit } from './rules_vm';
+
+// Hitbox offsets inside a 1x1 player cell [x, x+1] x [y, y+1]
+const HB_W = 0.68;
+const HB_H = 0.72;
+const HB_LEFT = (1 - HB_W) * 0.5; // 0.16
+const HB_RIGHT = 1 - HB_LEFT; // 0.84
+const HB_TOP = 1 - HB_H; // 0.28
+const HB_BOTTOM = 1.0;
+
+// Joyful toy-platformer kinematics (tiles/s and tiles/s^2)
+const GRAVITY = 18.5;
+const MAX_FALL_VY = 14.5;
+const MAX_RUN_VX = 6.4;
+const TURBO_RUN_VX = 9.6;
+const GROUND_ACCEL = 42.0;
+const TURBO_GROUND_ACCEL = 54.0;
+const AIR_ACCEL = 24.0;
+const TURBO_AIR_ACCEL = 32.0;
+const GROUND_DECEL = 38.0;
+const AIR_DECEL = 5.5;
+const AIR_OVERSPEED_DECAY = 0.8;
+const GROUND_OVERSPEED_DECAY = 18.0;
+const JUMP_VY = -9.3;
+const TURBO_JUMP_VY = -10.2;
+const COYOTE_TICKS = 6;
+const JUMP_BUF_TICKS = 6;
+
+const CRUMBLE_RESPAWN_TICKS = 150; // 2.5s at 60Hz
+const OOB_RESPAWN_TICKS = 20;
+const MOVER_SPEED = 1.8;
+const MOVER_AMP = 1.5;
+const TRAIL_MAX_AGE = 34;
+
+function clamp(v: number, lo: number, hi: number): number {
+  if (v < lo) return lo;
+  if (v > hi) return hi;
+  return v;
+}
+
+function clampGridX(x: number): number {
+  return Math.max(0, Math.min(GRID_W - 1, Math.floor(x)));
+}
+
+function clampGridY(y: number): number {
+  return Math.max(0, Math.min(GRID_H - 1, Math.floor(y)));
+}
+
+function getTileSafe(stage: StageData, gx: number, gy: number): number {
+  if (gx < 0 || gx >= GRID_W || gy < 0 || gy >= GRID_H) {
+    return TILE.EMPTY;
+  }
+  const idx = tileIndex(gx, gy);
+  if (idx < 0 || idx >= stage.tiles.length) {
+    return TILE.EMPTY;
+  }
+  return stage.tiles[idx] ?? TILE.EMPTY;
+}
+
+function isSpawnBlockedTile(tile: number): boolean {
+  return (
+    tile === TILE.GRASS ||
+    tile === TILE.DIRT ||
+    tile === TILE.CRATE ||
+    tile === TILE.MOVER_H ||
+    tile === TILE.MOVER_V ||
+    tile === TILE.SPIKE
+  );
+}
+
+function isSupportTile(tile: number): boolean {
+  return (
+    tile === TILE.GRASS ||
+    tile === TILE.DIRT ||
+    tile === TILE.CRATE ||
+    tile === TILE.BRIDGE ||
+    tile === TILE.MOVER_H ||
+    tile === TILE.MOVER_V
+  );
+}
+
+/**
+ * Finds a safe non-solid spawn cell near (preferX, preferY).
+ * Scans outward in increasing radius, preferring open air above supportive ground,
+ * and falls back to (1, 6) if the entire stage is solid.
+ */
+export function findSafeSpawn(
+  stage: StageData,
+  preferX: number,
+  preferY: number,
+): { x: number; y: number } {
+  const px = Number.isFinite(preferX) ? Math.max(0, Math.min(GRID_W - 1, Math.round(preferX))) : 1;
+  const py = Number.isFinite(preferY) ? Math.max(0, Math.min(GRID_H - 1, Math.round(preferY))) : 6;
+
+  if (!isSpawnBlockedTile(getTileSafe(stage, px, py))) {
+    return { x: px, y: py };
+  }
+
+  const maxRadius = Math.max(GRID_W, GRID_H);
+  let fallbackOpen: { x: number; y: number } | null = null;
+
+  for (let r = 1; r <= maxRadius; r += 1) {
+    // Check upward first so buried spawns pop neatly onto the surface
+    for (let dy = -r; dy <= r; dy += 1) {
+      const gy = py + dy;
+      if (gy < 0 || gy >= GRID_H) {
+        continue;
+      }
+      for (let dx = -r; dx <= r; dx += 1) {
+        if (Math.abs(dx) !== r && Math.abs(dy) !== r) {
+          continue;
+        }
+        const gx = px + dx;
+        if (gx < 0 || gx >= GRID_W) {
+          continue;
+        }
+        const tile = getTileSafe(stage, gx, gy);
+        if (isSpawnBlockedTile(tile)) {
+          continue;
+        }
+        if (gy + 1 < GRID_H && isSupportTile(getTileSafe(stage, gx, gy + 1))) {
+          return { x: gx, y: gy };
+        }
+        if (!fallbackOpen) {
+          fallbackOpen = { x: gx, y: gy };
+        }
+      }
+    }
+  }
+
+  return fallbackOpen ?? { x: 1, y: 6 };
+}
+
+function makePlayer(
+  stage: StageData,
+  id: 0 | 1,
+  preferX: number,
+  preferY: number,
+): PlayerState {
+  const safe = findSafeSpawn(stage, preferX, preferY);
+  const belowTile = safe.y + 1 < GRID_H ? getTileSafe(stage, safe.x, safe.y + 1) : TILE.EMPTY;
+  const grounded = isSupportTile(belowTile);
+
+  return {
+    id,
+    x: safe.x,
+    y: safe.y,
+    vx: 0,
+    vy: 0,
+    spawnX: safe.x,
+    spawnY: safe.y,
+    facing: 1,
+    grounded,
+    coyoteTicks: grounded ? COYOTE_TICKS : 0,
+    jumpBufTicks: 0,
+    squashX: 1,
+    squashY: 1,
+    speedTicks: 0,
+    portalCdTicks: 0,
+    respawnTicks: 0,
+    prevJump: false,
+    trail: [],
+  };
+}
+
+/**
+ * Constructs a fresh deterministic simulation state from a StageData definition.
+ */
+export function createSim(stage: StageData): SimState {
+  const actorLimit = Math.min(stage.actors.length, LIMITS.MAX_ACTORS);
+  let p1PreferX = 1;
+  let p1PreferY = 7;
+  let hasP1 = false;
+  let p2PreferX = 0;
+  let p2PreferY = 7;
+  let hasP2 = false;
+
+  const entities: EntityState[] = [];
+  let coinsTotal = 0;
+  let nextEntityId = 1;
+
+  for (let i = 0; i < actorLimit; i += 1) {
+    const actor = stage.actors[i];
+    if (!actor) {
+      continue;
+    }
+    const gx = Number.isFinite(actor.gx) ? Math.max(0, Math.min(GRID_W - 1, Math.round(actor.gx))) : 0;
+    const gy = Number.isFinite(actor.gy) ? Math.max(0, Math.min(GRID_H - 1, Math.round(actor.gy))) : 0;
+
+    if (actor.kind === ACTOR.FROG1) {
+      if (!hasP1) {
+        p1PreferX = gx;
+        p1PreferY = gy;
+        hasP1 = true;
+      }
+      continue;
+    }
+    if (actor.kind === ACTOR.FROG2) {
+      if (!hasP2) {
+        p2PreferX = gx;
+        p2PreferY = gy;
+        hasP2 = true;
+      }
+      continue;
+    }
+
+    if (entities.length >= LIMITS.MAX_ENTITIES) {
+      continue;
+    }
+
+    if (actor.kind === ACTOR.STAR) {
+      coinsTotal += 1;
+    }
+
+    entities.push({
+      id: nextEntityId,
+      kind: actor.kind,
+      gx,
+      gy,
+      x: gx,
+      y: gy,
+      vx: 0,
+      vy: 0,
+      active: true,
+      animTicks: 0,
+      cooldownTicks: 0,
+      param: (actor.param | 0) & 0x0f,
+    });
+    nextEntityId += 1;
+  }
+
+  if (!hasP2) {
+    p2PreferX = p1PreferX > 0 ? p1PreferX - 1 : Math.min(GRID_W - 1, p1PreferX + 1);
+    p2PreferY = p1PreferY;
+  }
+
+  const players: PlayerState[] = [makePlayer(stage, 0, p1PreferX, p1PreferY)];
+  if (stage.twoPlayer) {
+    players.push(makePlayer(stage, 1, p2PreferX, p2PreferY));
+  }
+
+  const movers: MoverState[] = [];
+  const crumbles: CrumbleState[] = [];
+  const tileLimit = Math.min(stage.tiles.length, TILE_COUNT);
+
+  for (let idx = 0; idx < tileLimit; idx += 1) {
+    const tile = stage.tiles[idx] ?? TILE.EMPTY;
+    const gx = idx % GRID_W;
+    const gy = Math.floor(idx / GRID_W);
+
+    if (tile === TILE.MOVER_H || tile === TILE.MOVER_V) {
+      movers.push({
+        gx,
+        gy,
+        axis: tile === TILE.MOVER_H ? 0 : 1,
+        x: gx,
+        y: gy,
+        prevX: gx,
+        prevY: gy,
+        phase: 0,
+      });
+    } else if (tile === TILE.CRATE) {
+      crumbles.push({
+        gx,
+        gy,
+        state: 0,
+        timer: 0,
+      });
+    }
+  }
+
+  const bothReachTimers = new Int32Array(LIMITS.MAX_RULES * 2);
+  bothReachTimers.fill(-1);
+
+  return {
+    tick: 0,
+    rngState: nextRng(((stage.seed | 0) >>> 0) ^ 0xa5a51337),
+    status: 'playing',
+    winTicks: 0,
+    coinsCollected: 0,
+    coinsTotal,
+    screenShake: 0,
+    players,
+    entities,
+    movers,
+    crumbles,
+    ruleCooldowns: new Uint16Array(LIMITS.MAX_RULES * 2),
+    activeRuleGlow: new Uint8Array(LIMITS.MAX_RULES),
+    bothReachTimers,
+    events: [],
+  };
+}
+
+function buildCrumbleMap(crumbles: readonly CrumbleState[]): Uint8Array {
+  // 0 = no crumble or solid, 1 = shaking (solid), 2 = gone (non-solid)
+  const map = new Uint8Array(TILE_COUNT);
+  for (let i = 0; i < crumbles.length; i += 1) {
+    const c = crumbles[i];
+    if (c && c.gx >= 0 && c.gx < GRID_W && c.gy >= 0 && c.gy < GRID_H) {
+      map[tileIndex(c.gx, c.gy)] = c.state;
+    }
+  }
+  return map;
+}
+
+function isSolidTile(stage: StageData, crumbleMap: Uint8Array, gx: number, gy: number): boolean {
+  if (gx < 0 || gx >= GRID_W || gy < 0 || gy >= GRID_H) {
+    return false;
+  }
+  const idx = tileIndex(gx, gy);
+  const tile = idx < stage.tiles.length ? (stage.tiles[idx] ?? TILE.EMPTY) : TILE.EMPTY;
+  if (tile === TILE.GRASS || tile === TILE.DIRT || tile === TILE.SPIKE) {
+    return true;
+  }
+  if (tile === TILE.CRATE) {
+    return (crumbleMap[idx] ?? 0) !== 2;
+  }
+  return false;
+}
+
+function actorToTrigger(kind: ActorKind): RuleTrigger | null {
+  switch (kind) {
+    case ACTOR.SPRING:
+      return RULE_TRIGGER.SPRING;
+    case ACTOR.CROWN:
+      return RULE_TRIGGER.CROWN;
+    case ACTOR.STAR:
+      return RULE_TRIGGER.STAR;
+    case ACTOR.CHILI:
+      return RULE_TRIGGER.CHILI;
+    case ACTOR.PORTAL_A:
+    case ACTOR.PORTAL_B:
+      return RULE_TRIGGER.PORTAL;
+    default:
+      return null;
+  }
+}
+
+function pushUniqueTileHit(
+  hits: TriggerHit[],
+  playerId: 0 | 1,
+  trigger: RuleTrigger,
+  gx: number,
+  gy: number,
+): void {
+  for (let i = 0; i < hits.length; i += 1) {
+    const existing = hits[i];
+    if (
+      existing &&
+      existing.playerId === playerId &&
+      existing.trigger === trigger &&
+      existing.gx === gx &&
+      existing.gy === gy
+    ) {
+      return;
+    }
+  }
+  hits.push({ playerId, trigger, gx, gy });
+}
+
+function stepWonCelebration(state: SimState, stage: StageData, crumbleMap: Uint8Array): void {
+  state.winTicks += 1;
+  for (let i = 0; i < state.players.length; i += 1) {
+    const p = state.players[i];
+    if (!p) continue;
+    p.squashX += (1 - p.squashX) * 0.18;
+    p.squashY += (1 - p.squashY) * 0.18;
+    p.vx *= 0.85;
+    p.vy = Math.min(p.vy + GRAVITY * FIXED_DT, MAX_FALL_VY);
+    const prevBottom = p.y + HB_BOTTOM;
+    p.y += p.vy * FIXED_DT;
+
+    const minGx = clampGridX(p.x + HB_LEFT + 0.04);
+    const maxGx = clampGridX(p.x + HB_RIGHT - 0.04);
+    const footGy = clampGridY(p.y + HB_BOTTOM);
+    if (p.vy >= 0 && footGy >= 0 && footGy < GRID_H) {
+      for (let gx = minGx; gx <= maxGx; gx += 1) {
+        const tile = getTileSafe(stage, gx, footGy);
+        const solid = isSolidTile(stage, crumbleMap, gx, footGy);
+        const bridge = tile === TILE.BRIDGE && prevBottom <= footGy + 0.18;
+        if (solid || bridge) {
+          if (p.y + HB_BOTTOM >= footGy) {
+            p.y = footGy - HB_BOTTOM;
+            p.vy = 0;
+            p.grounded = true;
+            break;
+          }
+        }
+      }
+    }
+
+    for (let t = p.trail.length - 1; t >= 0; t -= 1) {
+      const pt = p.trail[t];
+      if (!pt) continue;
+      pt.age += 1;
+      if (pt.age > TRAIL_MAX_AGE) {
+        p.trail.splice(t, 1);
+      }
+    }
+  }
+}
+
+/**
+ * Advances the simulation by exactly one fixed 60Hz tick.
+ */
+export function stepSim(state: SimState, stage: StageData, input: InputFrame): SimState {
+  state.tick += 1;
+  state.events = [];
+
+  if (state.screenShake > 0) {
+    state.screenShake = Math.max(0, state.screenShake - 1);
+  }
+
+  for (let i = 0; i < state.ruleCooldowns.length; i += 1) {
+    const v = state.ruleCooldowns[i] ?? 0;
+    if (v > 0) {
+      state.ruleCooldowns[i] = v - 1;
+    }
+  }
+  for (let i = 0; i < state.activeRuleGlow.length; i += 1) {
+    const v = state.activeRuleGlow[i] ?? 0;
+    if (v > 0) {
+      state.activeRuleGlow[i] = v - 1;
+    }
+  }
+
+  // Advance entity animations & chili respawns
+  for (let i = 0; i < state.entities.length; i += 1) {
+    const ent = state.entities[i];
+    if (!ent) continue;
+    if (ent.animTicks > 0) {
+      ent.animTicks -= 1;
+    }
+    if (!ent.active && ent.cooldownTicks > 0) {
+      ent.cooldownTicks -= 1;
+      if (ent.cooldownTicks === 0) {
+        ent.active = true;
+        ent.animTicks = 12;
+      }
+    }
+  }
+
+  // Advance crumble crates (0 solid -> 1 wobbling -> 2 gone -> 0 solid)
+  for (let i = 0; i < state.crumbles.length; i += 1) {
+    const c = state.crumbles[i];
+    if (!c) continue;
+    if (c.state === 1) {
+      c.timer -= 1;
+      if (c.timer <= 0) {
+        c.state = 2;
+        c.timer = CRUMBLE_RESPAWN_TICKS;
+        state.events.push({ type: 'fx', kind: 'dust', x: c.gx + 0.5, y: c.gy + 0.5 });
+      }
+    } else if (c.state === 2) {
+      c.timer -= 1;
+      if (c.timer <= 0) {
+        c.state = 0;
+        c.timer = 0;
+        state.events.push({ type: 'fx', kind: 'spark', x: c.gx + 0.5, y: c.gy + 0.5, color: 2 });
+      }
+    }
+  }
+
+  const crumbleMap = buildCrumbleMap(state.crumbles);
+
+  if (state.status === 'won') {
+    stepWonCelebration(state, stage, crumbleMap);
+    return state;
+  }
+
+  // Advance moving platforms
+  for (let i = 0; i < state.movers.length; i += 1) {
+    const m = state.movers[i];
+    if (!m) continue;
+    m.prevX = m.x;
+    m.prevY = m.y;
+    m.phase += FIXED_DT * MOVER_SPEED;
+    const offset = Math.sin(m.phase) * MOVER_AMP;
+    if (m.axis === 0) {
+      m.x = clamp(m.gx + offset, 0, GRID_W - 1);
+      m.y = m.gy;
+    } else {
+      m.x = m.gx;
+      m.y = clamp(m.gy + offset, 0, GRID_H - 1);
+    }
+  }
+
+  const hits: TriggerHit[] = [];
+
+  // Step each player
+  for (let pIdx = 0; pIdx < state.players.length; pIdx += 1) {
+    const player = state.players[pIdx];
+    if (!player) continue;
+
+    const mask = player.id === 0 ? input.p1 | 0 : input.p2 | 0;
+    const left = (mask & INPUT.LEFT) !== 0;
+    const right = (mask & INPUT.RIGHT) !== 0;
+    const jump = (mask & INPUT.JUMP) !== 0;
+    const action = (mask & INPUT.ACTION) !== 0;
+
+    // Squash/stretch springback
+    player.squashX += (1 - player.squashX) * 0.22;
+    player.squashY += (1 - player.squashY) * 0.22;
+    if (Math.abs(player.squashX - 1) < 0.002) player.squashX = 1;
+    if (Math.abs(player.squashY - 1) < 0.002) player.squashY = 1;
+
+    if (player.speedTicks > 0) player.speedTicks -= 1;
+    if (player.portalCdTicks > 0) player.portalCdTicks -= 1;
+
+    if (player.respawnTicks > 0) {
+      player.respawnTicks -= 1;
+      player.prevJump = jump;
+      continue;
+    }
+
+    // Carry player if riding a moving platform from last tick
+    const startX = player.x;
+    if (player.grounded && state.movers.length > 0) {
+      const pBottom = player.y + HB_BOTTOM;
+      for (let mIdx = 0; mIdx < state.movers.length; mIdx += 1) {
+        const m = state.movers[mIdx];
+        if (!m) continue;
+        const horizOverlap =
+          player.x + HB_RIGHT - 0.04 > m.prevX && player.x + HB_LEFT + 0.04 < m.prevX + 1;
+        if (horizOverlap && Math.abs(pBottom - m.prevY) <= 0.1) {
+          player.x += m.x - m.prevX;
+          player.y += m.y - m.prevY;
+          break;
+        }
+      }
+    }
+
+    // Horizontal acceleration / deceleration
+    const dir = (right ? 1 : 0) - (left ? 1 : 0);
+    if (dir !== 0) {
+      player.facing = dir as -1 | 1;
+    }
+
+    const turbo = player.speedTicks > 0;
+    const maxVx = turbo ? TURBO_RUN_VX : MAX_RUN_VX;
+    const accel = player.grounded
+      ? turbo
+        ? TURBO_GROUND_ACCEL
+        : GROUND_ACCEL
+      : turbo
+        ? TURBO_AIR_ACCEL
+        : AIR_ACCEL;
+    const decel = player.grounded ? GROUND_DECEL : AIR_DECEL;
+
+    if (dir !== 0) {
+      const sameDirOverspeed =
+        (dir > 0 && player.vx > maxVx) || (dir < 0 && player.vx < -maxVx);
+      if (sameDirOverspeed) {
+        const decay = (player.grounded ? GROUND_OVERSPEED_DECAY : AIR_OVERSPEED_DECAY) * FIXED_DT;
+        if (dir > 0) {
+          player.vx = Math.max(maxVx, player.vx - decay);
+        } else {
+          player.vx = Math.min(-maxVx, player.vx + decay);
+        }
+      } else {
+        const target = dir * maxVx;
+        const step = accel * FIXED_DT;
+        if (player.vx < target) {
+          player.vx = Math.min(target, player.vx + step);
+        } else if (player.vx > target) {
+          player.vx = Math.max(target, player.vx - step);
+        }
+      }
+    } else {
+      const step = decel * FIXED_DT;
+      if (Math.abs(player.vx) <= step) {
+        player.vx = 0;
+      } else {
+        player.vx -= Math.sign(player.vx) * step;
+      }
+    }
+
+    // Jump buffer, coyote time & variable jump height
+    const jumpJustPressed = jump && !player.prevJump;
+    const jumpJustReleased = !jump && player.prevJump;
+    player.prevJump = jump;
+
+    if (jumpJustPressed) {
+      player.jumpBufTicks = JUMP_BUF_TICKS;
+    } else if (player.jumpBufTicks > 0) {
+      player.jumpBufTicks -= 1;
+    }
+
+    if (player.grounded) {
+      player.coyoteTicks = COYOTE_TICKS;
+    } else if (player.coyoteTicks > 0) {
+      player.coyoteTicks -= 1;
+    }
+
+    if (player.jumpBufTicks > 0 && player.coyoteTicks > 0) {
+      player.vy = turbo ? TURBO_JUMP_VY : JUMP_VY;
+      player.grounded = false;
+      player.coyoteTicks = 0;
+      player.jumpBufTicks = 0;
+      player.squashX = 0.8;
+      player.squashY = 1.24;
+      state.events.push(
+        { type: 'sfx', sound: 'jump' },
+        { type: 'fx', kind: 'dust', x: player.x + 0.5, y: player.y + 0.96 },
+      );
+    } else if (jumpJustReleased && player.vy < -4.0 && player.vy > -10.5) {
+      player.vy *= 0.6;
+    }
+
+    // 1P mid-air ACTION triggers RULE_TRIGGER.BUDDY safely
+    if (state.players.length === 1 && action && !player.grounded && player.vy > -2.5) {
+      hits.push({
+        playerId: player.id,
+        trigger: RULE_TRIGGER.BUDDY,
+        gx: clampGridX(player.x + 0.5),
+        gy: clampGridY(player.y + 0.5),
+      });
+    }
+
+    // Gravity
+    player.vy = Math.min(player.vy + GRAVITY * FIXED_DT, MAX_FALL_VY);
+
+    // Axis-separated movement: X axis
+    player.x += player.vx * FIXED_DT;
+    const totalDx = player.x - startX;
+    if (player.x + HB_LEFT < 0) {
+      player.x = -HB_LEFT;
+      if (player.vx < 0) player.vx = 0;
+    } else if (player.x + HB_RIGHT > GRID_W) {
+      player.x = GRID_W - HB_RIGHT;
+      if (player.vx > 0) player.vx = 0;
+    }
+
+    const yTopX = player.y + HB_TOP + 0.04;
+    const yBotX = player.y + HB_BOTTOM - 0.04;
+    if (yBotX > 0 && yTopX < GRID_H) {
+      const minGyX = clampGridY(yTopX);
+      const maxGyX = clampGridY(yBotX);
+
+      if (totalDx > 0) {
+        const rightGx = Math.floor(player.x + HB_RIGHT);
+        if (rightGx >= 0 && rightGx < GRID_W) {
+          for (let gy = minGyX; gy <= maxGyX; gy += 1) {
+            if (isSolidTile(stage, crumbleMap, rightGx, gy)) {
+              player.x = rightGx - HB_RIGHT;
+              if (player.vx > 0) player.vx = 0;
+              break;
+            }
+          }
+        }
+      } else if (totalDx < 0) {
+        const leftGx = Math.floor(player.x + HB_LEFT);
+        if (leftGx >= 0 && leftGx < GRID_W) {
+          for (let gy = minGyX; gy <= maxGyX; gy += 1) {
+            if (isSolidTile(stage, crumbleMap, leftGx, gy)) {
+              player.x = leftGx + 1 - HB_LEFT;
+              if (player.vx < 0) player.vx = 0;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // Axis-separated movement: Y axis
+    const prevBottom = player.y + HB_BOTTOM;
+    const wasGrounded = player.grounded;
+    player.y += player.vy * FIXED_DT;
+    player.grounded = false;
+
+    const minGxY = clampGridX(player.x + HB_LEFT + 0.04);
+    const maxGxY = clampGridX(player.x + HB_RIGHT - 0.04);
+
+    if (player.vy >= 0) {
+      const bottomGy = Math.floor(player.y + HB_BOTTOM);
+      if (bottomGy >= 0 && bottomGy < GRID_H) {
+        for (let gx = minGxY; gx <= maxGxY; gx += 1) {
+          const tile = getTileSafe(stage, gx, bottomGy);
+          const solid = isSolidTile(stage, crumbleMap, gx, bottomGy);
+          const oneWayBridge = tile === TILE.BRIDGE && prevBottom <= bottomGy + 0.18;
+          if (solid || oneWayBridge) {
+            player.y = bottomGy - HB_BOTTOM;
+            player.vy = 0;
+            player.grounded = true;
+            break;
+          }
+        }
+      }
+
+      // Dynamic moving platform landing (one-way top)
+      for (let mIdx = 0; mIdx < state.movers.length; mIdx += 1) {
+        const m = state.movers[mIdx];
+        if (!m) continue;
+        const horizOverlap =
+          player.x + HB_RIGHT - 0.04 > m.x && player.x + HB_LEFT + 0.04 < m.x + 1;
+        if (horizOverlap && prevBottom <= m.y + 0.22 && player.y + HB_BOTTOM >= m.y) {
+          player.y = m.y - HB_BOTTOM;
+          player.vy = 0;
+          player.grounded = true;
+          break;
+        }
+      }
+    } else {
+      const topGy = Math.floor(player.y + HB_TOP);
+      if (topGy >= 0 && topGy < GRID_H) {
+        for (let gx = minGxY; gx <= maxGxY; gx += 1) {
+          if (isSolidTile(stage, crumbleMap, gx, topGy)) {
+            player.y = topGy + 1 - HB_TOP;
+            player.vy = 0;
+            break;
+          }
+        }
+      }
+    }
+
+    // Soft ceiling clamp so extreme upward bounces never lose the frog
+    if (player.y < -1.5) {
+      player.y = -1.5;
+      if (player.vy < 0) player.vy = 0;
+    }
+
+    // NaN / Infinity safety guard
+    if (
+      !Number.isFinite(player.x) ||
+      !Number.isFinite(player.y) ||
+      !Number.isFinite(player.vx) ||
+      !Number.isFinite(player.vy)
+    ) {
+      const safe = findSafeSpawn(stage, player.spawnX, player.spawnY);
+      player.x = safe.x;
+      player.y = safe.y;
+      player.vx = 0;
+      player.vy = 0;
+      player.grounded = false;
+    }
+
+    // Landing feedback & gentle step rhythm
+    if (!wasGrounded && player.grounded) {
+      player.squashX = 1.24;
+      player.squashY = 0.78;
+      state.events.push(
+        { type: 'sfx', sound: 'step' },
+        { type: 'fx', kind: 'dust', x: player.x + 0.5, y: player.y + 0.96 },
+      );
+    } else if (player.grounded && Math.abs(player.vx) > 2.2 && state.tick % 14 === 0) {
+      state.events.push({ type: 'sfx', sound: 'step' });
+    }
+
+    // OOB fall -> joyful instant bubble respawn (<= 24 ticks, zero softlock!)
+    if (player.y > GRID_H + 1.5) {
+      const safe = findSafeSpawn(stage, player.spawnX, player.spawnY);
+      player.spawnX = safe.x;
+      player.spawnY = safe.y;
+      player.x = safe.x;
+      player.y = safe.y;
+      player.vx = 0;
+      player.vy = 0;
+      player.grounded = false;
+      player.coyoteTicks = 0;
+      player.jumpBufTicks = 0;
+      player.speedTicks = 0;
+      player.respawnTicks = OOB_RESPAWN_TICKS;
+      player.squashX = 1.25;
+      player.squashY = 0.78;
+      player.trail = [];
+      state.events.push(
+        { type: 'sfx', sound: 'shakePop' },
+        { type: 'fx', kind: 'bubble', x: player.x + 0.5, y: player.y + 0.5 },
+        { type: 'respawn', playerId: player.id, x: player.x + 0.5, y: player.y + 0.5 },
+      );
+      continue;
+    }
+
+    // Dotted parabolic trail ring buffer (<= LIMITS.MAX_TRAIL_POINTS)
+    for (let t = player.trail.length - 1; t >= 0; t -= 1) {
+      const pt = player.trail[t];
+      if (!pt) continue;
+      pt.age += 1;
+      if (pt.age > TRAIL_MAX_AGE) {
+        player.trail.splice(t, 1);
+      }
+    }
+    const speedSq = player.vx * player.vx + player.vy * player.vy;
+    if ((!player.grounded || speedSq > 46) && state.tick % 3 === 0) {
+      player.trail.push({
+        x: player.x + 0.5,
+        y: player.y + 0.58,
+        age: 0,
+      });
+      while (player.trail.length > LIMITS.MAX_TRAIL_POINTS) {
+        player.trail.shift();
+      }
+    }
+
+    // Detect touched Crate & Spike tiles (expanded slightly to include standing surface & side bumps)
+    const tMinGx = clampGridX(player.x + HB_LEFT - 0.05);
+    const tMaxGx = clampGridX(player.x + HB_RIGHT + 0.05);
+    const tMinGy = clampGridY(player.y + HB_TOP - 0.04);
+    const tMaxGy = clampGridY(player.y + HB_BOTTOM + 0.06);
+
+    for (let gy = tMinGy; gy <= tMaxGy; gy += 1) {
+      for (let gx = tMinGx; gx <= tMaxGx; gx += 1) {
+        const tile = getTileSafe(stage, gx, gy);
+        if (tile === TILE.CRATE) {
+          const cState = crumbleMap[tileIndex(gx, gy)] ?? 0;
+          if (cState === 0) {
+            pushUniqueTileHit(hits, player.id, RULE_TRIGGER.CRATE, gx, gy);
+          }
+        } else if (tile === TILE.SPIKE) {
+          pushUniqueTileHit(hits, player.id, RULE_TRIGGER.SPIKE, gx, gy);
+        }
+      }
+    }
+
+    // Detect touched Entities (Spring, Crown, Star, Chili, Portals)
+    const pLeft = player.x + HB_LEFT;
+    const pRight = player.x + HB_RIGHT;
+    const pTop = player.y + HB_TOP;
+    const pBottom = player.y + HB_BOTTOM;
+
+    for (let eIdx = 0; eIdx < state.entities.length; eIdx += 1) {
+      const ent = state.entities[eIdx];
+      if (!ent || !ent.active) continue;
+      const trigger = actorToTrigger(ent.kind);
+      if (trigger === null) continue;
+
+      const pad = ent.kind === ACTOR.CROWN ? 0.06 : 0.12;
+      const eLeft = ent.x + pad;
+      const eRight = ent.x + 1 - pad;
+      const eTop = ent.y + pad;
+      const eBottom = ent.y + 1 - (ent.kind === ACTOR.SPRING ? 0.02 : pad);
+
+      if (pRight > eLeft && pLeft < eRight && pBottom > eTop && pTop < eBottom) {
+        hits.push({
+          playerId: player.id,
+          trigger,
+          gx: ent.gx,
+          gy: ent.gy,
+          entityId: ent.id,
+        });
+      }
+    }
+  }
+
+  // 2P Buddy-touch detection
+  if (state.players.length >= 2) {
+    const p0 = state.players[0];
+    const p1 = state.players[1];
+    if (p0 && p1 && p0.respawnTicks === 0 && p1.respawnTicks === 0) {
+      const pad = 0.06;
+      const overlapX = p0.x + HB_RIGHT + pad > p1.x + HB_LEFT && p0.x + HB_LEFT - pad < p1.x + HB_RIGHT;
+      const overlapY = p0.y + HB_BOTTOM + pad > p1.y + HB_TOP && p0.y + HB_TOP - pad < p1.y + HB_BOTTOM;
+      if (overlapX && overlapY) {
+        const upper = p0.y <= p1.y ? p0 : p1;
+        hits.push({
+          playerId: upper.id,
+          trigger: RULE_TRIGGER.BUDDY,
+          gx: clampGridX(upper.x + 0.5),
+          gy: clampGridY(upper.y + 0.5),
+        });
+      }
+    }
+  }
+
+  // Single-pass bounded Rule VM execution
+  applyTriggers(state, stage, hits);
+
+  return state;
+}

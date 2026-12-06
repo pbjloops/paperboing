@@ -1,0 +1,166 @@
+/*
+ * PaperBoing Exact 55mm x 85mm Inkjet QR Trading Card Print Stylesheet
+ *
+ * - Hidden completely on screen.
+ * - On print: hides all studio chrome and outputs ONLY two side-by-side
+ *   exact 55mm x 85mm trading cards (Front + Back) with hairline cut guides,
+ *   exact colors, and pure #000000 on #FFFFFF crisp vector QR (>= 4-module quiet zone).
+ */
+
+.print-sheet {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  html,
+  body {
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+
+  #app,
+  .qr-modal-backdrop,
+  .rule-picker {
+    display: none !important;
+  }
+
+  .print-sheet {
+    display: flex !important;
+    flex-direction: row;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: 8mm;
+    padding: 4mm;
+    background: #ffffff;
+  }
+
+  .print-card {
+    width: 55mm !important;
+    height: 85mm !important;
+    box-sizing: border-box;
+    background: #fffbf2 !important;
+    border: 0.35mm dashed #8c99aa;
+    border-radius: 3.5mm;
+    padding: 3.2mm;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    page-break-inside: avoid;
+    break-inside: avoid;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+
+  .print-stage-img {
+    width: 48mm;
+    height: 52mm;
+    object-fit: cover;
+    border-radius: 2.5mm;
+    border: 0.3mm solid #dce6ef;
+    display: block;
+  }
+
+  .print-card-title {
+    font-family: ui-rounded, system-ui, sans-serif;
+    font-size: 9pt;
+    font-weight: 800;
+    color: #24303f;
+    text-align: center;
+    line-height: 1.1;
+  }
+
+  .print-card-rules {
+    width: 100%;
+    height: 12mm;
+    background: #f3ebdc !important;
+    border-radius: 2.2mm;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2.5mm;
+  }
+
+  .print-mini-ic {
+    width: 8mm;
+    height: 8mm;
+    display: inline-flex;
+  }
+
+  .print-mini-ic svg {
+    width: 100%;
+    height: 100%;
+  }
+
+  .print-dot {
+    font-size: 9pt;
+    color: #7d8b9c;
+    font-weight: 900;
+  }
+
+  .print-frog-pill {
+    width: 18mm;
+    height: 7.5mm;
+    border-radius: 999px;
+    background: #e2f7e9 !important;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1mm;
+  }
+
+  .print-frog-pill svg {
+    width: 5.5mm;
+    height: 5.5mm;
+  }
+
+  /* Pure #000000 on #FFFFFF crisp QR plate (>= 46mm square, >= 0.81mm/module at V8-M) */
+  .print-qr-plate {
+    width: 46mm !important;
+    height: 46mm !important;
+    background: #ffffff !important;
+    border-radius: 1.5mm;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .print-qr-plate svg {
+    width: 46mm !important;
+    height: 46mm !important;
+    display: block;
+    shape-rendering: crispEdges !important;
+    image-rendering: pixelated !important;
+  }
+
+  .print-card-foot {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3mm;
+    height: 8mm;
+  }
+
+  .print-foot-ic {
+    width: 6mm;
+    height: 6mm;
+    display: inline-flex;
+  }
+
+  .print-foot-ic svg {
+    width: 100%;
+    height: 100%;
+  }
+}

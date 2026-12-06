@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT_DIR"
+
+usage() {
+  cat <<'EOF'
+Usage: ./dev <command>
+
+Commands:
+  check   Run full PaperBoing verification suite:
+            1. Typecheck (tsc --noEmit)
+            2. Unit, fuzz, QR & purity tests (Vitest)
+            3. Production build + dist/ zero-external-URL audit
+            4. Playwright E2E, offline & visual layout suite
+  dev     Start local Vite dev server (127.0.0.1:5173)
+  test    Run Vitest test suite
+EOF
+}
+
+audit_dist() {
+  echo "  -> Scanning dist/ for forbidden external URLs, CDNs, analytics, or TTS..."
+  node - <<'NODE'
+import fs from 'node:fs';
+import path from 'node:path';
+
+const distDir = path.resolve(process.cwd(), 'dist');
+if (!fs.existsSync(distDir)) {
+  console.error('ERROR: dist/ directory does not exist after build.');
+  process.exit(1);
+}
+
+const TEXT_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.svg', '.json', '.webmanifest', '.txt']);
+const ALLOWED_URLS = new Set([
+  'http://www.w3.org/2000/svg',
+  'http://www.w3.org/1999/xlink',
+  'http://www.w3.org/1999/xhtml',
+  'http://www.w3.org/2000/xmlns/',
+]);
+
+const FORBIDDEN_PATTERNS = [
+  { label: 'speechSynthesis TTS', re: /\bspeechSynthesis\b|\bSpeechSynthesisUtterance\b/g },
+  { label: 'Google Fonts', re: /fonts\.googleapis\.com|fonts\.gstatic\.com/gi },
+  { label: 'External CDN', re: /cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com/gi },
+  { label: 'Analytics/Telemetry', re: /google-analytics\.com|googletagmanager\.com|plausible\.io|mixpanel\.com|segment\.com|posthog\.com/gi },
+];
+
+const violations = [];
+
+function walk(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      walk(full);
+    } else if (entry.isFile() && TEXT_EXTS.has(path.extname(entry.name).toLowerCase())) {
+      const rel = path.relative(distDir, full);
+      const content = fs.readFileSync(full, 'utf8');
+
+      // Check all http:// and https:// URLs
+      const urlMatches = content.match(/https?:\/\/[^\s"'`)<>\\]+/gi) || [];
+      for (const rawUrl of urlMatches) {
+        const cleaned = rawUrl.replace(/[.,;:'")\]}]+$/, '');
+        if (!ALLOWED_URLS.has(cleaned)) {
+          violations.push(`${rel}: forbidden external URL "${cleaned}"`);
+        }
+      }
+
+      // Check banned APIs / domains
+      for (const { label, re } of FORBIDDEN_PATTERNS) {
+        re.lastIndex = 0;
+        const m = re.exec(content);
+        if (m) {
+          violations.push(`${rel}: forbidden ${label} ("${m[0]}")`);
+        }
+      }
+    }
+  }
+}
+
+walk(distDir);
+
+if (violations.length > 0) {
+  console.error('DIST AUDIT FAILED:');
+  for (const v of violations) console.error(`  - ${v}`);
+  process.exit(1);
+}
+
+console.log('  -> dist/ zero-external-URL & offline purity audit PASSED.');
+NODE
+}
+
+cmd="${1:-}"
+
+case "$cmd" in
+  check)
+    echo "============================================================"
+    echo " PaperBoing Verification Suite (./dev check)"
+    echo "============================================================"
+
+    echo ""
+    echo "[1/4] Typecheck (npm run typecheck)"
+    npm run typecheck
+
+    echo ""
+    echo "[2/4] Unit, Fuzz, QR & Purity Tests (npm test)"
+    npm test
+
+    echo ""
+    echo "[3/4] Production Build & dist/ Zero-External-URL Audit (npm run build)"
+    npm run build
+    audit_dist
+
+    echo ""
+    echo "[4/4] Playwright E2E, Offline & Visual Layout Suite (npm run test:e2e)"
+    npm run test:e2e
+
+    echo ""
+    echo "============================================================"
+    echo " ALL 4 STAGES PASSED — PaperBoing is verified!"
+    echo "============================================================"
+    ;;
+  dev)
+    shift
+    exec npm run dev -- "$@"
+    ;;
+  test)
+    shift
+    exec npm test -- "$@"
+    ;;
+  -h|--help|help|"")
+    usage
+    [[ -n "$cmd" ]] && exit 0 || exit 1
+    ;;
+  *)
+    echo "Unknown command: $cmd" >&2
+    usage >&2
+    exit 1
+    ;;
+esac

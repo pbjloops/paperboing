@@ -1,0 +1,785 @@
+import { describe, expect, it } from 'vitest';
+import jsQRImport from 'jsqr';
+import {
+  base45Decode,
+  base45Encode,
+  crc16Ccitt,
+  decodeStage,
+  encodeStage,
+} from '../src/core/codec';
+import { encodeQrMatrix } from '../src/core/qr';
+import {
+  ACTOR,
+  GRID_H,
+  GRID_W,
+  LIMITS,
+  QR_PREFIX,
+  RULE_ACTION,
+  RULE_SUBJECT,
+  RULE_TRIGGER,
+  SCHEMA_VERSION,
+  THEME,
+  TILE,
+  TILE_COUNT,
+  tileIndex,
+  type ActorKind,
+  type ActorSpawn,
+  type CodecErrorCode,
+  type Rule,
+  type RuleAction,
+  type RuleSubject,
+  type RuleTrigger,
+  type StageData,
+} from '../src/core/types';
+import { renderQrSvg, renderQrToCanvas, renderQrToRgba } from '../src/qr/cardSvg';
+import {
+  decodeQrFromFile,
+  decodeQrFromImageData,
+  startCameraScan,
+} from '../src/qr/scanner';
+
+type JsQrFn = typeof jsQRImport;
+const jsQR: JsQrFn =
+  typeof jsQRImport === 'function'
+    ? jsQRImport
+    : (jsQRImport as unknown as { default: JsQrFn }).default;
+
+function asciiBytes(str: string): Uint8Array {
+  const out = new Uint8Array(str.length);
+  for (let i = 0; i < str.length; i++) {
+    out[i] = str.charCodeAt(i);
+  }
+  return out;
+}
+
+/** Deterministic Mulberry32 PRNG for reproducible fuzzing (zero Math.random). */
+function makeRng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function makeStarterStage(): StageData {
+  const tiles = new Uint8Array(TILE_COUNT);
+  for (let gx = 0; gx < GRID_W; gx++) {
+    tiles[tileIndex(gx, 8)] = TILE.GRASS;
+    tiles[tileIndex(gx, 9)] = TILE.DIRT;
+  }
+  tiles[tileIndex(6, 6)] = TILE.GRASS;
+  tiles[tileIndex(7, 6)] = TILE.GRASS;
+  tiles[tileIndex(8, 6)] = TILE.GRASS;
+  tiles[tileIndex(12, 4)] = TILE.GRASS;
+  tiles[tileIndex(13, 4)] = TILE.GRASS;
+
+  return {
+    version: SCHEMA_VERSION,
+    themeId: THEME.MEADOW,
+    iconId: 1,
+    titleId: 0,
+    twoPlayer: false,
+    seed: 1337,
+    tiles,
+    actors: [
+      { kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 },
+      { kind: ACTOR.SPRING, gx: 5, gy: 7, param: 2 },
+      { kind: ACTOR.STAR, gx: 7, gy: 5, param: 0 },
+      { kind: ACTOR.CROWN, gx: 12, gy: 3, param: 0 },
+    ],
+    rules: [
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.SPRING,
+        action: RULE_ACTION.BOING,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.STAR,
+        action: RULE_ACTION.SPARK_POP,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.CROWN,
+        action: RULE_ACTION.CONFETTI_WIN,
+        enabled: true,
+      },
+    ],
+  };
+}
+
+function makeRichStage(rng: () => number, targetRuns: number, actorCount: number, ruleCount: number): StageData {
+  const tiles = new Uint8Array(TILE_COUNT);
+  // Create approximately `targetRuns` RLE bytes by alternating single cells then filling remainder
+  const singleCells = Math.min(TILE_COUNT, Math.max(0, targetRuns - 5));
+  for (let i = 0; i < singleCells; i++) {
+    tiles[i] = (i % 7) + 1;
+  }
+  tiles.fill(0, singleCells, TILE_COUNT);
+
+  const actors: ActorSpawn[] = [];
+  for (let i = 0; i < actorCount; i++) {
+    actors.push({
+      kind: (i % 10) as ActorKind,
+      gx: Math.floor(rng() * GRID_W),
+      gy: Math.floor(rng() * GRID_H),
+      param: Math.floor(rng() * 16),
+    });
+  }
+
+  const rules: Rule[] = [];
+  for (let i = 0; i < ruleCount; i++) {
+    rules.push({
+      subject: (i % 2) as RuleSubject,
+      trigger: (i % 8) as RuleTrigger,
+      action: (i % 7) as RuleAction,
+      enabled: i % 3 !== 0,
+    });
+  }
+
+  return {
+    version: SCHEMA_VERSION,
+    themeId: (Math.floor(rng() * 4) as 0 | 1 | 2 | 3),
+    iconId: (Math.floor(rng() * 8) as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7),
+    titleId: (Math.floor(rng() * 8) as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7),
+    twoPlayer: rng() > 0.5,
+    seed: Math.floor(rng() * 65536),
+    tiles,
+    actors,
+    rules,
+  };
+}
+
+function makeWorstCaseNoiseStage(): StageData {
+  const rng = makeRng(0xdeadbeef);
+  const tiles = new Uint8Array(TILE_COUNT);
+  // Every adjacent cell differs -> 160 RLE runs -> forces 80-byte nibble pack
+  for (let i = 0; i < TILE_COUNT; i++) {
+    let t = Math.floor(rng() * 8);
+    if (i > 0 && t === tiles[i - 1]) {
+      t = (t + 1) % 8;
+    }
+    tiles[i] = t;
+  }
+
+  const actors: ActorSpawn[] = [];
+  for (let i = 0; i < LIMITS.MAX_ACTORS; i++) {
+    actors.push({
+      kind: (i % 10) as ActorKind,
+      gx: i % GRID_W,
+      gy: i % GRID_H,
+      param: (i * 3) % 16,
+    });
+  }
+
+  const rules: Rule[] = [];
+  for (let i = 0; i < LIMITS.MAX_RULES; i++) {
+    rules.push({
+      subject: (i % 2) as RuleSubject,
+      trigger: (i % 8) as RuleTrigger,
+      action: (i % 7) as RuleAction,
+      enabled: (i & 1) === 0,
+    });
+  }
+
+  return {
+    version: SCHEMA_VERSION,
+    themeId: THEME.CANDY,
+    iconId: 7,
+    titleId: 5,
+    twoPlayer: true,
+    seed: 65535,
+    tiles,
+    actors,
+    rules,
+  };
+}
+
+function wrapRawWithCrc(body: Uint8Array): string {
+  const full = new Uint8Array(body.length + 2);
+  full.set(body, 0);
+  const crc = crc16Ccitt(body);
+  full[body.length] = (crc >>> 8) & 0xff;
+  full[body.length + 1] = crc & 0xff;
+  return QR_PREFIX + base45Encode(full);
+}
+
+function expectStagesEqual(actual: StageData, expected: StageData): void {
+  expect(actual.version).toBe(expected.version);
+  expect(actual.themeId).toBe(expected.themeId);
+  expect(actual.iconId).toBe(expected.iconId);
+  expect(actual.titleId).toBe(expected.titleId);
+  expect(actual.twoPlayer).toBe(expected.twoPlayer);
+  expect(actual.seed).toBe(expected.seed);
+  expect(Array.from(actual.tiles)).toEqual(Array.from(expected.tiles));
+  expect(actual.actors).toEqual(expected.actors);
+  expect(actual.rules).toEqual(expected.rules);
+}
+
+describe('CRC16-CCITT & RFC 9285 Base45', () => {
+  it('matches the standard CRC16-CCITT check vector "123456789" -> 0x29B1', () => {
+    expect(crc16Ccitt(asciiBytes('123456789'))).toBe(0x29b1);
+    expect(crc16Ccitt(new Uint8Array(0))).toBe(0xffff);
+  });
+
+  it('matches RFC 9285 Section 4 test vectors', () => {
+    expect(base45Encode(asciiBytes('AB'))).toBe('BB8');
+    expect(base45Encode(asciiBytes('Hello!!'))).toBe('%69 VD92EX0');
+    expect(base45Encode(asciiBytes('base-45'))).toBe('UJCLQE7W581');
+    expect(base45Encode(asciiBytes('ietf!'))).toBe('QED8WEX0');
+
+    expect(Array.from(base45Decode('BB8')!)).toEqual(Array.from(asciiBytes('AB')));
+    expect(Array.from(base45Decode('%69 VD92EX0')!)).toEqual(Array.from(asciiBytes('Hello!!')));
+    expect(Array.from(base45Decode('UJCLQE7W581')!)).toEqual(Array.from(asciiBytes('base-45')));
+    expect(Array.from(base45Decode('QED8WEX0')!)).toEqual(Array.from(asciiBytes('ietf!')));
+  });
+
+  it('handles Base45 binary edge cases and rejects invalid/overflow strings', () => {
+    expect(base45Encode(new Uint8Array(0))).toBe('');
+    expect(Array.from(base45Decode('')!)).toEqual([]);
+
+    const edgeCases = [
+      new Uint8Array([0]),
+      new Uint8Array([255]),
+      new Uint8Array([0, 0]),
+      new Uint8Array([255, 255]),
+      new Uint8Array([0, 255, 128]),
+      Uint8Array.from({ length: 256 }, (_, i) => i),
+    ];
+    for (const buf of edgeCases) {
+      const enc = base45Encode(buf);
+      const dec = base45Decode(enc);
+      expect(dec).not.toBeNull();
+      expect(Array.from(dec!)).toEqual(Array.from(buf));
+    }
+
+    // Valid exact max boundaries: 65535 = 15 + 16*45 + 32*2025 = "FGW", 255 = 30 + 5*45 = "U5"
+    expect(Array.from(base45Decode('FGW')!)).toEqual([255, 255]);
+    expect(Array.from(base45Decode('U5')!)).toEqual([255]);
+
+    // Invalid overflow boundaries: 65536 = "GGW", 256 = "V5", max ":::"
+    expect(base45Decode('GGW')).toBeNull();
+    expect(base45Decode('F$W')).toBeNull();
+    expect(base45Decode('V5')).toBeNull();
+    expect(base45Decode(':::')).toBeNull();
+    expect(base45Decode('::')).toBeNull();
+
+    // Invalid 1-char tail & invalid charset
+    expect(base45Decode('A')).toBeNull();
+    expect(base45Decode('BB8X')).toBeNull();
+    expect(base45Decode('bb8')).toBeNull();
+    expect(base45Decode('BB!')).toBeNull();
+    expect(base45Decode('BB\n')).toBeNull();
+    expect(base45Decode('Ü00')).toBeNull();
+  });
+});
+
+describe('PaperBoing Binary v1 Stage Codec & Budget Limits', () => {
+  it('round-trips a starter stage well within starter QR target (<= 160 chars)', () => {
+    const stage = makeStarterStage();
+    const enc = encodeStage(stage);
+    expect(enc.ok).toBe(true);
+    if (!enc.ok) return;
+
+    expect(enc.qrText.startsWith(QR_PREFIX)).toBe(true);
+    expect(enc.byteLength).toBeLessThanOrEqual(104);
+    expect(enc.qrChars).toBeLessThanOrEqual(LIMITS.STARTER_TARGET_CHARS);
+    expect((enc.rawBytes[2]! & 0x20) !== 0).toBe(true); // tileRle flag = 1
+
+    const dec = decodeStage(`  ${enc.qrText}\n`);
+    expect(dec.ok).toBe(true);
+    if (!dec.ok) return;
+
+    expect(dec.rawBytes).toBe(enc.byteLength);
+    expect(dec.qrChars).toBe(enc.qrChars);
+    expectStagesEqual(dec.stage, stage);
+  });
+
+  it('meets hard mathematical worst-case ceiling (<= 144 B / <= 220 QR chars -> QR V8-M)', () => {
+    const worst = makeWorstCaseNoiseStage();
+    const enc = encodeStage(worst);
+    expect(enc.ok).toBe(true);
+    if (!enc.ok) return;
+
+    // 5 header + 80 nibble tiles + (1 + 32) actors + 24 rules + 2 CRC = 144 raw bytes
+    expect(enc.byteLength).toBe(144);
+    expect(enc.byteLength).toBeLessThanOrEqual(LIMITS.MAX_RAW_BYTES);
+    // 4 prefix + 216 Base45 = 220 QR chars (<= 221 V8-M Alphanumeric cap)
+    expect(enc.qrChars).toBe(220);
+    expect(enc.qrChars).toBeLessThanOrEqual(LIMITS.MAX_QR_CHARS);
+    expect((enc.rawBytes[2]! & 0x20) === 0).toBe(true); // tileRle flag = 0 (nibble pack)
+
+    const matrix = encodeQrMatrix(enc.qrText);
+    expect(matrix.version).toBe(8);
+    expect(matrix.size).toBe(49);
+
+    const dec = decodeStage(enc.qrText);
+    expect(dec.ok).toBe(true);
+    if (!dec.ok) return;
+    expectStagesEqual(dec.stage, worst);
+  });
+
+  it('selects RLE when < 80 bytes and Nibble Pack when RLE >= 80 bytes', () => {
+    const tiles79 = new Uint8Array(TILE_COUNT);
+    // 78 runs of length 2 (=156 cells) + 1 run of length 4 (=4 cells) -> 79 RLE bytes
+    for (let i = 0; i < 156; i++) {
+      tiles79[i] = Math.floor(i / 2) % 2;
+    }
+    tiles79.fill(3, 156, 160);
+
+    const stage79: StageData = { ...makeStarterStage(), tiles: tiles79, actors: [], rules: [] };
+    const enc79 = encodeStage(stage79);
+    expect(enc79.ok).toBe(true);
+    if (enc79.ok) {
+      expect((enc79.rawBytes[2]! & 0x20) !== 0).toBe(true); // RLE (79 < 80)
+      expect(enc79.byteLength).toBe(5 + 79 + 1 + 2);
+      const dec = decodeStage(enc79.qrText);
+      expect(dec.ok).toBe(true);
+      if (dec.ok) expectStagesEqual(dec.stage, stage79);
+    }
+
+    const tiles80 = new Uint8Array(TILE_COUNT);
+    // 80 runs of length 2 (=160 cells) -> 80 RLE bytes -> picks nibble pack (80 B)
+    for (let i = 0; i < 160; i++) {
+      tiles80[i] = Math.floor(i / 2) % 2;
+    }
+    const stage80: StageData = { ...makeStarterStage(), tiles: tiles80, actors: [], rules: [] };
+    const enc80 = encodeStage(stage80);
+    expect(enc80.ok).toBe(true);
+    if (enc80.ok) {
+      expect((enc80.rawBytes[2]! & 0x20) === 0).toBe(true); // Nibble pack
+      expect(enc80.byteLength).toBe(5 + 80 + 1 + 2);
+      const dec = decodeStage(enc80.qrText);
+      expect(dec.ok).toBe(true);
+      if (dec.ok) expectStagesEqual(dec.stage, stage80);
+    }
+  });
+
+  it('rejects out-of-range inputs cleanly in encodeStage', () => {
+    const base = makeStarterStage();
+
+    const tooManyActors = {
+      ...base,
+      actors: Array.from({ length: 17 }, () => ({ kind: ACTOR.STAR, gx: 1, gy: 1, param: 0 })),
+    };
+    expect(encodeStage(tooManyActors)).toEqual({ ok: false, code: 'TOO_LARGE' });
+
+    const tooManyRules = {
+      ...base,
+      rules: Array.from({ length: 13 }, () => ({
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.STAR,
+        action: RULE_ACTION.BOING,
+        enabled: true,
+      })),
+    };
+    expect(encodeStage(tooManyRules)).toEqual({ ok: false, code: 'TOO_LARGE' });
+
+    const badVer = { ...base, version: 2 as unknown as typeof SCHEMA_VERSION };
+    expect(encodeStage(badVer)).toEqual({ ok: false, code: 'UNSUPPORTED_VERSION' });
+
+    const badTile = { ...base, tiles: new Uint8Array(TILE_COUNT).fill(8) };
+    expect(encodeStage(badTile)).toEqual({ ok: false, code: 'INVALID_DATA' });
+
+    const badActorGy = {
+      ...base,
+      actors: [{ kind: ACTOR.FROG1, gx: 0, gy: 10, param: 0 }],
+    };
+    expect(encodeStage(badActorGy)).toEqual({ ok: false, code: 'INVALID_DATA' });
+  });
+});
+
+describe('Pure-TS ISO/IEC 18004 QR Encoder (ECC M, V1..V10) verified by jsqr', () => {
+  it('encodes and decodes EVERY version V1-M through V10-M bit-for-bit in Alphanumeric mode', () => {
+    // Exact Alphanumeric capacities for V1-M .. V10-M:
+    // V1:20, V2:38, V3:61, V4:90, V5:122, V6:154, V7:178, V8:221, V9:262, V10:311
+    const alnumChars = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
+    const versionTargets: Array<{ version: number; length: number }> = [
+      { version: 1, length: 20 },
+      { version: 2, length: 38 },
+      { version: 3, length: 61 },
+      { version: 4, length: 90 },
+      { version: 5, length: 122 },
+      { version: 6, length: 154 },
+      { version: 7, length: 178 },
+      { version: 8, length: 221 },
+      { version: 9, length: 262 },
+      { version: 10, length: 311 },
+    ];
+
+    for (const { version, length } of versionTargets) {
+      let text = 'PB1:';
+      while (text.length < length) {
+        text += alnumChars[(text.length * 7 + version * 13) % alnumChars.length]!;
+      }
+
+      const matrix = encodeQrMatrix(text);
+      expect(matrix.version).toBe(version);
+      expect(matrix.size).toBe(17 + 4 * version);
+      expect(matrix.modules.length).toBe(matrix.size * matrix.size);
+
+      const rgba = renderQrToRgba(matrix, { quietZone: 4, scale: 4 });
+      const decoded = jsQR(rgba.data, rgba.width, rgba.height, { inversionAttempts: 'dontInvert' });
+      expect(decoded).not.toBeNull();
+      expect(decoded!.version).toBe(version);
+      expect(decoded!.data).toBe(text);
+    }
+  });
+
+  it('supports UTF-8 Byte mode fallback and rejects > V10-M payloads', () => {
+    const text = 'PaperBoing: Froesche & Spielkarten! 123';
+    const matrix = encodeQrMatrix(text);
+    expect(matrix.version).toBeGreaterThanOrEqual(2);
+    const rgba = renderQrToRgba(matrix, { quietZone: 4, scale: 5 });
+    const decoded = jsQR(rgba.data, rgba.width, rgba.height);
+    expect(decoded).not.toBeNull();
+    expect(decoded!.data).toBe(text);
+
+    expect(() => encodeQrMatrix('A'.repeat(312))).toThrow(RangeError);
+  });
+});
+
+describe('End-to-End QR Image Pipeline (encodeStage -> QR -> RGBA -> jsqr scanner)', () => {
+  it('round-trips stages across QR Versions 3, 5, 7, and 8 identically', () => {
+    const rng = makeRng(0x12345678);
+
+    // Craft stages targeting QR V3-M (<=61), V5-M (<=122), V7-M (<=178), and V8-M (<=221)
+    const v3Stage = makeStarterStage(); // ~46 chars -> V3-M
+    const v5Stage = makeRichStage(rng, 40, 8, 6); // ~110 chars -> V5-M
+    const v7Stage = makeRichStage(rng, 62, 12, 10); // ~169 chars -> V7-M
+    const v8Stage = makeWorstCaseNoiseStage(); // 220 chars -> V8-M
+
+    const cases: Array<{ label: string; stage: StageData; expectedVersion: number }> = [
+      { label: 'starter (V3-M)', stage: v3Stage, expectedVersion: 3 },
+      { label: 'rich (V5-M)', stage: v5Stage, expectedVersion: 5 },
+      { label: 'dense (V7-M)', stage: v7Stage, expectedVersion: 7 },
+      { label: 'worst-case (V8-M)', stage: v8Stage, expectedVersion: 8 },
+    ];
+
+    for (const { stage, expectedVersion } of cases) {
+      const encoded = encodeStage(stage);
+      expect(encoded.ok).toBe(true);
+      if (!encoded.ok) continue;
+
+      const matrix = encodeQrMatrix(encoded.qrText);
+      expect(matrix.version).toBe(expectedVersion);
+
+      const rgba = renderQrToRgba(matrix, { quietZone: 4, scale: 5 });
+      const scan = decodeQrFromImageData(rgba.data, rgba.width, rgba.height);
+      expect(scan.ok).toBe(true);
+      if (!scan.ok) continue;
+
+      expect(scan.qrText).toBe(encoded.qrText);
+      expect(scan.rawBytes).toBe(encoded.byteLength);
+      expect(scan.qrChars).toBe(encoded.qrChars);
+      expectStagesEqual(scan.stage, stage);
+    }
+  });
+
+  it('decodes low-contrast washed-out and inverted QR images via fallback passes', () => {
+    const stage = makeStarterStage();
+    const enc = encodeStage(stage);
+    expect(enc.ok).toBe(true);
+    if (!enc.ok) return;
+
+    const matrix = encodeQrMatrix(enc.qrText);
+    const clean = renderQrToRgba(matrix, { quietZone: 4, scale: 5 });
+
+    // Washed-out dim photo: black -> 112, white -> 148
+    const dim = new Uint8ClampedArray(clean.data.length);
+    for (let i = 0; i < clean.data.length; i += 4) {
+      const v = clean.data[i] === 0 ? 112 : 148;
+      dim[i] = v;
+      dim[i + 1] = v;
+      dim[i + 2] = v;
+      dim[i + 3] = 255;
+    }
+    const dimScan = decodeQrFromImageData(dim, clean.width, clean.height);
+    expect(dimScan.ok).toBe(true);
+    if (dimScan.ok) {
+      expectStagesEqual(dimScan.stage, stage);
+    }
+
+    // Inverted QR (white modules on black background)
+    const inv = new Uint8ClampedArray(clean.data.length);
+    for (let i = 0; i < clean.data.length; i += 4) {
+      const v = 255 - clean.data[i]!;
+      inv[i] = v;
+      inv[i + 1] = v;
+      inv[i + 2] = v;
+      inv[i + 3] = 255;
+    }
+    const invScan = decodeQrFromImageData(inv, clean.width, clean.height);
+    expect(invScan.ok).toBe(true);
+    if (invScan.ok) {
+      expectStagesEqual(invScan.stage, stage);
+    }
+  });
+
+  it('returns calm typed ScanResult errors for non-PaperBoing QR and blank images', () => {
+    const urlMatrix = encodeQrMatrix('HTTPS://EXAMPLE.COM/NOT-PAPERBOING');
+    const urlRgba = renderQrToRgba(urlMatrix, { quietZone: 4, scale: 4 });
+    expect(decodeQrFromImageData(urlRgba.data, urlRgba.width, urlRgba.height)).toEqual({
+      ok: false,
+      code: 'BAD_PREFIX',
+    });
+
+    const blank = new Uint8ClampedArray(64 * 64 * 4).fill(255);
+    expect(decodeQrFromImageData(blank, 64, 64)).toEqual({
+      ok: false,
+      code: 'NO_QR_FOUND',
+    });
+
+    expect(decodeQrFromImageData(new Uint8ClampedArray(0), 0, 0)).toEqual({
+      ok: false,
+      code: 'NO_QR_FOUND',
+    });
+  });
+
+  it('renders crisp #000000-on-#FFFFFF SVG & RGBA with >=4 quiet zone', () => {
+    const enc = encodeStage(makeStarterStage());
+    expect(enc.ok).toBe(true);
+    if (!enc.ok) return;
+
+    const matrix = encodeQrMatrix(enc.qrText);
+    const svg = renderQrSvg(matrix, { sizePx: 200 });
+    const total = matrix.size + 8;
+
+    expect(svg).toContain(`viewBox="0 0 ${total} ${total}"`);
+    expect(svg).toContain('width="200" height="200"');
+    expect(svg).toContain('fill="#FFFFFF"');
+    expect(svg).toContain('fill="#000000"');
+    expect(svg).toContain('shape-rendering="crispEdges"');
+
+    const rgba = renderQrToRgba(matrix, { quietZone: 4, scale: 3 });
+    expect(rgba.width).toBe(total * 3);
+    expect(rgba.height).toBe(total * 3);
+
+    // Top-left quiet zone corner pixel must be pure opaque white
+    expect([rgba.data[0], rgba.data[1], rgba.data[2], rgba.data[3]]).toEqual([255, 255, 255, 255]);
+    // Finder top-left module (mx=0, my=0) at (4*3, 4*3) must be pure opaque black
+    const finderIdx = (12 * rgba.width + 12) * 4;
+    expect([
+      rgba.data[finderIdx],
+      rgba.data[finderIdx + 1],
+      rgba.data[finderIdx + 2],
+      rgba.data[finderIdx + 3],
+    ]).toEqual([0, 0, 0, 255]);
+  });
+
+  it('renders crisp integer pixels onto a 2D canvas with imageSmoothingEnabled=false', () => {
+    const enc = encodeStage(makeStarterStage());
+    expect(enc.ok).toBe(true);
+    if (!enc.ok) return;
+
+    const matrix = encodeQrMatrix(enc.qrText);
+    const rects: Array<{ fillStyle: string; x: number; y: number; w: number; h: number }> = [];
+    const mockCtx = {
+      imageSmoothingEnabled: true,
+      fillStyle: '',
+      fillRect(x: number, y: number, w: number, h: number) {
+        rects.push({ fillStyle: this.fillStyle, x, y, w, h });
+      },
+    };
+    const mockCanvas = {
+      width: 0,
+      height: 0,
+      getContext: () => mockCtx,
+    } as unknown as HTMLCanvasElement;
+
+    renderQrToCanvas(mockCanvas, matrix, { quietZone: 4, scale: 5 });
+
+    const expectedPx = (matrix.size + 8) * 5;
+    expect(mockCanvas.width).toBe(expectedPx);
+    expect(mockCanvas.height).toBe(expectedPx);
+    expect(mockCtx.imageSmoothingEnabled).toBe(false);
+    expect(rects[0]).toEqual({
+      fillStyle: '#FFFFFF',
+      x: 0,
+      y: 0,
+      w: expectedPx,
+      h: expectedPx,
+    });
+    expect(rects.length).toBeGreaterThan(20);
+    for (let i = 1; i < rects.length; i++) {
+      expect(rects[i]!.fillStyle).toBe('#000000');
+      expect(rects[i]!.x % 5).toBe(0);
+      expect(rects[i]!.y % 5).toBe(0);
+      expect(rects[i]!.w % 5).toBe(0);
+      expect(rects[i]!.h).toBe(5);
+    }
+  });
+
+  it('handles decodeQrFromFile and startCameraScan gracefully when browser APIs are unavailable', async () => {
+    const fileRes = await decodeQrFromFile(null as unknown as File);
+    expect(fileRes).toEqual({ ok: false, code: 'IMAGE_LOAD_FAILED' });
+
+    const errors: string[] = [];
+    const handle = await startCameraScan(
+      {} as unknown as HTMLVideoElement,
+      () => {},
+      (code) => errors.push(code),
+    );
+    expect(errors).toEqual(['CAMERA_UNAVAILABLE']);
+    expect(() => handle.stop()).not.toThrow();
+  });
+});
+
+describe('Codec Fuzz & Adversarial Payload Resilience (1,500+ cases, 0 throws)', () => {
+  const validCodes = new Set<CodecErrorCode>([
+    'BAD_PREFIX',
+    'BAD_BASE45',
+    'TRUNCATED',
+    'UNSUPPORTED_VERSION',
+    'CRC_MISMATCH',
+    'INVALID_RLE',
+    'INVALID_DATA',
+    'TOO_LARGE',
+  ]);
+
+  it('returns specific typed error codes for crafted malformed valid-CRC frames', () => {
+    // BAD_PREFIX
+    expect(decodeStage('')).toEqual({ ok: false, code: 'BAD_PREFIX' });
+    expect(decodeStage('pb1:0000')).toEqual({ ok: false, code: 'BAD_PREFIX' });
+    expect(decodeStage('https://example.com')).toEqual({ ok: false, code: 'BAD_PREFIX' });
+
+    // BAD_BASE45
+    expect(decodeStage('PB1:a')).toEqual({ ok: false, code: 'BAD_BASE45' });
+    expect(decodeStage('PB1::::')).toEqual({ ok: false, code: 'BAD_BASE45' });
+    expect(decodeStage('PB1:A')).toEqual({ ok: false, code: 'BAD_BASE45' });
+
+    // TRUNCATED (< 7 bytes)
+    expect(decodeStage(QR_PREFIX + base45Encode(new Uint8Array([1, 2, 3, 4, 5])))).toEqual({
+      ok: false,
+      code: 'TRUNCATED',
+    });
+
+    // UNSUPPORTED_VERSION (version = 2)
+    expect(decodeStage(wrapRawWithCrc(new Uint8Array([0x20, 0, 0x20, 0, 0, 0x1f, 0])))).toEqual({
+      ok: false,
+      code: 'UNSUPPORTED_VERSION',
+    });
+
+    // INVALID_RLE: RLE sum < 160
+    expect(
+      decodeStage(wrapRawWithCrc(new Uint8Array([0x10, 0, 0x20, 0, 0, 0x1f, 0x1f]))),
+    ).toEqual({ ok: false, code: 'INVALID_RLE' });
+
+    // INVALID_RLE: RLE sum > 160 (5 runs of 32 = 160, make 4*32 + 1*31 + 1*10 = 169)
+    expect(
+      decodeStage(
+        wrapRawWithCrc(new Uint8Array([0x10, 0, 0x20, 0, 0, 31, 31, 31, 31, 30, 9, 0])),
+      ),
+    ).toEqual({ ok: false, code: 'INVALID_RLE' });
+
+    // INVALID_DATA: bad themeId (4)
+    expect(
+      decodeStage(wrapRawWithCrc(new Uint8Array([0x14, 0, 0x20, 0, 0, 31, 31, 31, 31, 31, 0]))),
+    ).toEqual({ ok: false, code: 'INVALID_DATA' });
+
+    // INVALID_DATA: bad actor kind (10)
+    expect(
+      decodeStage(
+        wrapRawWithCrc(new Uint8Array([0x10, 0, 0x20, 0, 0, 31, 31, 31, 31, 31, 1, 0xa0, 0x00])),
+      ),
+    ).toEqual({ ok: false, code: 'INVALID_DATA' });
+
+    // INVALID_DATA: bad rule action (7)
+    expect(
+      decodeStage(
+        wrapRawWithCrc(new Uint8Array([0x10, 0, 0x21, 0, 0, 31, 31, 31, 31, 31, 0, 0x00, 0x78])),
+      ),
+    ).toEqual({ ok: false, code: 'INVALID_DATA' });
+
+    // INVALID_DATA: trailing garbage byte with valid CRC
+    expect(
+      decodeStage(
+        wrapRawWithCrc(new Uint8Array([0x10, 0, 0x20, 0, 0, 31, 31, 31, 31, 31, 0, 0x99])),
+      ),
+    ).toEqual({ ok: false, code: 'INVALID_DATA' });
+
+    // TOO_LARGE: > 144 raw bytes with valid CRC
+    const hugeBody = new Uint8Array(150);
+    hugeBody[0] = 0x10;
+    expect(decodeStage(wrapRawWithCrc(hugeBody))).toEqual({ ok: false, code: 'TOO_LARGE' });
+  });
+
+  it('survives 1,500+ corrupted, bit-flipped, truncated, and random payloads with 0 throws', () => {
+    const rng = makeRng(0x5eedcafe);
+    const alnum = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
+    const baseEnc = encodeStage(makeWorstCaseNoiseStage());
+    expect(baseEnc.ok).toBe(true);
+    if (!baseEnc.ok) return;
+
+    let checked = 0;
+
+    // 1. Every single-byte flip on valid raw bytes -> must fail with CRC_MISMATCH (or INVALID)
+    for (let i = 0; i < baseEnc.rawBytes.length; i++) {
+      const mutated = new Uint8Array(baseEnc.rawBytes);
+      mutated[i] = mutated[i]! ^ (1 << (i % 8));
+      const res = decodeStage(QR_PREFIX + base45Encode(mutated));
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.code).toBe('CRC_MISMATCH');
+      }
+      checked++;
+    }
+
+    // 2. Every truncation prefix of valid QR string
+    for (let len = 0; len < baseEnc.qrText.length; len++) {
+      const res = decodeStage(baseEnc.qrText.slice(0, len));
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(validCodes.has(res.code)).toBe(true);
+      }
+      checked++;
+    }
+
+    // 3. 600 random character mutations on valid QR strings
+    for (let t = 0; t < 600; t++) {
+      const chars = baseEnc.qrText.split('');
+      const flips = 1 + Math.floor(rng() * 5);
+      for (let f = 0; f < flips; f++) {
+        const idx = Math.floor(rng() * chars.length);
+        chars[idx] = rng() < 0.8
+          ? alnum[Math.floor(rng() * alnum.length)]!
+          : String.fromCharCode(32 + Math.floor(rng() * 95));
+      }
+      const mutatedStr = chars.join('');
+      if (mutatedStr === baseEnc.qrText) continue;
+      const res = decodeStage(mutatedStr);
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(validCodes.has(res.code)).toBe(true);
+      }
+      checked++;
+    }
+
+    // 4. 600 random valid-CRC binary payloads fuzzing the parser deeply
+    for (let t = 0; t < 600; t++) {
+      const bodyLen = Math.floor(rng() * 145);
+      const body = new Uint8Array(bodyLen);
+      for (let i = 0; i < bodyLen; i++) {
+        body[i] = Math.floor(rng() * 256);
+      }
+      // Bias version to 1 half the time so we reach RLE/nibble/actor/rule parsers
+      if (bodyLen > 0 && rng() < 0.7) {
+        body[0] = 0x10 | (body[0]! & 0x0f);
+      }
+      const res = decodeStage(wrapRawWithCrc(body));
+      if (!res.ok) {
+        expect(validCodes.has(res.code)).toBe(true);
+      } else {
+        // If a random payload happened to be completely valid, re-encoding must succeed!
+        expect(encodeStage(res.stage).ok).toBe(true);
+      }
+      checked++;
+    }
+
+    expect(checked).toBeGreaterThanOrEqual(1500);
+  });
+});

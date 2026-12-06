@@ -1,0 +1,19 @@
+{
+  "name": "PaperBoing",
+  "short_name": "PaperBoing",
+  "description": "Offline-first picture-rule 2D toy game foundry & printable QR trading-card maker.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#EFE2CE",
+  "theme_color": "#FFFBF2",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

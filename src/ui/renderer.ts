@@ -1,0 +1,2072 @@
+/**
+ * Sunlit Handmade Toy Canvas2D Renderer for PaperBoing.
+ *
+ * Anchored to docs/concept/north_star_mockup.png:
+ * - Warm sky gradients (4 themes), radial glowing sun/moon, drifting flat-bottom clouds,
+ *   2-layer pastel rolling hills with seamless scenic side bleed.
+ * - Chunky connected grass/soil islands, spotted mushrooms, sunny daisies, wobble crates,
+ *   sliding platforms with track dots, cartoon spikes, wooden bridges, swirling portals,
+ *   coil springs with bounce lines, glowing gemmed golden crown, stars, and chilis.
+ * - Expressive P1 Green Frog & P2 Teal Sibling Frog with squash/stretch, tracking eyes,
+ *   kicking webbed feet, speed wind lines, and iconic white/gold dotted parabolic trail.
+ * - Client-side bounded particle FX driven strictly by SimEvent.
+ */
+
+import {
+  ACTOR,
+  GRID_H,
+  GRID_W,
+  LIMITS,
+  THEME,
+  TILE,
+  tileIndex,
+  type ActorKind,
+  type CrumbleState,
+  type EntityState,
+  type MoverState,
+  type PlayerState,
+  type SimEvent,
+  type SimState,
+  type StageData,
+  type ThemeId,
+  type TileId,
+} from '../core/types';
+
+export type StampTool =
+  | { kind: 'tile'; tile: TileId }
+  | { kind: 'actor'; actor: ActorKind }
+  | { kind: 'eraser' };
+
+export interface RenderOptions {
+  mode: 'play' | 'edit';
+  hoverCell: { gx: number; gy: number } | null;
+  stampTool: StampTool;
+  timeSec: number;
+}
+
+interface ThemePalette {
+  skyTop: string;
+  skyMid: string;
+  skyBot: string;
+  sunCore: string;
+  sunHalo: string;
+  isNight: boolean;
+  cloudFill: string;
+  cloudShade: string;
+  hillFar: string;
+  hillNear: string;
+  grassMain: string;
+  grassHi: string;
+  grassRim: string;
+  soilMain: string;
+  soilPebble: string;
+  soilRim: string;
+}
+
+const THEMES: Record<ThemeId, ThemePalette> = {
+  [THEME.MEADOW]: {
+    skyTop: '#62B8FA',
+    skyMid: '#9AD8FF',
+    skyBot: '#CDEEFF',
+    sunCore: '#FFF9D6',
+    sunHalo: 'rgba(255, 249, 214, 0.55)',
+    isNight: false,
+    cloudFill: '#FFFFFF',
+    cloudShade: '#E6F4FF',
+    hillFar: '#A8E6B8',
+    hillNear: '#7FD697',
+    grassMain: '#39C05E',
+    grassHi: '#66DF82',
+    grassRim: '#238C42',
+    soilMain: '#C88255',
+    soilPebble: '#AE6B42',
+    soilRim: '#7A4628',
+  },
+  [THEME.SUNSET]: {
+    skyTop: '#FF865E',
+    skyMid: '#FFBD7A',
+    skyBot: '#FFF1BF',
+    sunCore: '#FFF7CE',
+    sunHalo: 'rgba(255, 232, 160, 0.58)',
+    isNight: false,
+    cloudFill: '#FFF5E8',
+    cloudShade: '#FFDCC2',
+    hillFar: '#EDA49D',
+    hillNear: '#A4CC7E',
+    grassMain: '#52BE5B',
+    grassHi: '#82DF7D',
+    grassRim: '#2D853D',
+    soilMain: '#C7764D',
+    soilPebble: '#A85C39',
+    soilRim: '#743D25',
+  },
+  [THEME.NIGHT]: {
+    skyTop: '#24356B',
+    skyMid: '#3B5698',
+    skyBot: '#6C8AC9',
+    sunCore: '#FFF7C8',
+    sunHalo: 'rgba(255, 247, 200, 0.42)',
+    isNight: true,
+    cloudFill: '#D4E4FF',
+    cloudShade: '#AFC6F0',
+    hillFar: '#3F6296',
+    hillNear: '#32787F',
+    grassMain: '#36B87A',
+    grassHi: '#62DB9E',
+    grassRim: '#1E7A50',
+    soilMain: '#8D5F49',
+    soilPebble: '#714937',
+    soilRim: '#4E3024',
+  },
+  [THEME.CANDY]: {
+    skyTop: '#FF9CC7',
+    skyMid: '#FFC8E0',
+    skyBot: '#FFF0F7',
+    sunCore: '#FFF7BA',
+    sunHalo: 'rgba(255, 247, 186, 0.6)',
+    isNight: false,
+    cloudFill: '#FFFFFF',
+    cloudShade: '#FFE3F0',
+    hillFar: '#D8A9F0',
+    hillNear: '#93E5BE',
+    grassMain: '#42CC7E',
+    grassHi: '#74E8A4',
+    grassRim: '#248F55',
+    soilMain: '#D69566',
+    soilPebble: '#BB7A4E',
+    soilRim: '#854E2B',
+  },
+};
+
+type ParticleStyle = 'confetti' | 'spark' | 'dust' | 'ring' | 'bubble' | 'boingLine' | 'streak';
+
+interface FxParticle {
+  style: ParticleStyle;
+  x: number; // grid units
+  y: number; // grid units
+  vx: number;
+  vy: number;
+  size: number;
+  angle: number;
+  spin: number;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+interface StageViewport {
+  cssW: number;
+  cssH: number;
+  tileSize: number;
+  offsetX: number;
+  offsetY: number;
+  gridW: number;
+  gridH: number;
+}
+
+const CONFETTI_COLORS = ['#FF5A5F', '#FFD43B', '#39C05E', '#38A6FF', '#A77BFA', '#FF9F43'];
+const SPARK_COLORS = ['#FFD43B', '#FFF9D6', '#66DF82', '#5EADFA', '#FF836E'];
+
+export class StageRenderer {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private particles: FxParticle[] = [];
+  private fxSeed = 1337;
+  private lastVp: StageViewport = {
+    cssW: 640,
+    cssH: 400,
+    tileSize: 40,
+    offsetX: 0,
+    offsetY: 0,
+    gridW: 640,
+    gridH: 400,
+  };
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas 2D context unavailable');
+    }
+    this.ctx = ctx;
+  }
+
+  private nextFxRand(): number {
+    // Lightweight deterministic-style visual PRNG for client particles
+    this.fxSeed = (Math.imul(this.fxSeed, 1664525) + 1013904223) >>> 0;
+    return this.fxSeed / 4294967296;
+  }
+
+  public clearParticles(): void {
+    this.particles = [];
+  }
+
+  public consumeEvents(events: readonly SimEvent[]): void {
+    for (const ev of events) {
+      if (ev.type === 'fx') {
+        this.spawnFx(ev.kind, ev.x, ev.y);
+      } else if (ev.type === 'win') {
+        this.spawnWinConfetti();
+      } else if (ev.type === 'respawn') {
+        this.spawnFx('bubble', ev.x, ev.y);
+      }
+    }
+  }
+
+  public stepParticles(dt: number): void {
+    let writeIdx = 0;
+    for (let i = 0; i < this.particles.length; i++) {
+      const p = this.particles[i];
+      if (!p) continue;
+      p.life += dt;
+      if (p.life >= p.maxLife) continue;
+
+      if (p.style === 'confetti') {
+        p.vy += 4.2 * dt;
+        p.vx *= 0.985;
+        p.x += (p.vx + Math.sin(p.life * 8 + p.angle) * 0.6) * dt;
+        p.y += p.vy * dt;
+        p.angle += p.spin * dt;
+      } else if (p.style === 'dust' || p.style === 'spark') {
+        p.vy += 3.5 * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.angle += p.spin * dt;
+      } else if (p.style === 'bubble') {
+        p.vy -= 1.4 * dt;
+        p.x += (p.vx + Math.sin(p.life * 10 + p.angle) * 0.4) * dt;
+        p.y += p.vy * dt;
+      } else if (p.style === 'boingLine' || p.style === 'streak') {
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+      }
+
+      this.particles[writeIdx++] = p;
+    }
+    this.particles.length = writeIdx;
+  }
+
+  private pushParticle(p: FxParticle): void {
+    if (this.particles.length >= LIMITS.MAX_PARTICLES) {
+      this.particles.shift();
+    }
+    this.particles.push(p);
+  }
+
+  private spawnFx(kind: string, x: number, y: number): void {
+    switch (kind) {
+      case 'boingLines': {
+        const angles = [-Math.PI * 0.78, -Math.PI * 0.5, -Math.PI * 0.22];
+        for (const a of angles) {
+          this.pushParticle({
+            style: 'boingLine',
+            x: x + Math.cos(a) * 0.35,
+            y: y - 0.35 + Math.sin(a) * 0.2,
+            vx: Math.cos(a) * 2.2,
+            vy: Math.sin(a) * 2.2,
+            size: 0.32,
+            angle: a,
+            spin: 0,
+            color: '#FFFFFF',
+            life: 0,
+            maxLife: 0.28,
+          });
+        }
+        break;
+      }
+      case 'confetti': {
+        this.spawnWinConfetti();
+        break;
+      }
+      case 'spark': {
+        for (let i = 0; i < 10; i++) {
+          const a = (Math.PI * 2 * i) / 10 + this.nextFxRand() * 0.3;
+          const sp = 1.8 + this.nextFxRand() * 2.4;
+          this.pushParticle({
+            style: 'spark',
+            x,
+            y,
+            vx: Math.cos(a) * sp,
+            vy: Math.sin(a) * sp - 1.2,
+            size: 0.18 + this.nextFxRand() * 0.1,
+            angle: this.nextFxRand() * Math.PI,
+            spin: (this.nextFxRand() - 0.5) * 8,
+            color: SPARK_COLORS[i % SPARK_COLORS.length] ?? '#FFD43B',
+            life: 0,
+            maxLife: 0.48 + this.nextFxRand() * 0.2,
+          });
+        }
+        break;
+      }
+      case 'burst': {
+        for (let i = 0; i < 8; i++) {
+          const a = (Math.PI * 2 * i) / 8;
+          this.pushParticle({
+            style: 'streak',
+            x,
+            y,
+            vx: Math.cos(a) * 3.8,
+            vy: Math.sin(a) * 2.6,
+            size: 0.28,
+            angle: a,
+            spin: 0,
+            color: i % 2 === 0 ? '#FF8A3D' : '#FFD43B',
+            life: 0,
+            maxLife: 0.32,
+          });
+        }
+        break;
+      }
+      case 'dust': {
+        for (let i = 0; i < 6; i++) {
+          this.pushParticle({
+            style: 'dust',
+            x: x + (this.nextFxRand() - 0.5) * 0.5,
+            y: y + (this.nextFxRand() - 0.5) * 0.25,
+            vx: (this.nextFxRand() - 0.5) * 2.0,
+            vy: -0.6 - this.nextFxRand() * 1.4,
+            size: 0.14 + this.nextFxRand() * 0.1,
+            angle: 0,
+            spin: 0,
+            color: '#FFF4E2',
+            life: 0,
+            maxLife: 0.4 + this.nextFxRand() * 0.15,
+          });
+        }
+        break;
+      }
+      case 'ring': {
+        this.pushParticle({
+          style: 'ring',
+          x,
+          y,
+          vx: 0,
+          vy: 0,
+          size: 0.25,
+          angle: 0,
+          spin: 0,
+          color: '#7DD4FF',
+          life: 0,
+          maxLife: 0.42,
+        });
+        for (let i = 0; i < 6; i++) {
+          const a = (Math.PI * 2 * i) / 6;
+          this.pushParticle({
+            style: 'spark',
+            x,
+            y,
+            vx: Math.cos(a) * 2.2,
+            vy: Math.sin(a) * 2.2,
+            size: 0.16,
+            angle: a,
+            spin: 5,
+            color: '#FFFFFF',
+            life: 0,
+            maxLife: 0.38,
+          });
+        }
+        break;
+      }
+      case 'bubble':
+      case 'shake': {
+        for (let i = 0; i < 7; i++) {
+          this.pushParticle({
+            style: 'bubble',
+            x: x + (this.nextFxRand() - 0.5) * 0.7,
+            y: y + (this.nextFxRand() - 0.5) * 0.6,
+            vx: (this.nextFxRand() - 0.5) * 1.5,
+            vy: -1.0 - this.nextFxRand() * 1.6,
+            size: 0.15 + this.nextFxRand() * 0.14,
+            angle: this.nextFxRand() * Math.PI * 2,
+            spin: 0,
+            color: '#9CEBFF',
+            life: 0,
+            maxLife: 0.65 + this.nextFxRand() * 0.25,
+          });
+        }
+        break;
+      }
+    }
+  }
+
+  public spawnWinConfetti(): void {
+    for (let i = 0; i < 42; i++) {
+      this.pushParticle({
+        style: 'confetti',
+        x: 1 + this.nextFxRand() * (GRID_W - 2),
+        y: -0.4 + this.nextFxRand() * 2.2,
+        vx: (this.nextFxRand() - 0.5) * 3.2,
+        vy: 0.5 + this.nextFxRand() * 1.6,
+        size: 0.16 + this.nextFxRand() * 0.1,
+        angle: this.nextFxRand() * Math.PI * 2,
+        spin: (this.nextFxRand() - 0.5) * 12,
+        color: CONFETTI_COLORS[i % CONFETTI_COLORS.length] ?? '#FFD43B',
+        life: 0,
+        maxLife: 1.8 + this.nextFxRand() * 1.1,
+      });
+    }
+  }
+
+  public clientToGrid(clientX: number, clientY: number): { gx: number; gy: number } | null {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    const vp = this.computeViewport(rect.width, rect.height);
+    const gx = Math.floor((x - vp.offsetX) / vp.tileSize);
+    const gy = Math.floor((y - vp.offsetY) / vp.tileSize);
+    if (gx < 0 || gx >= GRID_W || gy < 0 || gy >= GRID_H) return null;
+    return { gx, gy };
+  }
+
+  private computeViewport(cssW: number, cssH: number): StageViewport {
+    const tileSize = Math.min(cssW / GRID_W, cssH / GRID_H);
+    const gridW = tileSize * GRID_W;
+    const gridH = tileSize * GRID_H;
+    const offsetX = Math.floor((cssW - gridW) / 2);
+    const offsetY = Math.floor((cssH - gridH) / 2);
+    return { cssW, cssH, tileSize, offsetX, offsetY, gridW, gridH };
+  }
+
+  public render(stage: StageData, sim: SimState, opts: RenderOptions): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const cssW = Math.max(160, Math.round(rect.width));
+    const cssH = Math.max(100, Math.round(rect.height));
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    const targetW = Math.round(cssW * dpr);
+    const targetH = Math.round(cssH * dpr);
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
+    }
+
+    const vp = this.computeViewport(cssW, cssH);
+    this.lastVp = vp;
+
+    this.ctx.save();
+    this.ctx.scale(dpr, dpr);
+    this.drawScene(this.ctx, vp, stage, sim, opts, true);
+    this.ctx.restore();
+  }
+
+  /**
+   * Renders a clean thumbnail (without edit grid or ghost cursor) directly onto
+   * another canvas for the live QR Trading Card Front preview and Print sheet.
+   */
+  public renderThumbnailToCanvas(
+    target: HTMLCanvasElement,
+    stage: StageData,
+    sim: SimState,
+    widthPx: number,
+    heightPx: number,
+  ): void {
+    target.width = widthPx;
+    target.height = heightPx;
+    const ctx = target.getContext('2d');
+    if (!ctx) return;
+    const tileSize = Math.min(widthPx / GRID_W, heightPx / GRID_H);
+    const gridW = tileSize * GRID_W;
+    const gridH = tileSize * GRID_H;
+    const offsetX = Math.floor((widthPx - gridW) / 2);
+    // Bottom-align grid on taller portrait cards so all 16 columns fit edge-to-edge with tall sky above
+    const offsetY = Math.floor(heightPx - gridH);
+    const vp: StageViewport = {
+      cssW: widthPx,
+      cssH: heightPx,
+      tileSize,
+      offsetX,
+      offsetY,
+      gridW,
+      gridH,
+    };
+    ctx.save();
+    this.drawScene(
+      ctx,
+      vp,
+      stage,
+      sim,
+      {
+        mode: 'play',
+        hoverCell: null,
+        stampTool: { kind: 'eraser' },
+        timeSec: 1.2,
+      },
+      false,
+    );
+    ctx.restore();
+  }
+
+  public getLastViewport(): StageViewport {
+    return this.lastVp;
+  }
+
+  private drawScene(
+    ctx: CanvasRenderingContext2D,
+    vp: StageViewport,
+    stage: StageData,
+    sim: SimState,
+    opts: RenderOptions,
+    includeParticles: boolean,
+  ): void {
+    const pal = THEMES[stage.themeId] ?? THEMES[THEME.MEADOW];
+    const t = opts.timeSec;
+
+    // Gentle damped screen shake (capped <= 5px, never strobing)
+    let shakeX = 0;
+    let shakeY = 0;
+    if (opts.mode === 'play' && sim.screenShake > 0) {
+      const amp = Math.min(5, sim.screenShake * 0.42);
+      shakeX = Math.sin(t * 55) * amp;
+      shakeY = Math.cos(t * 47) * amp * 0.7;
+    }
+
+    // 1. Sky + Sun/Moon + Drifting Clouds + Rolling Hills across full canvas
+    this.drawSkyAndHills(ctx, vp, pal, t);
+
+    ctx.save();
+    ctx.translate(vp.offsetX + shakeX, vp.offsetY + shakeY);
+
+    // 2. Seamless scenic side-bleed ground for leftmost/rightmost columns
+    this.drawSideBleedTerrain(ctx, vp, stage, pal);
+
+    // 3. Static tiles (Grass, Dirt, Crate, Spike, Bridge)
+    const crumbleMap = new Map<number, CrumbleState>();
+    for (const c of sim.crumbles) {
+      crumbleMap.set(tileIndex(c.gx, c.gy), c);
+    }
+    this.drawTiles(ctx, vp.tileSize, stage, crumbleMap, pal, t);
+
+    // 4. Moving platforms & their subtle tracks
+    this.drawMovers(ctx, vp.tileSize, sim.movers);
+
+    // 5. Stage Actors (Shroom, Flower, Spring, Portal, Star, Chili, Crown)
+    this.drawEntities(ctx, vp.tileSize, sim.entities, t);
+
+    // 6. Dotted Parabolic Jump Trails (behind frogs)
+    for (const player of sim.players) {
+      this.drawTrail(ctx, vp.tileSize, player);
+    }
+
+    // 7. Expressive P1 & P2 Frogs
+    const crownEnt = sim.entities.find((e) => e.kind === ACTOR.CROWN && e.active);
+    for (const player of sim.players) {
+      this.drawFrog(ctx, vp.tileSize, player, crownEnt, t);
+    }
+
+    // 8. Client-side particle FX
+    if (includeParticles && this.particles.length > 0) {
+      this.drawParticles(ctx, vp.tileSize);
+    }
+
+    // 9. Edit-mode faint dotted grid + ghost stamp preview
+    if (opts.mode === 'edit') {
+      this.drawEditOverlay(ctx, vp.tileSize, stage, opts.hoverCell, opts.stampTool, pal, t);
+    }
+
+    ctx.restore();
+  }
+
+  private drawSkyAndHills(
+    ctx: CanvasRenderingContext2D,
+    vp: StageViewport,
+    pal: ThemePalette,
+    t: number,
+  ): void {
+    const { cssW, cssH, tileSize, offsetX, offsetY } = vp;
+
+    // Sky gradient
+    const sky = ctx.createLinearGradient(0, 0, 0, cssH);
+    sky.addColorStop(0, pal.skyTop);
+    sky.addColorStop(0.58, pal.skyMid);
+    sky.addColorStop(1, pal.skyBot);
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, cssW, cssH);
+
+    // Night twinkling stars
+    if (pal.isNight) {
+      const starCoords: ReadonlyArray<[number, number, number]> = [
+        [0.12, 0.14, 1.0],
+        [0.27, 0.22, 0.7],
+        [0.41, 0.11, 1.1],
+        [0.58, 0.19, 0.8],
+        [0.73, 0.13, 1.0],
+        [0.86, 0.24, 0.9],
+        [0.93, 0.12, 0.7],
+      ];
+      for (let i = 0; i < starCoords.length; i++) {
+        const sc = starCoords[i];
+        if (!sc) continue;
+        const alpha = 0.45 + 0.45 * Math.sin(t * 2.4 + i * 1.7);
+        ctx.fillStyle = `rgba(255, 249, 214, ${alpha.toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(sc[0] * cssW, sc[1] * cssH, 2.2 * sc[2], 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Glowing Sun / Moon in upper-left (fills tall sky cleanly on portrait cards too)
+    const skyOffset = offsetY > tileSize ? offsetY * 0.35 : offsetY;
+    const sunX = offsetX + tileSize * 1.85;
+    const sunY = skyOffset + tileSize * 1.95;
+    const sunR = tileSize * 0.72;
+    const haloR = sunR * (2.2 + 0.08 * Math.sin(t * 1.8));
+
+    const halo = ctx.createRadialGradient(sunX, sunY, sunR * 0.3, sunX, sunY, haloR);
+    halo.addColorStop(0, pal.sunHalo);
+    halo.addColorStop(1, 'rgba(255, 249, 214, 0)');
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, haloR, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = pal.sunCore;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (pal.isNight) {
+      // Cozy crescent bite
+      ctx.fillStyle = pal.skyTop;
+      ctx.beginPath();
+      ctx.arc(sunX + sunR * 0.38, sunY - sunR * 0.14, sunR * 0.78, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Slowly drifting flat-bottom fluffy clouds (3 clouds matching mockup)
+    const cloudSpecs: ReadonlyArray<[number, number, number, number]> = [
+      [0.18, 0.16, 1.05, 0.008],
+      [0.54, 0.13, 0.9, 0.006],
+      [0.85, 0.18, 0.85, 0.007],
+    ];
+    for (const [baseFrac, yFrac, scale, speed] of cloudSpecs) {
+      const wrap = ((baseFrac + t * speed) % 1.24) - 0.12;
+      this.drawCloud(ctx, wrap * cssW, skyOffset + yFrac * vp.gridH, tileSize * scale, pal);
+    }
+
+    // 2-Layer Pastel Rolling Hills spanning full canvas width
+    const groundY = offsetY + vp.gridH;
+    // Far hill layer
+    ctx.fillStyle = pal.hillFar;
+    ctx.beginPath();
+    ctx.moveTo(0, cssH);
+    ctx.lineTo(0, groundY - tileSize * 2.2);
+    ctx.bezierCurveTo(
+      cssW * 0.18,
+      groundY - tileSize * 3.1,
+      cssW * 0.34,
+      groundY - tileSize * 1.9,
+      cssW * 0.52,
+      groundY - tileSize * 2.6,
+    );
+    ctx.bezierCurveTo(
+      cssW * 0.72,
+      groundY - tileSize * 3.4,
+      cssW * 0.88,
+      groundY - tileSize * 2.1,
+      cssW,
+      groundY - tileSize * 2.5,
+    );
+    ctx.lineTo(cssW, cssH);
+    ctx.closePath();
+    ctx.fill();
+
+    // Near hill layer
+    ctx.fillStyle = pal.hillNear;
+    ctx.beginPath();
+    ctx.moveTo(0, cssH);
+    ctx.lineTo(0, groundY - tileSize * 1.45);
+    ctx.bezierCurveTo(
+      cssW * 0.22,
+      groundY - tileSize * 2.15,
+      cssW * 0.42,
+      groundY - tileSize * 1.25,
+      cssW * 0.64,
+      groundY - tileSize * 2.05,
+    );
+    ctx.bezierCurveTo(
+      cssW * 0.82,
+      groundY - tileSize * 2.55,
+      cssW * 0.92,
+      groundY - tileSize * 1.75,
+      cssW,
+      groundY - tileSize * 1.85,
+    );
+    ctx.lineTo(cssW, cssH);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  private drawCloud(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    s: number,
+    pal: ThemePalette,
+  ): void {
+    const w = s * 2.1;
+    const h = s * 0.68;
+    const baseY = cy + h * 0.35;
+
+    ctx.save();
+    ctx.fillStyle = pal.cloudFill;
+    ctx.beginPath();
+    ctx.moveTo(cx - w * 0.45, baseY);
+    ctx.arc(cx - w * 0.28, baseY - h * 0.2, h * 0.32, Math.PI * 0.5, Math.PI * 1.45);
+    ctx.arc(cx - w * 0.04, baseY - h * 0.42, h * 0.48, Math.PI * 1.05, Math.PI * 1.92);
+    ctx.arc(cx + w * 0.24, baseY - h * 0.24, h * 0.36, Math.PI * 1.2, Math.PI * 0.5);
+    ctx.closePath();
+    ctx.fill();
+
+    // Soft underside flat rim
+    ctx.fillStyle = pal.cloudShade;
+    ctx.fillRect(cx - w * 0.42, baseY - h * 0.09, w * 0.84, h * 0.09);
+    ctx.restore();
+  }
+
+  private isEarthTile(t: TileId | undefined): boolean {
+    return t === TILE.GRASS || t === TILE.DIRT;
+  }
+
+  private getTile(stage: StageData, gx: number, gy: number): TileId {
+    if (gx < 0 || gx >= GRID_W || gy < 0 || gy >= GRID_H) return TILE.EMPTY;
+    return (stage.tiles[tileIndex(gx, gy)] ?? TILE.EMPTY) as TileId;
+  }
+
+  private drawSideBleedTerrain(
+    ctx: CanvasRenderingContext2D,
+    vp: StageViewport,
+    stage: StageData,
+    pal: ThemePalette,
+  ): void {
+    const { tileSize, offsetX, gridW, cssW } = vp;
+    const leftBleed = offsetX + 8;
+    const rightBleed = cssW - (offsetX + gridW) + 8;
+
+    for (let gy = 0; gy < GRID_H; gy++) {
+      const leftTile = this.getTile(stage, 0, gy);
+      if (this.isEarthTile(leftTile) && leftBleed > 0) {
+        this.drawBleedBlock(ctx, -leftBleed, gy * tileSize, leftBleed + 2, tileSize, leftTile, pal);
+      }
+      const rightTile = this.getTile(stage, GRID_W - 1, gy);
+      if (this.isEarthTile(rightTile) && rightBleed > 0) {
+        this.drawBleedBlock(
+          ctx,
+          GRID_W * tileSize - 2,
+          gy * tileSize,
+          rightBleed + 2,
+          tileSize,
+          rightTile,
+          pal,
+        );
+      }
+    }
+  }
+
+  private drawBleedBlock(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    tile: TileId,
+    pal: ThemePalette,
+  ): void {
+    ctx.fillStyle = pal.soilMain;
+    ctx.fillRect(x, y, w, h + 1);
+    if (tile === TILE.GRASS) {
+      const capH = h * 0.34;
+      ctx.fillStyle = pal.grassMain;
+      ctx.fillRect(x, y, w, capH);
+      ctx.fillStyle = pal.grassHi;
+      ctx.fillRect(x, y + 2, w, capH * 0.36);
+      ctx.fillStyle = pal.grassRim;
+      ctx.fillRect(x, y + capH - 2, w, 2.5);
+    }
+  }
+
+  private drawTiles(
+    ctx: CanvasRenderingContext2D,
+    s: number,
+    stage: StageData,
+    crumbleMap: Map<number, CrumbleState>,
+    pal: ThemePalette,
+    t: number,
+  ): void {
+    // Pass 1: Connected soil & grass islands (drawn per-tile with neighbor-aware rounded corners)
+    for (let gy = 0; gy < GRID_H; gy++) {
+      for (let gx = 0; gx < GRID_W; gx++) {
+        const tile = this.getTile(stage, gx, gy);
+        if (tile === TILE.GRASS || tile === TILE.DIRT) {
+          this.drawEarthTile(ctx, gx, gy, s, tile, stage, pal);
+        }
+      }
+    }
+
+    // Pass 2: Overhanging grass caps on top of TILE.GRASS (grouped across horizontal runs for plush look!)
+    for (let gy = 0; gy < GRID_H; gy++) {
+      let gx = 0;
+      while (gx < GRID_W) {
+        if (this.getTile(stage, gx, gy) !== TILE.GRASS) {
+          gx++;
+          continue;
+        }
+        const startX = gx;
+        while (gx < GRID_W && this.getTile(stage, gx, gy) === TILE.GRASS) {
+          gx++;
+        }
+        const endX = gx - 1;
+        this.drawGrassCapRun(ctx, startX, endX, gy, s, pal);
+      }
+    }
+
+    // Pass 3: Crates, Spikes, Bridges
+    for (let gy = 0; gy < GRID_H; gy++) {
+      for (let gx = 0; gx < GRID_W; gx++) {
+        const tile = this.getTile(stage, gx, gy);
+        if (tile === TILE.CRATE) {
+          const crumble = crumbleMap.get(tileIndex(gx, gy));
+          this.drawCrateTile(ctx, gx * s, gy * s, s, crumble, t);
+        } else if (tile === TILE.SPIKE) {
+          this.drawSpikeTile(ctx, gx * s, gy * s, s);
+        } else if (tile === TILE.BRIDGE) {
+          this.drawBridgeTile(ctx, gx * s, gy * s, s);
+        }
+      }
+    }
+  }
+
+  private drawEarthTile(
+    ctx: CanvasRenderingContext2D,
+    gx: number,
+    gy: number,
+    s: number,
+    tile: TileId,
+    stage: StageData,
+    pal: ThemePalette,
+  ): void {
+    const x = gx * s;
+    const y = gy * s;
+    const hasL = gx === 0 ? true : this.isEarthTile(this.getTile(stage, gx - 1, gy));
+    const hasR = gx === GRID_W - 1 ? true : this.isEarthTile(this.getTile(stage, gx + 1, gy));
+    const hasU = gy > 0 && this.isEarthTile(this.getTile(stage, gx, gy - 1));
+    const hasD = gy === GRID_H - 1 ? true : this.isEarthTile(this.getTile(stage, gx, gy + 1));
+
+    const r = s * 0.24;
+    const rTL = !hasL && !hasU ? r : 0;
+    const rTR = !hasR && !hasU ? r : 0;
+    const rBR = !hasR && !hasD ? r : 0;
+    const rBL = !hasL && !hasD ? r : 0;
+
+    // For floating grass ledges without dirt below, make soil body sleek & rounded
+    const isFloatingLedge = tile === TILE.GRASS && !hasD;
+    const h = isFloatingLedge ? s * 0.72 : s + 0.6;
+    const w = s + (hasR ? 0.6 : 0);
+
+    ctx.save();
+    ctx.fillStyle = pal.soilMain;
+    this.roundedRectPath(ctx, x, y, w, h, rTL, rTR, rBR, rBL);
+    ctx.fill();
+
+    // Subtle organic pebbles inside soil (deterministic from gx, gy)
+    const hash = (gx * 73 + gy * 131) & 15;
+    ctx.fillStyle = pal.soilPebble;
+    ctx.beginPath();
+    ctx.ellipse(
+      x + s * (0.28 + (hash % 4) * 0.12),
+      y + h * 0.62,
+      s * 0.13,
+      s * 0.08,
+      0.2,
+      0,
+      Math.PI * 2,
+    );
+    ctx.fill();
+    if (!isFloatingLedge) {
+      ctx.beginPath();
+      ctx.ellipse(
+        x + s * (0.68 - (hash % 3) * 0.1),
+        y + h * 0.34,
+        s * 0.09,
+        s * 0.06,
+        -0.3,
+        0,
+        Math.PI * 2,
+      );
+      ctx.fill();
+    }
+
+    // Exposed outer borders in warm soil rim ink
+    ctx.strokeStyle = pal.soilRim;
+    ctx.lineWidth = Math.max(2, s * 0.055);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    if (!hasL) {
+      ctx.beginPath();
+      ctx.moveTo(x + 1, y + (tile === TILE.GRASS ? s * 0.28 : rTL));
+      ctx.lineTo(x + 1, y + h - rBL);
+      ctx.stroke();
+    }
+    if (!hasR) {
+      ctx.beginPath();
+      ctx.moveTo(x + s - 1, y + (tile === TILE.GRASS ? s * 0.28 : rTR));
+      ctx.lineTo(x + s - 1, y + h - rBR);
+      ctx.stroke();
+    }
+    if (!hasD) {
+      ctx.beginPath();
+      ctx.moveTo(x + rBL, y + h - 1);
+      ctx.lineTo(x + s - rBR, y + h - 1);
+      ctx.stroke();
+    }
+    // Rounded corner arcs on floating bottoms
+    if (rBL > 0) {
+      ctx.beginPath();
+      ctx.arc(x + rBL + 1, y + h - rBL - 1, rBL, Math.PI * 0.5, Math.PI);
+      ctx.stroke();
+    }
+    if (rBR > 0) {
+      ctx.beginPath();
+      ctx.arc(x + s - rBR - 1, y + h - rBR - 1, rBR, 0, Math.PI * 0.5);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  private drawGrassCapRun(
+    ctx: CanvasRenderingContext2D,
+    startX: number,
+    endX: number,
+    gy: number,
+    s: number,
+    pal: ThemePalette,
+  ): void {
+    const overhang = s * 0.08;
+    const x = startX * s - (startX === 0 ? 0 : overhang);
+    const right = (endX + 1) * s + (endX === GRID_W - 1 ? 0 : overhang);
+    const w = right - x;
+    const y = gy * s - s * 0.02;
+    const capH = s * 0.36;
+    const rad = capH * 0.48;
+
+    ctx.save();
+    // Main bright-green overhanging cap
+    ctx.fillStyle = pal.grassMain;
+    this.roundedRectPath(ctx, x, y, w, capH, rad, rad, rad, rad);
+    ctx.fill();
+
+    // Top bright highlight band
+    ctx.fillStyle = pal.grassHi;
+    this.roundedRectPath(
+      ctx,
+      x + rad * 0.45,
+      y + capH * 0.14,
+      Math.max(4, w - rad * 0.9),
+      capH * 0.34,
+      rad * 0.4,
+      rad * 0.4,
+      rad * 0.4,
+      rad * 0.4,
+    );
+    ctx.fill();
+
+    // Crisp white specular pill glint on left side
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.58)';
+    this.roundedRectPath(
+      ctx,
+      x + rad * 0.65,
+      y + capH * 0.18,
+      Math.min(s * 0.52, w * 0.28),
+      capH * 0.2,
+      capH * 0.1,
+      capH * 0.1,
+      capH * 0.1,
+      capH * 0.1,
+    );
+    ctx.fill();
+
+    // Tinted dark-green outline
+    ctx.strokeStyle = pal.grassRim;
+    ctx.lineWidth = Math.max(2, s * 0.055);
+    ctx.lineJoin = 'round';
+    this.roundedRectPath(ctx, x, y, w, capH, rad, rad, rad, rad);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawCrateTile(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    s: number,
+    crumble: CrumbleState | undefined,
+    t: number,
+  ): void {
+    ctx.save();
+    if (crumble?.state === 2) {
+      // Gone — show friendly dotted regeneration outline so kids know it pops back!
+      ctx.strokeStyle = 'rgba(122, 75, 36, 0.38)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 4]);
+      this.roundedRectPath(ctx, x + 3, y + 3, s - 6, s - 6, s * 0.16, s * 0.16, s * 0.16, s * 0.16);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    let jx = 0;
+    let jy = 0;
+    if (crumble?.state === 1) {
+      jx = Math.sin(t * 70) * s * 0.07;
+      jy = Math.cos(t * 62) * s * 0.04;
+    }
+
+    const pad = s * 0.05;
+    const rx = x + pad + jx;
+    const ry = y + pad + jy;
+    const rw = s - pad * 2;
+    const rh = s - pad * 2;
+    const rad = s * 0.16;
+
+    // Outer wooden frame
+    ctx.fillStyle = '#E0A25E';
+    this.roundedRectPath(ctx, rx, ry, rw, rh, rad, rad, rad, rad);
+    ctx.fill();
+
+    // Inner recessed wood face
+    const inset = s * 0.14;
+    ctx.fillStyle = '#C98541';
+    this.roundedRectPath(
+      ctx,
+      rx + inset,
+      ry + inset,
+      rw - inset * 2,
+      rh - inset * 2,
+      rad * 0.4,
+      rad * 0.4,
+      rad * 0.4,
+      rad * 0.4,
+    );
+    ctx.fill();
+
+    // Diagonal cross brace
+    ctx.strokeStyle = '#EBB778';
+    ctx.lineWidth = Math.max(3, s * 0.11);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(rx + inset + 2, ry + inset + 2);
+    ctx.lineTo(rx + rw - inset - 2, ry + rh - inset - 2);
+    ctx.stroke();
+
+    // Specular glint
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.fillRect(rx + s * 0.12, ry + s * 0.07, rw * 0.36, s * 0.07);
+
+    // Outline
+    ctx.strokeStyle = '#7A4B24';
+    ctx.lineWidth = Math.max(2, s * 0.055);
+    this.roundedRectPath(ctx, rx, ry, rw, rh, rad, rad, rad, rad);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawSpikeTile(ctx: CanvasRenderingContext2D, x: number, y: number, s: number): void {
+    ctx.save();
+    const baseY = y + s - s * 0.12;
+    const tipY = y + s * 0.24;
+    const count = 3;
+    const w = s / count;
+
+    // 3 plump rounded berry-purple cartoon spikes (playful, never scary)
+    for (let i = 0; i < count; i++) {
+      const sx = x + i * w;
+      const cx = sx + w * 0.5;
+      ctx.fillStyle = '#8B52B8';
+      ctx.beginPath();
+      ctx.moveTo(sx + w * 0.08, baseY);
+      ctx.quadraticCurveTo(cx, tipY - s * 0.06, sx + w * 0.92, baseY);
+      ctx.closePath();
+      ctx.fill();
+
+      // Lighter violet highlight facet
+      ctx.fillStyle = '#B77CE6';
+      ctx.beginPath();
+      ctx.moveTo(sx + w * 0.2, baseY - 2);
+      ctx.quadraticCurveTo(cx - w * 0.05, tipY + s * 0.04, cx, baseY - 2);
+      ctx.closePath();
+      ctx.fill();
+
+      // Outline
+      ctx.strokeStyle = '#4E2A6E';
+      ctx.lineWidth = Math.max(1.8, s * 0.05);
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(sx + w * 0.08, baseY);
+      ctx.quadraticCurveTo(cx, tipY - s * 0.06, sx + w * 0.92, baseY);
+      ctx.closePath();
+      ctx.stroke();
+    }
+
+    // Neat slate base bar
+    ctx.fillStyle = '#3A4352';
+    this.roundedRectPath(ctx, x + 2, baseY - s * 0.04, s - 4, s * 0.15, 4, 4, 4, 4);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawBridgeTile(ctx: CanvasRenderingContext2D, x: number, y: number, s: number): void {
+    ctx.save();
+    const h = s * 0.3;
+    const rad = h * 0.42;
+
+    // Warm wooden plank deck at top of tile (clearly one-way jump-through)
+    ctx.fillStyle = '#D99B52';
+    this.roundedRectPath(ctx, x + 1, y + 1, s - 2, h, rad, rad, rad, rad);
+    ctx.fill();
+
+    // Top highlight
+    ctx.fillStyle = '#F2C17D';
+    ctx.fillRect(x + rad, y + 3, Math.max(4, s - rad * 2), h * 0.28);
+
+    // Plank seam divider + nail dots
+    ctx.strokeStyle = '#7A4B24';
+    ctx.lineWidth = Math.max(1.8, s * 0.05);
+    this.roundedRectPath(ctx, x + 1, y + 1, s - 2, h, rad, rad, rad, rad);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(x + s * 0.5, y + 2);
+    ctx.lineTo(x + s * 0.5, y + h);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawMovers(ctx: CanvasRenderingContext2D, s: number, movers: readonly MoverState[]): void {
+    for (const m of movers) {
+      ctx.save();
+      // Subtle dotted track rail showing motion path
+      ctx.strokeStyle = 'rgba(36, 48, 63, 0.22)';
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([4, 6]);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      if (m.axis === 0) {
+        ctx.moveTo((m.gx - 1.5 + 0.5) * s, (m.gy + 0.3) * s);
+        ctx.lineTo((m.gx + 1.5 + 0.5) * s, (m.gy + 0.3) * s);
+      } else {
+        ctx.moveTo((m.gx + 0.5) * s, (m.gy - 1.5 + 0.3) * s);
+        ctx.lineTo((m.gx + 0.5) * s, (m.gy + 1.5 + 0.3) * s);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Chunky toy moving platform
+      const px = m.x * s + 1;
+      const py = m.y * s + 1;
+      const pw = s - 2;
+      const ph = s * 0.52;
+      const rad = ph * 0.42;
+
+      ctx.fillStyle = '#FF9F43';
+      this.roundedRectPath(ctx, px, py, pw, ph, rad, rad, rad, rad);
+      ctx.fill();
+
+      ctx.fillStyle = '#FFD08A';
+      this.roundedRectPath(
+        ctx,
+        px + 4,
+        py + 3,
+        pw - 8,
+        ph * 0.34,
+        rad * 0.4,
+        rad * 0.4,
+        rad * 0.4,
+        rad * 0.4,
+      );
+      ctx.fill();
+
+      ctx.strokeStyle = '#A85814';
+      ctx.lineWidth = Math.max(2, s * 0.055);
+      this.roundedRectPath(ctx, px, py, pw, ph, rad, rad, rad, rad);
+      ctx.stroke();
+
+      // Tiny direction arrow dot in center
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(px + pw * 0.5, py + ph * 0.52, s * 0.08, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  private drawEntities(
+    ctx: CanvasRenderingContext2D,
+    s: number,
+    entities: readonly EntityState[],
+    t: number,
+  ): void {
+    for (const ent of entities) {
+      const cx = (ent.x + 0.5) * s;
+      const cy = (ent.y + 0.5) * s;
+
+      switch (ent.kind) {
+        case ACTOR.SHROOM:
+          this.drawShroom(ctx, cx, (ent.y + 1) * s, s);
+          break;
+        case ACTOR.FLOWER:
+          this.drawFlower(ctx, cx, (ent.y + 1) * s, s, t + ent.gx);
+          break;
+        case ACTOR.SPRING:
+          this.drawSpring(ctx, cx, (ent.y + 1) * s, s, ent.animTicks);
+          break;
+        case ACTOR.PORTAL_A:
+          this.drawPortal(ctx, cx, cy, s, '#2E8BE6', '#8AD8FF', t);
+          break;
+        case ACTOR.PORTAL_B:
+          this.drawPortal(ctx, cx, cy, s, '#EA5B44', '#FFB385', -t * 1.1);
+          break;
+        case ACTOR.STAR:
+          if (ent.active) {
+            this.drawStar(ctx, cx, cy + Math.sin(t * 3.4 + ent.gx) * s * 0.08, s, t);
+          }
+          break;
+        case ACTOR.CHILI:
+          this.drawChili(
+            ctx,
+            cx,
+            cy + Math.sin(t * 3.8 + ent.gx) * s * 0.07,
+            s,
+            ent.active ? 1 : 0.28,
+          );
+          break;
+        case ACTOR.CROWN:
+          if (ent.active) {
+            this.drawCrown(ctx, cx, cy + Math.sin(t * 3.0) * s * 0.09, s, t);
+          }
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  private drawShroom(ctx: CanvasRenderingContext2D, cx: number, bottomY: number, s: number): void {
+    ctx.save();
+    // Cream stem
+    ctx.fillStyle = '#FFF4DE';
+    ctx.strokeStyle = '#5E3828';
+    ctx.lineWidth = Math.max(1.8, s * 0.048);
+    this.roundedRectPath(ctx, cx - s * 0.14, bottomY - s * 0.34, s * 0.28, s * 0.34, 4, 4, 3, 3);
+    ctx.fill();
+    ctx.stroke();
+
+    // Red spotted dome cap
+    ctx.fillStyle = '#EE4D3A';
+    ctx.beginPath();
+    ctx.arc(cx, bottomY - s * 0.28, s * 0.28, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    // White polka dots
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(cx - s * 0.1, bottomY - s * 0.4, s * 0.055, 0, Math.PI * 2);
+    ctx.arc(cx + s * 0.1, bottomY - s * 0.37, s * 0.045, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Cap outline
+    ctx.beginPath();
+    ctx.arc(cx, bottomY - s * 0.28, s * 0.28, Math.PI, 0);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawFlower(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    bottomY: number,
+    s: number,
+    t: number,
+  ): void {
+    ctx.save();
+    const sway = Math.sin(t * 2.6) * s * 0.04;
+    const headX = cx + sway;
+    const headY = bottomY - s * 0.34;
+
+    // Green stem
+    ctx.strokeStyle = '#2B9A4A';
+    ctx.lineWidth = Math.max(2, s * 0.055);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx, bottomY - 1);
+    ctx.quadraticCurveTo(cx + sway * 0.5, bottomY - s * 0.18, headX, headY);
+    ctx.stroke();
+
+    // 5 crisp white petals
+    ctx.fillStyle = '#FFFFFF';
+    for (let i = 0; i < 5; i++) {
+      const a = (Math.PI * 2 * i) / 5;
+      ctx.beginPath();
+      ctx.arc(
+        headX + Math.cos(a) * s * 0.085,
+        headY + Math.sin(a) * s * 0.085,
+        s * 0.065,
+        0,
+        Math.PI * 2,
+      );
+      ctx.fill();
+    }
+
+    // Sunny golden center
+    ctx.fillStyle = '#FFC933';
+    ctx.beginPath();
+    ctx.arc(headX, headY, s * 0.068, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawSpring(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    bottomY: number,
+    s: number,
+    animTicks: number,
+  ): void {
+    ctx.save();
+    // Elastic oscillation when spring fires!
+    let stretchY = 1.0;
+    if (animTicks > 0) {
+      const phase = animTicks / 16;
+      stretchY = 1.0 + Math.sin(phase * Math.PI * 2.5) * 0.32 * phase;
+    }
+
+    const baseW = s * 0.78;
+    const baseH = s * 0.16;
+    const coilBottom = bottomY - baseH + 1;
+    const coilH = s * 0.46 * stretchY;
+    const capH = s * 0.22;
+    const capY = coilBottom - coilH - capH + 2;
+    const capW = s * 0.86;
+    const ink = '#3A4352';
+
+    // Slate base
+    ctx.fillStyle = ink;
+    this.roundedRectPath(ctx, cx - baseW * 0.5, bottomY - baseH, baseW, baseH, 5, 5, 4, 4);
+    ctx.fill();
+
+    // Yellow zig-zag coil
+    const zigW = s * 0.26;
+    const pts: ReadonlyArray<[number, number]> = [
+      [cx - zigW, coilBottom],
+      [cx + zigW, coilBottom - coilH * 0.33],
+      [cx - zigW, coilBottom - coilH * 0.66],
+      [cx + zigW, coilBottom - coilH],
+    ];
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    // Dark outline behind coil
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(5.5, s * 0.18);
+    ctx.beginPath();
+    pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+    ctx.stroke();
+
+    // Bright yellow coil fill
+    ctx.strokeStyle = '#F7C62E';
+    ctx.lineWidth = Math.max(3.2, s * 0.11);
+    ctx.beginPath();
+    pts.forEach(([px, py], i) => (i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py)));
+    ctx.stroke();
+
+    // Chunky red bumper top cap
+    ctx.fillStyle = '#EE4D3A';
+    ctx.strokeStyle = '#8C2318';
+    ctx.lineWidth = Math.max(2, s * 0.055);
+    this.roundedRectPath(ctx, cx - capW * 0.5, capY, capW, capH, capH * 0.48, capH * 0.48, capH * 0.4, capH * 0.4);
+    ctx.fill();
+    ctx.stroke();
+
+    // Glossy white specular pill on bumper
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
+    this.roundedRectPath(
+      ctx,
+      cx - capW * 0.34,
+      capY + capH * 0.18,
+      capW * 0.44,
+      capH * 0.25,
+      capH * 0.12,
+      capH * 0.12,
+      capH * 0.12,
+      capH * 0.12,
+    );
+    ctx.fill();
+
+    // 3 crisp white radial bounce-pop lines during spring fire!
+    if (animTicks > 4) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.lineWidth = Math.max(2, s * 0.055);
+      const popOffsets: ReadonlyArray<[number, number, number, number]> = [
+        [-0.36, -0.14, -0.52, -0.32],
+        [0, -0.22, 0, -0.44],
+        [0.36, -0.14, 0.52, -0.32],
+      ];
+      for (const [x1, y1, x2, y2] of popOffsets) {
+        ctx.beginPath();
+        ctx.moveTo(cx + x1 * s, capY + y1 * s);
+        ctx.lineTo(cx + x2 * s, capY + y2 * s);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawCrown(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    s: number,
+    t: number,
+  ): void {
+    ctx.save();
+    // Soft warm golden glow halo
+    const glowR = s * (0.76 + 0.06 * Math.sin(t * 4));
+    const glow = ctx.createRadialGradient(cx, cy, s * 0.1, cx, cy, glowR);
+    glow.addColorStop(0, 'rgba(255, 214, 68, 0.58)');
+    glow.addColorStop(1, 'rgba(255, 214, 68, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(cx, cy, glowR, 0, Math.PI * 2);
+    ctx.fill();
+
+    const w = s * 0.84;
+    const h = s * 0.58;
+    const left = cx - w * 0.5;
+    const right = cx + w * 0.5;
+    const top = cy - h * 0.45;
+    const bot = cy + h * 0.48;
+
+    // 3-point chunky golden crown body
+    ctx.fillStyle = '#FFC933';
+    ctx.strokeStyle = '#995E0E';
+    ctx.lineWidth = Math.max(2, s * 0.055);
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(left + w * 0.08, bot);
+    ctx.lineTo(left, top + h * 0.12);
+    ctx.lineTo(left + w * 0.27, top + h * 0.48);
+    ctx.lineTo(cx, top);
+    ctx.lineTo(right - w * 0.27, top + h * 0.48);
+    ctx.lineTo(right, top + h * 0.12);
+    ctx.lineTo(right - w * 0.08, bot);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Crown bottom band
+    ctx.fillStyle = '#F2AA1D';
+    ctx.fillRect(left + w * 0.1, bot - h * 0.2, w * 0.8, h * 0.16);
+
+    // Tip pearls
+    ctx.fillStyle = '#FFF5B8';
+    const tips: ReadonlyArray<[number, number]> = [
+      [left, top + h * 0.12],
+      [cx, top],
+      [right, top + h * 0.12],
+    ];
+    for (const [tx, ty] of tips) {
+      ctx.beginPath();
+      ctx.arc(tx, ty, s * 0.065, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Center ruby diamond
+    ctx.fillStyle = '#EA483A';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - h * 0.06);
+    ctx.lineTo(cx + s * 0.09, cy + h * 0.1);
+    ctx.lineTo(cx, cy + h * 0.26);
+    ctx.lineTo(cx - s * 0.09, cy + h * 0.1);
+    ctx.closePath();
+    ctx.fill();
+
+    // Side cyan gems
+    ctx.fillStyle = '#45C8F5';
+    ctx.beginPath();
+    ctx.arc(cx - w * 0.25, cy + h * 0.14, s * 0.065, 0, Math.PI * 2);
+    ctx.arc(cx + w * 0.25, cy + h * 0.14, s * 0.065, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Twinkling 4-point white sparkles around crown
+    this.drawSparkle4(ctx, cx - w * 0.56, cy - h * 0.28, s * 0.13 * (0.7 + 0.3 * Math.sin(t * 5)), '#FFFFFF');
+    this.drawSparkle4(ctx, cx + w * 0.55, cy - h * 0.36, s * 0.11 * (0.7 + 0.3 * Math.cos(t * 5.6)), '#FFF9D6');
+    ctx.restore();
+  }
+
+  private drawStar(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    s: number,
+    t: number,
+  ): void {
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(Math.sin(t * 2.5) * 0.12);
+    const outer = s * 0.38;
+    const inner = s * 0.19;
+
+    ctx.fillStyle = '#FFD43B';
+    ctx.strokeStyle = '#B06A0C';
+    ctx.lineWidth = Math.max(2, s * 0.055);
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? outer : inner;
+      const a = -Math.PI / 2 + (Math.PI * i) / 5;
+      const px = Math.cos(a) * r;
+      const py = Math.sin(a) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Specular dot
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.beginPath();
+    ctx.arc(-s * 0.07, -s * 0.08, s * 0.06, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawChili(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    s: number,
+    alpha: number,
+  ): void {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(cx, cy);
+
+    // Curved bright-red chili pepper
+    ctx.fillStyle = '#F04438';
+    ctx.strokeStyle = '#8C1D18';
+    ctx.lineWidth = Math.max(2, s * 0.055);
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(s * 0.14, -s * 0.24);
+    ctx.quadraticCurveTo(s * 0.34, s * 0.08, -s * 0.28, s * 0.28);
+    ctx.quadraticCurveTo(-s * 0.06, s * 0.04, -s * 0.06, -s * 0.22);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Glossy highlight curve
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.lineWidth = Math.max(2, s * 0.05);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(s * 0.12, -s * 0.1);
+    ctx.quadraticCurveTo(s * 0.14, s * 0.04, -s * 0.05, s * 0.14);
+    ctx.stroke();
+
+    // Green stem cap
+    ctx.fillStyle = '#39C05E';
+    ctx.strokeStyle = '#1E7037';
+    ctx.lineWidth = Math.max(1.8, s * 0.048);
+    ctx.beginPath();
+    ctx.arc(s * 0.05, -s * 0.23, s * 0.11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(s * 0.08, -s * 0.32);
+    ctx.quadraticCurveTo(s * 0.18, -s * 0.42, s * 0.24, -s * 0.36);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawPortal(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    s: number,
+    outerColor: string,
+    innerColor: string,
+    t: number,
+  ): void {
+    ctx.save();
+    ctx.translate(cx, cy);
+    const rx = s * 0.36;
+    const ry = s * 0.46;
+
+    // Soft outer glow
+    ctx.fillStyle = outerColor;
+    ctx.globalAlpha = 0.24;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx * 1.25, ry * 1.18, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    // Outer ring
+    ctx.fillStyle = outerColor;
+    ctx.strokeStyle = '#24303F';
+    ctx.lineWidth = Math.max(2, s * 0.055);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner bright core
+    ctx.fillStyle = innerColor;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx * 0.68, ry * 0.72, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rotating swirl arcs
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = Math.max(2, s * 0.06);
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 2; i++) {
+      const a = t * 3.4 + i * Math.PI;
+      ctx.beginPath();
+      ctx.arc(0, 0, rx * 0.46, a, a + Math.PI * 0.7);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawTrail(ctx: CanvasRenderingContext2D, s: number, player: PlayerState): void {
+    const pts = player.trail;
+    if (pts.length === 0) return;
+
+    ctx.save();
+    const len = pts.length;
+    for (let i = 0; i < len; i++) {
+      const pt = pts[i];
+      if (!pt) continue;
+      // Newer points are typically at the end or start depending on core ordering;
+      // use pt.age if available so newer dots are bigger & brighter.
+      const freshness = Math.max(0.15, Math.min(1, 1 - pt.age / 22));
+      const radius = (2.1 + freshness * 3.5) * (s / 44);
+      const isGold = i % 2 === 1;
+
+      ctx.globalAlpha = 0.2 + freshness * 0.75;
+      ctx.fillStyle = isGold ? '#FFD644' : '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(pt.x * s, pt.y * s, radius, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Tiny crisp white core on gold dots
+      if (isGold) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+        ctx.beginPath();
+        ctx.arc(pt.x * s - radius * 0.25, pt.y * s - radius * 0.25, radius * 0.35, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawFrog(
+    ctx: CanvasRenderingContext2D,
+    s: number,
+    p: PlayerState,
+    crown: EntityState | undefined,
+    t: number,
+  ): void {
+    ctx.save();
+    // PlayerState.x,y is 1x1 tile top-left; feet sit on (p.y + 1.0) * s, center at (p.x + 0.5) * s
+    const cx = (p.x + 0.5) * s;
+    const bottomY = (p.y + 1.0) * s;
+
+    const isP2 = p.id === 1;
+    const bodyColor = isP2 ? '#29B6C9' : '#39C05E';
+    const bodyHi = isP2 ? '#59D5E6' : '#63DD80';
+    const bellyColor = isP2 ? '#FFF8DE' : '#FFF6D6';
+    const inkColor = isP2 ? '#144A54' : '#1B4332';
+
+    // Speed-burst golden wind lines behind frog
+    if (p.speedTicks > 0) {
+      ctx.strokeStyle = 'rgba(255, 214, 68, 0.85)';
+      ctx.lineWidth = Math.max(2, s * 0.06);
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 3; i++) {
+        const ly = bottomY - s * (0.25 + i * 0.22);
+        const lx = cx - p.facing * s * (0.45 + ((t * 14 + i * 0.3) % 0.4));
+        ctx.beginPath();
+        ctx.moveTo(lx, ly);
+        ctx.lineTo(lx - p.facing * s * 0.36, ly);
+        ctx.stroke();
+      }
+    }
+
+    ctx.translate(cx, bottomY);
+
+    // Subtle airborne directional lean (joyful superhero leap like north_star_mockup.png!)
+    if (!p.grounded) {
+      const lean = Math.max(-0.28, Math.min(0.28, p.vx * 0.045));
+      ctx.rotate(lean);
+    }
+
+    // Bottom-center squash and stretch
+    ctx.scale(p.squashX * p.facing, p.squashY);
+
+    const lw = Math.max(2, s * 0.055);
+    ctx.strokeStyle = inkColor;
+    ctx.lineWidth = lw;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const airStretch = !p.grounded;
+    const walkPhase = p.grounded && Math.abs(p.vx) > 0.25 ? Math.sin(t * 18) : 0;
+
+    // Back leg + kicking webbed foot
+    ctx.fillStyle = bodyColor;
+    ctx.beginPath();
+    if (airStretch) {
+      ctx.moveTo(-s * 0.2, -s * 0.24);
+      ctx.lineTo(-s * 0.44, -s * 0.02);
+      ctx.lineTo(-s * 0.34, s * 0.06);
+      ctx.lineTo(-s * 0.14, -s * 0.14);
+    } else {
+      ctx.ellipse(-s * 0.24 + walkPhase * s * 0.06, -s * 0.12, s * 0.16, s * 0.11, -0.2, 0, Math.PI * 2);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Main plump frog torso
+    ctx.fillStyle = bodyColor;
+    ctx.beginPath();
+    ctx.ellipse(0, -s * 0.38, s * 0.36, s * 0.33, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Soft top highlight on frog back
+    ctx.fillStyle = bodyHi;
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.05, -s * 0.54, s * 0.22, s * 0.11, -0.15, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Cream belly patch
+    ctx.fillStyle = bellyColor;
+    ctx.beginPath();
+    ctx.ellipse(s * 0.08, -s * 0.33, s * 0.22, s * 0.19, 0.1, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Torso ink outline
+    ctx.beginPath();
+    ctx.ellipse(0, -s * 0.38, s * 0.36, s * 0.33, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Front reaching joyful arm (stretches forward mid-jump!)
+    ctx.fillStyle = bodyColor;
+    ctx.beginPath();
+    if (airStretch) {
+      ctx.ellipse(s * 0.34, -s * 0.44, s * 0.14, s * 0.075, -0.35, 0, Math.PI * 2);
+    } else {
+      ctx.ellipse(s * 0.22 - walkPhase * s * 0.05, -s * 0.12, s * 0.14, s * 0.095, 0.15, 0, Math.PI * 2);
+    }
+    ctx.fill();
+    ctx.stroke();
+
+    // Perched glossy white eyes on top of head
+    const eyeY = -s * 0.68;
+    const eyes: ReadonlyArray<[number, number]> = [
+      [-s * 0.11, eyeY],
+      [s * 0.15, eyeY],
+    ];
+    // Eye tracking direction (toward crown or velocity)
+    let lookX = 0.03;
+    let lookY = p.vy < -1 ? -0.025 : p.vy > 2 ? 0.025 : 0;
+    if (crown && Math.abs(p.vx) < 0.2 && p.grounded) {
+      const dx = (crown.x - p.x) * p.facing;
+      const dy = crown.y - p.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      lookX = (dx / dist) * 0.04;
+      lookY = (dy / dist) * 0.035;
+    }
+
+    for (const [ex, ey] of eyes) {
+      // Green eye socket bump
+      ctx.fillStyle = bodyColor;
+      ctx.beginPath();
+      ctx.arc(ex, ey, s * 0.155, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Glossy white sclera
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(ex + s * 0.01, ey, s * 0.115, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Dark pupil
+      ctx.fillStyle = '#1B2A38';
+      ctx.beginPath();
+      ctx.arc(ex + s * (0.02 + lookX), ey + s * lookY, s * 0.058, 0, Math.PI * 2);
+      ctx.fill();
+
+      // White specular glint dot
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(ex - s * 0.015, ey - s * 0.035, s * 0.028, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // P2 Sibling Frog tiny golden star forehead badge (colorblind-friendly!)
+    if (isP2) {
+      this.drawSparkle4(ctx, s * 0.02, -s * 0.57, s * 0.1, '#FFD43B');
+    }
+
+    // Rosy cheek blush
+    ctx.fillStyle = 'rgba(255, 128, 144, 0.48)';
+    ctx.beginPath();
+    ctx.ellipse(s * 0.2, -s * 0.44, s * 0.055, s * 0.035, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Expressive mouth (joyful open grin mid-air / speed, cozy smile on ground)
+    ctx.strokeStyle = inkColor;
+    ctx.lineWidth = Math.max(1.8, s * 0.045);
+    if (airStretch || p.speedTicks > 0) {
+      ctx.fillStyle = '#EA5B6E';
+      ctx.beginPath();
+      ctx.arc(s * 0.1, -s * 0.46, s * 0.1, 0, Math.PI);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.beginPath();
+      ctx.arc(s * 0.09, -s * 0.49, s * 0.11, 0.15 * Math.PI, 0.85 * Math.PI);
+      ctx.stroke();
+    }
+
+    // Playful cyan respawn bubble
+    if (p.respawnTicks > 0) {
+      ctx.fillStyle = 'rgba(138, 224, 255, 0.35)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, -s * 0.42, s * 0.58, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  private drawParticles(ctx: CanvasRenderingContext2D, s: number): void {
+    ctx.save();
+    for (const p of this.particles) {
+      const progress = p.life / p.maxLife;
+      const alpha = Math.max(0, 1 - progress);
+      const px = p.x * s;
+      const py = p.y * s;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      if (p.style === 'confetti') {
+        ctx.translate(px, py);
+        ctx.rotate(p.angle);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(-p.size * s * 0.5, -p.size * s * 0.3, p.size * s, p.size * s * 0.58);
+      } else if (p.style === 'spark') {
+        this.drawSparkle4(ctx, px, py, p.size * s * (1 - progress * 0.4), p.color);
+      } else if (p.style === 'dust') {
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(px, py, p.size * s * (0.7 + progress * 0.7), 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.style === 'ring') {
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = Math.max(2, s * 0.07 * alpha);
+        ctx.beginPath();
+        ctx.arc(px, py, (p.size + progress * 0.9) * s, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (p.style === 'bubble') {
+        ctx.fillStyle = 'rgba(156, 235, 255, 0.42)';
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(px, py, p.size * s, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else if (p.style === 'boingLine' || p.style === 'streak') {
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = Math.max(2.4, s * 0.065);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px + Math.cos(p.angle) * p.size * s, py + Math.sin(p.angle) * p.size * s);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  private drawEditOverlay(
+    ctx: CanvasRenderingContext2D,
+    s: number,
+    stage: StageData,
+    hoverCell: { gx: number; gy: number } | null,
+    tool: StampTool,
+    pal: ThemePalette,
+    t: number,
+  ): void {
+    ctx.save();
+    // Crisp soft dotted 16x10 grid
+    ctx.strokeStyle = pal.isNight ? 'rgba(255, 255, 255, 0.16)' : 'rgba(36, 48, 63, 0.14)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 4]);
+    for (let x = 0; x <= GRID_W; x++) {
+      ctx.beginPath();
+      ctx.moveTo(x * s + 0.5, 0);
+      ctx.lineTo(x * s + 0.5, GRID_H * s);
+      ctx.stroke();
+    }
+    for (let y = 0; y <= GRID_H; y++) {
+      ctx.beginPath();
+      ctx.moveTo(0, y * s + 0.5);
+      ctx.lineTo(GRID_W * s, y * s + 0.5);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+
+    // Show subtle spawn indicators for Frog1 / Frog2 in Edit mode
+    for (const a of stage.actors) {
+      if (a.kind === ACTOR.FROG1 || (a.kind === ACTOR.FROG2 && stage.twoPlayer)) {
+        ctx.strokeStyle = a.kind === ACTOR.FROG1 ? '#39C05E' : '#29B6C9';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([4, 3]);
+        this.roundedRectPath(ctx, a.gx * s + 2, a.gy * s + 2, s - 4, s - 4, 6, 6, 6, 6);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    }
+
+    // Hover cell ghost preview
+    if (hoverCell) {
+      const hx = hoverCell.gx * s;
+      const hy = hoverCell.gy * s;
+      if (tool.kind === 'eraser') {
+        ctx.fillStyle = 'rgba(234, 91, 68, 0.22)';
+        ctx.strokeStyle = '#EA5B44';
+        ctx.lineWidth = 2.5;
+        this.roundedRectPath(ctx, hx + 2, hy + 2, s - 4, s - 4, 8, 8, 8, 8);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+        ctx.strokeStyle = '#F5B623';
+        ctx.lineWidth = 2.5;
+        this.roundedRectPath(ctx, hx + 2, hy + 2, s - 4, s - 4, 8, 8, 8, 8);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.globalAlpha = 0.65;
+        if (tool.kind === 'tile') {
+          if (tool.tile === TILE.GRASS || tool.tile === TILE.DIRT) {
+            ctx.fillStyle = pal.soilMain;
+            this.roundedRectPath(ctx, hx + 3, hy + 3, s - 6, s - 6, 6, 6, 6, 6);
+            ctx.fill();
+            if (tool.tile === TILE.GRASS) {
+              ctx.fillStyle = pal.grassMain;
+              this.roundedRectPath(ctx, hx + 2, hy + 2, s - 4, s * 0.34, 6, 6, 6, 6);
+              ctx.fill();
+            }
+          } else if (tool.tile === TILE.CRATE) {
+            this.drawCrateTile(ctx, hx, hy, s, undefined, t);
+          } else if (tool.tile === TILE.SPIKE) {
+            this.drawSpikeTile(ctx, hx, hy, s);
+          } else if (tool.tile === TILE.BRIDGE) {
+            this.drawBridgeTile(ctx, hx, hy, s);
+          } else if (tool.tile === TILE.MOVER_H || tool.tile === TILE.MOVER_V) {
+            this.drawMovers(ctx, s, [
+              {
+                gx: hoverCell.gx,
+                gy: hoverCell.gy,
+                axis: tool.tile === TILE.MOVER_H ? 0 : 1,
+                x: hoverCell.gx,
+                y: hoverCell.gy,
+                prevX: hoverCell.gx,
+                prevY: hoverCell.gy,
+                phase: 0,
+              },
+            ]);
+          }
+        } else {
+          const cx = (hoverCell.gx + 0.5) * s;
+          const cy = (hoverCell.gy + 0.5) * s;
+          if (tool.actor === ACTOR.SPRING) this.drawSpring(ctx, cx, (hoverCell.gy + 1) * s, s, 0);
+          else if (tool.actor === ACTOR.CROWN) this.drawCrown(ctx, cx, cy, s, t);
+          else if (tool.actor === ACTOR.STAR) this.drawStar(ctx, cx, cy, s, t);
+          else if (tool.actor === ACTOR.CHILI) this.drawChili(ctx, cx, cy, s, 1);
+          else if (tool.actor === ACTOR.PORTAL_A) this.drawPortal(ctx, cx, cy, s, '#2E8BE6', '#8AD8FF', t);
+          else if (tool.actor === ACTOR.PORTAL_B) this.drawPortal(ctx, cx, cy, s, '#EA5B44', '#FFB385', t);
+          else if (tool.actor === ACTOR.SHROOM) this.drawShroom(ctx, cx, (hoverCell.gy + 1) * s, s);
+          else if (tool.actor === ACTOR.FLOWER) this.drawFlower(ctx, cx, (hoverCell.gy + 1) * s, s, t);
+          else if (tool.actor === ACTOR.FROG1 || tool.actor === ACTOR.FROG2) {
+            ctx.fillStyle = tool.actor === ACTOR.FROG1 ? '#39C05E' : '#29B6C9';
+            ctx.beginPath();
+            ctx.arc(cx, cy + s * 0.08, s * 0.34, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawSparkle4(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    r: number,
+    color: string,
+  ): void {
+    ctx.save();
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r);
+    ctx.quadraticCurveTo(cx, cy, cx + r, cy);
+    ctx.quadraticCurveTo(cx, cy, cx, cy + r);
+    ctx.quadraticCurveTo(cx, cy, cx - r, cy);
+    ctx.quadraticCurveTo(cx, cy, cx, cy - r);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private roundedRectPath(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    rTL: number,
+    rTR: number,
+    rBR: number,
+    rBL: number,
+  ): void {
+    ctx.beginPath();
+    ctx.moveTo(x + rTL, y);
+    ctx.lineTo(x + w - rTR, y);
+    if (rTR > 0) ctx.quadraticCurveTo(x + w, y, x + w, y + rTR);
+    ctx.lineTo(x + w, y + h - rBR);
+    if (rBR > 0) ctx.quadraticCurveTo(x + w, y + h, x + w - rBR, y + h);
+    ctx.lineTo(x + rBL, y + h);
+    if (rBL > 0) ctx.quadraticCurveTo(x, y + h, x, y + h - rBL);
+    ctx.lineTo(x, y + rTL);
+    if (rTL > 0) ctx.quadraticCurveTo(x, y, x + rTL, y);
+    ctx.closePath();
+  }
+}
