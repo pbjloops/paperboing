@@ -557,6 +557,181 @@
   }
 }
 
+/* Phone Pocket 2P Tag-Team Frog Swap Button & Active-Player Color Coding */
+.touch-pocket-swap {
+  width: 60px;
+  height: 60px;
+  border-radius: 18px;
+  border: 2.5px solid #39c05e;
+  background: linear-gradient(180deg, #ffffff 0%, #eafcef 100%);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.92),
+    0 4px 0 #269948,
+    0 6px 12px rgba(36, 48, 63, 0.14);
+  color: #24303f;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.touch-pocket-swap:active {
+  transform: translateY(2px) scale(0.95);
+}
+
+.touch-swap-frog {
+  width: 38px;
+  height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.touch-swap-frog svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.touch-swap-tag {
+  position: absolute;
+  top: -7px;
+  left: -6px;
+  min-width: 22px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #30c567;
+  border: 2px solid #ffffff;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 900;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 4px rgba(36, 48, 63, 0.2);
+  pointer-events: none;
+}
+
+.touch-swap-arrows {
+  position: absolute;
+  bottom: -6px;
+  right: -6px;
+  width: 21px;
+  height: 21px;
+  border-radius: 999px;
+  background: #fffbf2;
+  border: 2px solid #e5dac7;
+  color: #24303f;
+  font-size: 11px;
+  font-weight: 900;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 4px rgba(36, 48, 63, 0.18);
+  pointer-events: none;
+}
+
+/* Active P1 (Green) trim on 2P stages in Pocket Mode */
+.touch-overlay.is-pocket-coop:not(.is-pocket-p2) .touch-dpad-p1 {
+  background: rgba(235, 252, 240, 0.92);
+  border-color: rgba(57, 192, 94, 0.85);
+}
+
+/* Active P2 (Teal) trim & Teal Jump when swapped to Frog 2 */
+.touch-overlay.is-pocket-p2 .touch-dpad-p1 {
+  background: rgba(232, 250, 253, 0.92);
+  border-color: rgba(41, 182, 201, 0.88);
+}
+
+.touch-overlay.is-pocket-p2 .touch-dir-p1 {
+  border-color: rgba(41, 182, 201, 0.78);
+}
+
+.touch-overlay.is-pocket-p2 .touch-jump-p1 {
+  background: linear-gradient(
+    180deg,
+    rgba(90, 214, 230, 0.98) 0%,
+    rgba(41, 182, 201, 0.96) 100%
+  );
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.6),
+    0 3px 0 rgba(20, 118, 134, 0.92),
+    0 6px 12px rgba(20, 118, 134, 0.2);
+}
+
+.touch-overlay.is-pocket-p2 .touch-jump-p1.is-pressed {
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.52),
+    0 1px 0 rgba(20, 118, 134, 0.95),
+    0 2px 6px rgba(20, 118, 134, 0.22);
+}
+
+.touch-overlay.is-pocket-p2 .touch-pocket-swap {
+  border-color: #29b6c9;
+  background: linear-gradient(180deg, #ffffff 0%, #e4f8fb 100%);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.92),
+    0 4px 0 #1b8c9c,
+    0 6px 12px rgba(36, 48, 63, 0.14);
+}
+
+.touch-overlay.is-pocket-p2 .touch-swap-tag {
+  background: #29b6c9;
+}
+
+/* Portrait 2P sizing so D-pad + Frog Swap + Jump breathe nicely on 375-430px */
+.studio-board.is-phone-portrait .touch-overlay.is-pocket-coop .touch-dir {
+  width: 60px;
+  height: 60px;
+  border-radius: 16px;
+}
+
+.studio-board.is-phone-portrait .touch-overlay.is-pocket-coop .touch-jump {
+  width: 76px;
+  height: 76px;
+}
+
+@media (max-height: 700px) {
+  .studio-board.is-phone-portrait .touch-overlay.is-pocket-coop .touch-dir {
+    width: 54px;
+    height: 54px;
+    border-radius: 14px;
+  }
+
+  .studio-board.is-phone-portrait .touch-overlay.is-pocket-coop .touch-jump {
+    width: 66px;
+    height: 66px;
+  }
+
+  .studio-board.is-phone-portrait .touch-pocket-swap {
+    width: 54px;
+    height: 54px;
+    border-radius: 16px;
+  }
+}
+
+/* Landscape Handheld: Frog Swap sits cleanly above Jump in the right rail */
+.studio-board.is-phone-landscape .touch-pocket-swap {
+  position: absolute;
+  right: 24px;
+  bottom: 92px;
+  width: 56px;
+  height: 56px;
+  border-radius: 17px;
+}
+
+@media (max-width: 720px) {
+  .studio-board.is-phone-landscape .touch-pocket-swap {
+    right: 21px;
+    bottom: 84px;
+    width: 52px;
+    height: 52px;
+    border-radius: 15px;
+  }
+}
+
 @media print {
   .touch-overlay,
   .portrait-guard {

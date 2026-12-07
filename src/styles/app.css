@@ -57,6 +57,7 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
+  background-color: var(--oak-base);
   font-family: var(--font-ui);
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
@@ -3626,6 +3627,11 @@ body {
  * ========================================================================= */
 
 .studio-desk.is-phone-pocket {
+  position: fixed;
+  top: var(--vv-top, 0px);
+  left: var(--vv-left, 0px);
+  width: var(--vv-width, 100vw);
+  height: var(--vv-height, 100dvh);
   padding:
     max(6px, env(safe-area-inset-top))
     max(6px, env(safe-area-inset-right))

@@ -170,6 +170,7 @@ export type StringKey =
   | 'pocketMenu'
   | 'pocketRulesTitle'
   | 'tabletStudioHint'
+  | 'switchFrog'
   | 'cardAdj_0'
   | 'cardAdj_1'
   | 'cardAdj_2'
@@ -372,6 +373,7 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     pocketMenu: 'Menu',
     pocketRulesTitle: 'Stage Rules',
     tabletStudioHint: 'Build on tablet or laptop',
+    switchFrog: 'Switch Frog',
     cardAdj_0: 'Bouncy',
     cardAdj_1: 'Turbo',
     cardAdj_2: 'Magic',
@@ -573,6 +575,7 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     pocketMenu: 'Menü',
     pocketRulesTitle: 'Spiel-Regeln',
     tabletStudioHint: 'Bauen auf Tablet / Laptop',
+    switchFrog: 'Frosch wechseln',
     cardAdj_0: 'Hüpf',
     cardAdj_1: 'Turbo',
     cardAdj_2: 'Zauber',

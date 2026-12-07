@@ -1041,10 +1041,17 @@ describe('iPad Gesture Guards, Portrait Guard & touch.css Contracts', () => {
     expect(isPhonePocketViewport(1180, 820)).toBe(false);
     expect(isPhonePocketViewport(1280, 720)).toBe(false);
 
-    // TouchControls in phonePocket auto-enables on non-coarse viewports and keeps 1P layout for 2P stages
+    // TouchControls in phonePocket auto-enables on non-coarse viewports and provides 2P Tag-Team Frog Swap
     activeEnv = installMockBrowser({ coarse: false, maxTouchPoints: 0, innerWidth: 390, innerHeight: 844 });
     const host = new MockElement('div');
-    const tc = new TouchControls(host as unknown as HTMLElement, { onChange: () => {} });
+    let lastP1 = 0;
+    let lastP2 = 0;
+    const tc = new TouchControls(host as unknown as HTMLElement, {
+      onChange: (p1, p2) => {
+        lastP1 = p1;
+        lastP2 = p2;
+      },
+    });
     tc.setVisible(true);
     tc.setTwoPlayer(true);
     expect(tc.isDockVisible()).toBe(false);
@@ -1053,7 +1060,37 @@ describe('iPad Gesture Guards, Portrait Guard & touch.css Contracts', () => {
     expect(tc.isEnabled()).toBe(true);
     expect(tc.isDockVisible()).toBe(true);
     const overlay = host.findByTestId('touch-overlay')!;
+    const swapBtn = host.findByTestId('touch-pocket-swap')!;
+    const p1Right = host.findByTestId('touch-p1-right')!;
+    const p1Jump = host.findByTestId('touch-p1-jump')!;
     expect(overlay.classList.contains('is-two-player')).toBe(false);
+    expect(overlay.classList.contains('is-pocket-coop')).toBe(true);
+    expect(swapBtn.classList.contains('is-hidden')).toBe(false);
+    expect(swapBtn.getAttribute('data-active-player')).toBe('0');
+
+    // Holding Right initially drives P1
+    p1Right.dispatch('pointerdown', { pointerId: 1, pointerType: 'touch', preventDefault() {}, stopPropagation() {} });
+    expect(lastP1).toBe(INPUT.RIGHT);
+    expect(lastP2).toBe(0);
+
+    // Tapping Swap clears P1 cleanly and switches controls to P2
+    swapBtn.dispatch('click', { stopPropagation() {} });
+    expect(lastP1).toBe(0);
+    expect(lastP2).toBe(0);
+    expect(tc.getPocketActivePlayer()).toBe(1);
+    expect(overlay.classList.contains('is-pocket-p2')).toBe(true);
+    expect(swapBtn.getAttribute('data-active-player')).toBe('1');
+
+    // Now D-pad + Jump drive P2!
+    p1Right.dispatch('pointerdown', { pointerId: 2, pointerType: 'touch', preventDefault() {}, stopPropagation() {} });
+    p1Jump.dispatch('pointerdown', { pointerId: 3, pointerType: 'touch', preventDefault() {}, stopPropagation() {} });
+    expect(lastP1).toBe(0);
+    expect(lastP2).toBe(INPUT.RIGHT | INPUT.JUMP);
+
+    // Switching to a 1P stage hides Swap and resets active player to P1
+    tc.setTwoPlayer(false);
+    expect(tc.getPocketActivePlayer()).toBe(0);
+    expect(swapBtn.classList.contains('is-hidden')).toBe(true);
 
     tc.setPhonePocket(false);
     expect(tc.isDockVisible()).toBe(false);

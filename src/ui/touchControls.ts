@@ -34,6 +34,7 @@ export interface TouchGamepadMask {
 
 export interface TouchControlsOptions {
   onChange: (p1Bits: number, p2Bits: number) => void;
+  onPocketPlayerChange?: (activePlayer: 0 | 1) => void;
 }
 
 interface ButtonSpec {
@@ -68,6 +69,32 @@ const SVG_CHEVRON_RIGHT =
 const SVG_CHEVRON_UP =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true" focusable="false">' +
   '<path d="M7.5 20.5 L16 10 L24.5 20.5 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>' +
+  '</svg>';
+
+const SVG_FROG_P1 =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
+  '<circle cx="15" cy="17" r="6.2" fill="#39C05E" stroke="#1B4332" stroke-width="2.6"/>' +
+  '<circle cx="33" cy="17" r="6.2" fill="#39C05E" stroke="#1B4332" stroke-width="2.6"/>' +
+  '<ellipse cx="24" cy="28" rx="15" ry="11.5" fill="#39C05E" stroke="#1B4332" stroke-width="2.6"/>' +
+  '<ellipse cx="24" cy="32" rx="10.2" ry="5.6" fill="#FFF6D6"/>' +
+  '<circle cx="15" cy="17" r="3.5" fill="#FFFFFF"/>' +
+  '<circle cx="33" cy="17" r="3.5" fill="#FFFFFF"/>' +
+  '<circle cx="15.8" cy="17.2" r="2" fill="#1B4332"/>' +
+  '<circle cx="32.2" cy="17.2" r="2" fill="#1B4332"/>' +
+  '<path d="M17.5 29C19.6 32 28.4 32 30.5 29" stroke="#1B4332" stroke-width="2.5"/>' +
+  '</svg>';
+
+const SVG_FROG_P2 =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' +
+  '<circle cx="15" cy="17" r="6.2" fill="#29B6C9" stroke="#144A54" stroke-width="2.6"/>' +
+  '<circle cx="33" cy="17" r="6.2" fill="#29B6C9" stroke="#144A54" stroke-width="2.6"/>' +
+  '<ellipse cx="24" cy="28" rx="15" ry="11.5" fill="#29B6C9" stroke="#144A54" stroke-width="2.6"/>' +
+  '<ellipse cx="24" cy="32" rx="10.2" ry="5.6" fill="#FFF8DE"/>' +
+  '<circle cx="15" cy="17" r="3.5" fill="#FFFFFF"/>' +
+  '<circle cx="33" cy="17" r="3.5" fill="#FFFFFF"/>' +
+  '<circle cx="15.8" cy="17.2" r="2" fill="#144A54"/>' +
+  '<circle cx="32.2" cy="17.2" r="2" fill="#144A54"/>' +
+  '<path d="M17.5 29C19.6 32 28.4 32 30.5 29" stroke="#144A54" stroke-width="2.5"/>' +
   '</svg>';
 
 const P1_DIR_SPECS: readonly [ButtonSpec, ButtonSpec] = [
@@ -180,6 +207,9 @@ export class TouchControls {
   private readonly overlayEl: HTMLDivElement;
   private clusterP1El!: HTMLDivElement;
   private clusterP2El!: HTMLDivElement;
+  private swapBtnEl!: HTMLButtonElement;
+  private swapIconEl!: HTMLSpanElement;
+  private swapTagEl!: HTMLSpanElement;
   private readonly buttons: HTMLButtonElement[] = [];
   private readonly btnMeta = new Map<HTMLElement, { player: 0 | 1; bit: number; isDirection: boolean }>();
   private readonly dpadMeta = new Map<
@@ -193,6 +223,7 @@ export class TouchControls {
   private visible = false;
   private twoPlayer = false;
   private phonePocket = false;
+  private pocketActivePlayer: 0 | 1 = 0;
   private p1HasPad = false;
   private p2HasPad = false;
   private lastP1 = 0;
@@ -203,6 +234,7 @@ export class TouchControls {
   private readonly onPointerMoveBound: (e: Event) => void;
   private readonly onPointerReleaseBound: (e: Event) => void;
   private readonly onContextMenuBound: (e: Event) => void;
+  private readonly onSwapClickBound: (e: Event) => void;
   private readonly onWindowBlurBound: () => void;
   private readonly onOrientationChangeBound: () => void;
   private readonly onWindowPointerReleaseBound: (e: Event) => void;
@@ -218,6 +250,12 @@ export class TouchControls {
     this.onPointerReleaseBound = (e) => this.handlePointerRelease(e as PointerEvent);
     this.onContextMenuBound = (e) => {
       e.preventDefault();
+    };
+    this.onSwapClickBound = (e) => {
+      if (typeof e.stopPropagation === 'function') {
+        e.stopPropagation();
+      }
+      this.togglePocketActivePlayer();
     };
     this.onWindowBlurBound = () => this.clear();
     this.onOrientationChangeBound = () => this.clear();
@@ -284,8 +322,40 @@ export class TouchControls {
     if (this.phonePocket !== next) {
       this.clear();
       this.phonePocket = next;
+      if (!next) {
+        this.pocketActivePlayer = 0;
+      }
       this.syncDom();
     }
+  }
+
+  public getPocketActivePlayer(): 0 | 1 {
+    return this.pocketActivePlayer;
+  }
+
+  public resetPocketActivePlayer(): void {
+    if (this.pocketActivePlayer !== 0) {
+      this.clear();
+      this.pocketActivePlayer = 0;
+      this.syncDom();
+    }
+  }
+
+  public togglePocketActivePlayer(): 0 | 1 {
+    if (!this.phonePocket || !this.twoPlayer) {
+      return 0;
+    }
+    this.clear();
+    this.pocketActivePlayer = this.pocketActivePlayer === 0 ? 1 : 0;
+    this.syncDom();
+    this.options.onPocketPlayerChange?.(this.pocketActivePlayer);
+    return this.pocketActivePlayer;
+  }
+
+  public setSwapLabel(label: string): void {
+    if (!this.swapBtnEl) return;
+    this.swapBtnEl.setAttribute('aria-label', label);
+    this.swapBtnEl.title = label;
   }
 
   public toggleEnabled(): boolean {
@@ -357,6 +427,9 @@ export class TouchControls {
     const next = Boolean(twoPlayer);
     if (this.twoPlayer !== next) {
       this.clear();
+      if (!next) {
+        this.pocketActivePlayer = 0;
+      }
     }
     this.twoPlayer = next;
     this.syncDom();
@@ -402,6 +475,11 @@ export class TouchControls {
       btn.removeEventListener('contextmenu', this.onContextMenuBound);
     }
 
+    if (this.swapBtnEl) {
+      this.swapBtnEl.removeEventListener('click', this.onSwapClickBound);
+      this.swapBtnEl.removeEventListener('contextmenu', this.onContextMenuBound);
+    }
+
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('blur', this.onWindowBlurBound);
       window.removeEventListener('orientationchange', this.onOrientationChangeBound);
@@ -432,6 +510,36 @@ export class TouchControls {
     dpadP1.appendChild(p1RightBtn);
     this.dpadMeta.set(dpadP1, { player: 0, left: p1LeftBtn, right: p1RightBtn });
     clusterP1.appendChild(dpadP1);
+
+    // Phone Pocket 2P Tag-Team Frog Swap Button (only visible on 2P stages in phonePocket mode)
+    const swapBtn = document.createElement('button');
+    swapBtn.type = 'button';
+    swapBtn.className = 'touch-btn touch-pocket-swap is-hidden';
+    swapBtn.setAttribute('data-testid', 'touch-pocket-swap');
+    swapBtn.setAttribute('data-active-player', '0');
+    swapBtn.setAttribute('aria-label', 'Switch Frog');
+    swapBtn.setAttribute('aria-pressed', 'false');
+    const swapIcon = document.createElement('span');
+    swapIcon.className = 'touch-swap-frog';
+    swapIcon.innerHTML = SVG_FROG_P1;
+    const swapTag = document.createElement('span');
+    swapTag.className = 'touch-swap-tag';
+    swapTag.setAttribute('aria-hidden', 'true');
+    swapTag.textContent = 'P1';
+    const swapArrows = document.createElement('span');
+    swapArrows.className = 'touch-swap-arrows';
+    swapArrows.setAttribute('aria-hidden', 'true');
+    swapArrows.textContent = '⇄';
+    swapBtn.appendChild(swapIcon);
+    swapBtn.appendChild(swapTag);
+    swapBtn.appendChild(swapArrows);
+    swapBtn.addEventListener('click', this.onSwapClickBound);
+    swapBtn.addEventListener('contextmenu', this.onContextMenuBound);
+    this.swapBtnEl = swapBtn;
+    this.swapIconEl = swapIcon;
+    this.swapTagEl = swapTag;
+    clusterP1.appendChild(swapBtn);
+
     clusterP1.appendChild(this.createButton(P1_JUMP_SPEC));
     this.clusterP1El = clusterP1;
 
@@ -487,14 +595,26 @@ export class TouchControls {
     const p1PadHidden = this.isClusterPadHidden(0);
     const p2PadHidden = this.isClusterPadHidden(1);
     const effectiveTwoPlayer = this.twoPlayer && !this.phonePocket;
+    const pocketCoop = this.phonePocket && this.twoPlayer;
+    const isPocketP2 = pocketCoop && this.pocketActivePlayer === 1;
 
     this.overlayEl.classList.toggle('is-hidden', !shown);
     this.overlayEl.classList.toggle('is-two-player', effectiveTwoPlayer);
+    this.overlayEl.classList.toggle('is-pocket-coop', pocketCoop);
+    this.overlayEl.classList.toggle('is-pocket-p2', isPocketP2);
     this.overlayEl.classList.toggle('is-p2-mirrored', this.p2Mirrored);
     this.overlayEl.setAttribute('aria-hidden', shown ? 'false' : 'true');
 
     this.clusterP1El.classList.toggle('is-pad-hidden', p1PadHidden);
     this.clusterP2El.classList.toggle('is-pad-hidden', p2PadHidden);
+
+    if (this.swapBtnEl) {
+      this.swapBtnEl.classList.toggle('is-hidden', !pocketCoop);
+      this.swapBtnEl.setAttribute('data-active-player', String(this.pocketActivePlayer));
+      this.swapBtnEl.setAttribute('aria-pressed', String(isPocketP2));
+      this.swapIconEl.innerHTML = isPocketP2 ? SVG_FROG_P2 : SVG_FROG_P1;
+      this.swapTagEl.textContent = isPocketP2 ? 'P2' : 'P1';
+    }
   }
 
   private handlePointerDown(e: PointerEvent): void {
@@ -605,9 +725,11 @@ export class TouchControls {
     let p1 = 0;
     let p2 = 0;
     const pressedEls = new Set<HTMLElement>();
+    const routeToPocketP2 = this.phonePocket && this.twoPlayer && this.pocketActivePlayer === 1;
 
     for (const entry of this.activePointers.values()) {
-      if (entry.player === 0) {
+      const targetPlayer = routeToPocketP2 && entry.player === 0 ? 1 : entry.player;
+      if (targetPlayer === 0) {
         p1 |= entry.bit;
       } else {
         p2 |= entry.bit;

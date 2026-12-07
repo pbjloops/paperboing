@@ -3220,6 +3220,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
       await expect(page.getByTestId('play-dock')).toBeVisible();
       await expect(page.getByTestId('touch-overlay')).toBeVisible();
       await expect(page.getByTestId('pocket-rule-strip')).toBeVisible();
+      await expect(page.getByTestId('touch-pocket-swap')).toBeHidden();
 
       const overflowPortrait = await page.evaluate(() => ({
         docW: document.documentElement.scrollWidth,
@@ -3316,12 +3317,55 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
       await page.getByTestId('qr-close-btn').click();
       await expect(page.getByTestId('qr-modal')).toHaveCount(0);
 
-      // 2. Landscape Handheld Console at 844x390 (Flanking controls, 0px stage overlap!)
+      // 1b. Switch to 2P Stage (Starter 2 = Portal Buddies) -> Tag-Team Frog Swap moves P2!
+      await page.getByTestId('pocket-menu-btn').click();
+      await expect(page.getByTestId('pocket-menu-popover')).toBeVisible();
+      await page.getByTestId('starter-2').click();
+      await waitFrames(page, 6);
+
+      const pSwapBtn = page.getByTestId('touch-pocket-swap');
+      await expect(pSwapBtn).toBeVisible();
+      await expect(pSwapBtn).toHaveAttribute('data-active-player', '0');
+
+      const p2StageBox = await mustBoundingBox(page.getByTestId('stage-canvas'), 'phone-p2-stage');
+      const p2SwapBox = await mustBoundingBox(pSwapBtn, 'phone-p2-swap');
+      const p2RightBox = await mustBoundingBox(page.getByTestId('touch-p1-right'), 'phone-p2-right');
+      const p2JumpBox = await mustBoundingBox(page.getByTestId('touch-p1-jump'), 'phone-p2-jump');
+      assertBoxInViewport(p2SwapBox, 390, 844, 'phone-p2-swap');
+      expect(p2SwapBox.width).toBeGreaterThanOrEqual(47.9);
+      expect(p2SwapBox.height).toBeGreaterThanOrEqual(47.9);
+      expect(boxesOverlap(p2SwapBox, p2StageBox)).toBe(false);
+      expect(boxesOverlap(p2SwapBox, p2RightBox)).toBe(false);
+      expect(boxesOverlap(p2SwapBox, p2JumpBox)).toBe(false);
+
+      // Tap Frog Swap -> switches to P2 (Teal), and D-pad moves Frog 2 while Frog 1 stays parked!
+      await pSwapBtn.click();
+      await expect(pSwapBtn).toHaveAttribute('data-active-player', '1');
+      await expect(page.getByTestId('touch-overlay')).toHaveClass(/is-pocket-p2/);
+
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, 'phone-390x844-portrait-2p.png'),
+        fullPage: false,
+      });
+
+      const beforeP2Move = await getDebugSnapshot(page);
+      const r2Cx = p2RightBox.x + p2RightBox.width / 2;
+      const r2Cy = p2RightBox.y + p2RightBox.height / 2;
+      await page.mouse.move(r2Cx, r2Cy);
+      await page.mouse.down();
+      await waitFrames(page, 18);
+      await page.mouse.up();
+      const afterP2Move = await getDebugSnapshot(page);
+      expect(afterP2Move.players[1]!.x).toBeGreaterThan(beforeP2Move.players[1]!.x + 0.3);
+      expect(Math.abs(afterP2Move.players[0]!.x - beforeP2Move.players[0]!.x)).toBeLessThan(0.15);
+
+      // 2. Landscape Handheld Console at 844x390 (2P Frog Swap in right rail + 0px stage overlap!)
       await page.setViewportSize({ width: 844, height: 390 });
       await waitFrames(page, 6);
       await expect(page.getByTestId('studio-board')).toHaveAttribute('data-layout', 'phone-landscape');
       await expect(page.getByTestId('portrait-guard')).toBeHidden();
       await expect(page.getByTestId('touch-overlay')).toBeVisible();
+      await expect(pSwapBtn).toBeVisible();
 
       const overflowLand = await page.evaluate(() => ({
         docW: document.documentElement.scrollWidth,
@@ -3343,6 +3387,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
         'qr-btn',
         'touch-p1-left',
         'touch-p1-right',
+        'touch-pocket-swap',
         'touch-p1-jump',
       ] as const;
       const lBoxes: Array<{ id: string; box: Box }> = [];
@@ -3363,21 +3408,44 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
         }
       }
 
-      // Capture Phone Landscape 844x390 Handheld screenshot
+      // Capture Phone Landscape 844x390 2P Handheld screenshot
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, 'phone-844x390-landscape-2p.png'),
+        fullPage: false,
+      });
+
+      // Switch back to 1P Starter 0 and capture clean 1P Landscape screenshot too
+      await page.getByTestId('pocket-menu-btn').click();
+      await page.getByTestId('starter-0').click();
+      await waitFrames(page, 6);
+      await expect(pSwapBtn).toBeHidden();
       await page.screenshot({
         path: path.join(SCREENSHOT_DIR, 'phone-844x390-landscape.png'),
         fullPage: false,
       });
 
-      // 3. Compact Landscape Handheld at 667x375 (iPhone SE) -> 0 overflow & 0 overlap
+      // Switch back to 2P for compact iPhone SE Landscape overlap check (667x375)
+      await page.getByTestId('pocket-menu-btn').click();
+      await page.getByTestId('starter-2').click();
+      await waitFrames(page, 5);
       await page.setViewportSize({ width: 667, height: 375 });
       await waitFrames(page, 5);
       await expect(page.getByTestId('studio-board')).toHaveAttribute('data-layout', 'phone-landscape');
       const seStage = await mustBoundingBox(page.getByTestId('stage-canvas'), 'phone-se-stage');
+      const seBoxes: Array<{ id: string; box: Box }> = [];
       for (const id of lCheckIds) {
         const box = await mustBoundingBox(page.getByTestId(id), `phone-se:${id}`);
         assertBoxInViewport(box, 667, 375, `phone-se:${id}`);
         expect(boxesOverlap(box, seStage), `iPhone SE ${id} must not overlap stage`).toBe(false);
+        seBoxes.push({ id, box });
+      }
+      for (let i = 0; i < seBoxes.length; i++) {
+        for (let j = i + 1; j < seBoxes.length; j++) {
+          expect(
+            boxesOverlap(seBoxes[i]!.box, seBoxes[j]!.box),
+            `iPhone SE controls ${seBoxes[i]!.id} & ${seBoxes[j]!.id} must not overlap`,
+          ).toBe(false);
+        }
       }
 
       // 4. Resize up to Tablet Landscape (1024x768) -> Full Studio restores cleanly

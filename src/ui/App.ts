@@ -345,7 +345,10 @@ export class PaperBoingApp {
   private readonly onRuleRackInteractBound: () => void;
   private readonly onDocPointerDownBound: (e: PointerEvent) => void;
   private readonly onWindowResizeBound: () => void;
+  private readonly onOrientationChangeBound: () => void;
+  private readonly onVisualViewportBound: () => void;
   private readonly onSwUpdateBound: () => void;
+  private viewportSettleTimers: number[] = [];
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -482,6 +485,10 @@ export class PaperBoingApp {
           this.dismissRuleHint();
         }
         this.input.setTouchInput(p1Bits, p2Bits);
+      },
+      onPocketPlayerChange: () => {
+        this.dismissRuleHint();
+        toySynth.play('uiPop');
       },
     });
     playDockEl.append(dockRuleStripEl);
@@ -625,6 +632,7 @@ export class PaperBoingApp {
     };
     this.onWindowResizeBound = () => {
       this.syncPhoneViewport(true);
+      this.syncVisualViewport();
       this.renderer.invalidateViewport();
       if (this.inputPopoverOpen) {
         this.positionInputPopover();
@@ -640,6 +648,14 @@ export class PaperBoingApp {
       }
       this.updateStampPaletteFade();
     };
+    this.onOrientationChangeBound = () => {
+      this.scheduleViewportSettle();
+    };
+    this.onVisualViewportBound = () => {
+      this.syncPhoneViewport(true);
+      this.syncVisualViewport();
+      this.renderer.invalidateViewport();
+    };
     this.onSwUpdateBound = () => {
       this.swUpdateReady = true;
       this.renderSwUpdateToast();
@@ -648,7 +664,11 @@ export class PaperBoingApp {
     window.addEventListener('beforeprint', this.onBeforePrintBound);
     window.addEventListener('hashchange', this.onHashChangeBound);
     window.addEventListener('resize', this.onWindowResizeBound);
-    window.addEventListener('orientationchange', this.onWindowResizeBound);
+    window.addEventListener('orientationchange', this.onOrientationChangeBound);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', this.onVisualViewportBound);
+      window.visualViewport.addEventListener('scroll', this.onVisualViewportBound);
+    }
     window.addEventListener('paperboing-sw-update', this.onSwUpdateBound);
     document.addEventListener('pointerdown', this.onDocPointerDownBound);
 
@@ -678,6 +698,7 @@ export class PaperBoingApp {
     // Initial UI render + start 60Hz loop
     document.documentElement.lang = this.lang;
     this.syncPhoneViewport(false);
+    this.syncVisualViewport();
     this.syncStageTheme();
     this.syncControlsState();
     this.renderAllChrome();
@@ -691,7 +712,12 @@ export class PaperBoingApp {
     window.removeEventListener('beforeprint', this.onBeforePrintBound);
     window.removeEventListener('hashchange', this.onHashChangeBound);
     window.removeEventListener('resize', this.onWindowResizeBound);
-    window.removeEventListener('orientationchange', this.onWindowResizeBound);
+    window.removeEventListener('orientationchange', this.onOrientationChangeBound);
+    if (window.visualViewport) {
+      window.visualViewport.removeEventListener('resize', this.onVisualViewportBound);
+      window.visualViewport.removeEventListener('scroll', this.onVisualViewportBound);
+    }
+    this.clearViewportSettleTimers();
     window.removeEventListener('paperboing-sw-update', this.onSwUpdateBound);
     document.removeEventListener('pointerdown', this.onDocPointerDownBound);
     this.ruleRackEl.removeEventListener('pointerdown', this.onRuleRackInteractBound);
@@ -715,9 +741,69 @@ export class PaperBoingApp {
     this.cardBoxModal.destroy();
   }
 
+  private clearViewportSettleTimers(): void {
+    for (const id of this.viewportSettleTimers) {
+      window.clearTimeout(id);
+    }
+    this.viewportSettleTimers = [];
+  }
+
+  private scheduleViewportSettle(): void {
+    this.clearViewportSettleTimers();
+    const run = (): void => {
+      this.onWindowResizeBound();
+      if (this.phonePocket && !this.isAnyModalOpen()) {
+        window.scrollTo(0, 0);
+      }
+    };
+    run();
+    this.viewportSettleTimers.push(
+      window.setTimeout(run, 120),
+      window.setTimeout(run, 340),
+    );
+  }
+
+  private syncVisualViewport(): void {
+    if (!this.phonePocket) {
+      this.deskEl.style.removeProperty('--vv-top');
+      this.deskEl.style.removeProperty('--vv-left');
+      this.deskEl.style.removeProperty('--vv-width');
+      this.deskEl.style.removeProperty('--vv-height');
+      return;
+    }
+
+    if (!this.isAnyModalOpen() && (window.scrollY !== 0 || window.scrollX !== 0)) {
+      window.scrollTo(0, 0);
+    }
+
+    const vv = window.visualViewport;
+    if (vv && vv.width > 0 && vv.height > 0) {
+      this.deskEl.style.setProperty('--vv-top', `${Math.max(0, Math.round(vv.offsetTop))}px`);
+      this.deskEl.style.setProperty('--vv-left', `${Math.max(0, Math.round(vv.offsetLeft))}px`);
+      this.deskEl.style.setProperty('--vv-width', `${Math.round(vv.width)}px`);
+      this.deskEl.style.setProperty('--vv-height', `${Math.round(vv.height)}px`);
+    } else {
+      this.deskEl.style.setProperty('--vv-top', '0px');
+      this.deskEl.style.setProperty('--vv-left', '0px');
+      this.deskEl.style.setProperty('--vv-width', '100%');
+      this.deskEl.style.setProperty('--vv-height', '100%');
+    }
+  }
+
   private syncPhoneViewport(reRender = true): boolean {
-    const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
-    const h = typeof window !== 'undefined' ? window.innerHeight : 720;
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    const w =
+      vv && vv.width > 0
+        ? Math.round(vv.width)
+        : typeof window !== 'undefined'
+          ? window.innerWidth
+          : 1280;
+    const h =
+      vv && vv.height > 0
+        ? Math.round(vv.height)
+        : typeof window !== 'undefined'
+          ? window.innerHeight
+          : 720;
     const nextPocket = isPhonePocketViewport(w, h);
     const nextOrient: 'portrait' | 'landscape' = w >= h ? 'landscape' : 'portrait';
     const changed = nextPocket !== this.phonePocket || nextOrient !== this.phoneOrientation;
@@ -795,6 +881,7 @@ export class PaperBoingApp {
 
   private renderAllChrome(): void {
     this.syncStageTheme();
+    this.touchControls.setSwapLabel(t(this.lang, 'switchFrog'));
     this.renderTopBar();
     this.renderStampBar();
     this.renderDockRuleStrip();
@@ -2706,6 +2793,7 @@ export class PaperBoingApp {
     this.accumulator = 0;
     this.renderer.clearParticles();
     this.input.resetMovementFlags();
+    this.touchControls.resetPocketActivePlayer();
     this.renderWinOverlay();
     this.renderCoopHud();
   }

@@ -282,6 +282,7 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'pocketMenu',
   'pocketRulesTitle',
   'tabletStudioHint',
+  'switchFrog',
   'cardAdj_0',
   'cardAdj_1',
   'cardAdj_2',
