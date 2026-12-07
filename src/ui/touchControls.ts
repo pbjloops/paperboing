@@ -255,6 +255,7 @@ export class TouchControls {
       if (typeof e.stopPropagation === 'function') {
         e.stopPropagation();
       }
+      if (this.destroyed || !this.isDockVisible()) return;
       this.togglePocketActivePlayer();
     };
     this.onWindowBlurBound = () => this.clear();
@@ -311,9 +312,9 @@ export class TouchControls {
   }
 
   public isEnabled(): boolean {
+    if (this.phonePocket) return true;
     if (this.pref === 'on') return true;
     if (this.pref === 'off') return false;
-    if (this.phonePocket) return true;
     return this.isTouchDevice();
   }
 
@@ -364,7 +365,7 @@ export class TouchControls {
     writeStoredPref(this.pref);
     this.clear();
     this.syncDom();
-    return nextEnabled;
+    return this.isEnabled();
   }
 
   public getP2Mirrored(): boolean {
@@ -384,7 +385,7 @@ export class TouchControls {
     this.p1HasPad = nextP1;
     this.p2HasPad = nextP2;
 
-    if (this.pref === 'auto') {
+    if (this.pref === 'auto' && !this.phonePocket) {
       if (nextP1) {
         this.clearPlayerPointers(0);
       }
@@ -397,7 +398,7 @@ export class TouchControls {
   }
 
   private isClusterPadHidden(player: 0 | 1): boolean {
-    if (this.pref !== 'auto') return false;
+    if (this.phonePocket || this.pref !== 'auto') return false;
     return player === 0 ? this.p1HasPad : this.p2HasPad;
   }
 
@@ -759,7 +760,14 @@ const SCROLLABLE_TOUCH_SELECTORS = [
   '.pocket-rules-popover',
 ] as const;
 
-const LOCKED_PLAY_SELECTORS = ['.stage-wrap', '.touch-overlay', '.play-dock'] as const;
+const LOCKED_PLAY_SELECTORS = [
+  '.stage-wrap',
+  '.touch-overlay',
+  '.play-dock',
+  '.studio-desk',
+  '.qr-modal-backdrop',
+  '.cardbox-modal-backdrop',
+] as const;
 
 function isInsideSelectorList(target: EventTarget | null, selectors: readonly string[]): boolean {
   if (!target || typeof (target as Element).closest !== 'function') return false;

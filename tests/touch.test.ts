@@ -1096,6 +1096,82 @@ describe('iPad Gesture Guards, Portrait Guard & touch.css Contracts', () => {
     expect(tc.isDockVisible()).toBe(false);
     tc.destroy();
   });
+
+  it('keeps phonePocket touch controls enabled with stale pref="off" or active gamepads and resets hybrid override cleanly', () => {
+    activeEnv = installMockBrowser({
+      coarse: true,
+      maxTouchPoints: 5,
+      innerWidth: 390,
+      innerHeight: 844,
+    });
+    activeEnv.storage.set('paperboing_touch_pref', 'off');
+    const host = new MockElement('div');
+    let lastP1 = 0;
+    let lastP2 = 0;
+    const tc = new TouchControls(host as unknown as HTMLElement, {
+      onChange: (p1, p2) => {
+        lastP1 = p1;
+        lastP2 = p2;
+      },
+    });
+    tc.setVisible(true);
+    tc.setTwoPlayer(true);
+
+    // Outside phonePocket, pref === 'off' stays respected
+    expect(tc.getPref()).toBe('off');
+    expect(tc.isEnabled()).toBe(false);
+    expect(tc.isDockVisible()).toBe(false);
+
+    // Entering phonePocket forces touch active WITHOUT mutating stored 'off' preference
+    tc.setPhonePocket(true);
+    expect(tc.isEnabled()).toBe(true);
+    expect(tc.isDockVisible()).toBe(true);
+    expect(activeEnv.storage.get('paperboing_touch_pref')).toBe('off');
+
+    const overlay = host.findByTestId('touch-overlay')!;
+    const clusterP1 = overlay.children[0]!;
+    const swapBtn = host.findByTestId('touch-pocket-swap')!;
+    const p1Right = host.findByTestId('touch-p1-right')!;
+
+    // Swap to P2 and hold Right, then connect Bluetooth gamepad -> pointer & buttons stay alive!
+    swapBtn.dispatch('click', { stopPropagation() {} });
+    p1Right.dispatch('pointerdown', {
+      pointerId: 11,
+      pointerType: 'touch',
+      preventDefault() {},
+      stopPropagation() {},
+    });
+    expect(lastP2).toBe(INPUT.RIGHT);
+    tc.setGamepadStatus({ p1HasPad: true, p2HasPad: false });
+    expect(tc.isDockVisible()).toBe(true);
+    expect(clusterP1.classList.contains('is-pad-hidden')).toBe(false);
+    expect(swapBtn.classList.contains('is-hidden')).toBe(false);
+    expect(lastP2).toBe(INPUT.RIGHT);
+
+    // Returning to tablet/desktop restores stored pref='off'
+    tc.setPhonePocket(false);
+    expect(tc.isEnabled()).toBe(false);
+    expect(tc.isDockVisible()).toBe(false);
+    expect(lastP1).toBe(0);
+    expect(lastP2).toBe(0);
+    tc.destroy();
+
+    // Verify InputManager.clearP1TouchOverride() restores P1=gamepad, P2=touch when 1 pad is awake
+    activeEnv.setGamepads([makeStandardPad({ axes: [1, 0, 0, 0] })]);
+    const inputMgr = new InputManager();
+    inputMgr.setEnabled(true);
+    inputMgr.setTouchInput(INPUT.LEFT, 0); // sets p1UsingTouch = true -> pad routes to P2
+    inputMgr.pollGamepads(true);
+    expect(inputMgr.getGamepadStatus(true, true).p2PadIndex).toBe(0);
+
+    inputMgr.clearP1TouchOverride();
+    inputMgr.setTouchInput(0, INPUT.RIGHT);
+    inputMgr.pollGamepads(true);
+    const status = inputMgr.getGamepadStatus(true, true);
+    expect(status.p1PadIndex).toBe(0);
+    expect(status.p2PadIndex).toBeNull();
+    inputMgr.destroy();
+  });
 });
 
 // ---------------------------------------------------------------------------

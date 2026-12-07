@@ -1173,8 +1173,11 @@ body {
 .win-overlay {
   position: absolute;
   top: 16px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 8px;
+  right: 8px;
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  margin-inline: auto;
   z-index: 10;
   pointer-events: auto;
 }
@@ -1236,8 +1239,11 @@ body {
 .sw-update-toast {
   position: absolute;
   bottom: 12px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 8px;
+  right: 8px;
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  margin-inline: auto;
   z-index: 9;
   display: flex;
   align-items: center;
@@ -1256,6 +1262,13 @@ body {
 .sw-update-toast {
   border-color: var(--cobalt-face);
   padding: 6px 8px 6px 14px;
+  animation: win-bounce 0.28s cubic-bezier(0.22, 1.4, 0.36, 1);
+}
+
+.sw-update-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sw-update-reload-btn {
@@ -1723,7 +1736,10 @@ body {
 
 .qr-modal-backdrop {
   position: fixed;
-  inset: 0;
+  top: var(--vv-top, 0px);
+  left: var(--vv-left, 0px);
+  width: var(--vv-width, 100vw);
+  height: var(--vv-height, 100dvh);
   z-index: 80;
   background: rgba(36, 48, 63, 0.42);
   backdrop-filter: blur(4px);
@@ -1752,12 +1768,14 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .qr-tabs {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .qr-tab-btn {
@@ -1775,7 +1793,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  padding-bottom: 4px;
+  padding-bottom: 8px;
   min-height: 0;
   overflow-y: auto;
   touch-action: pan-y;
@@ -2312,6 +2330,13 @@ body {
   gap: 6px;
   white-space: nowrap;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.qr-payload-hint > span:last-child {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -2599,8 +2624,11 @@ body {
 .scan-save-toast {
   position: absolute;
   top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 8px;
+  right: 8px;
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  margin-inline: auto;
   z-index: 9;
   pointer-events: auto;
   display: flex;
@@ -2653,8 +2681,11 @@ body {
 .hash-error-toast {
   position: absolute;
   top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 8px;
+  right: 8px;
+  width: fit-content;
+  max-width: calc(100% - 16px);
+  margin-inline: auto;
   z-index: 9;
   pointer-events: auto;
   display: flex;
@@ -3012,7 +3043,10 @@ body {
 
 .cardbox-modal-backdrop {
   position: fixed;
-  inset: 0;
+  top: var(--vv-top, 0px);
+  left: var(--vv-left, 0px);
+  width: var(--vv-width, 100vw);
+  height: var(--vv-height, 100dvh);
   z-index: 80;
   background: rgba(36, 48, 63, 0.44);
   backdrop-filter: blur(4px);
@@ -3041,7 +3075,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -3050,6 +3084,7 @@ body {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  margin-right: auto;
 }
 
 .cardbox-tab-btn {
@@ -3113,13 +3148,6 @@ body {
   display: inline-flex;
   align-items: center;
   white-space: nowrap;
-}
-
-.cardbox-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
 }
 
 .cardbox-save-btn {
@@ -3746,7 +3774,12 @@ body {
   outline-offset: 2px;
 }
 
+.studio-board.is-phone-portrait .dock-rule-icons {
+  flex-shrink: 0;
+}
+
 .pocket-stage-title {
+  flex: 1;
   font-size: 14px;
   font-weight: 800;
   color: var(--ink);
@@ -3847,40 +3880,81 @@ body {
 /* Compact Win Celebration & Stage Toasts on Phones */
 .studio-board.is-phone-pocket .win-overlay {
   top: 8px;
-  max-width: calc(100% - 14px);
+  left: 6px;
+  right: 6px;
+  width: fit-content;
+  max-width: calc(100% - 12px);
 }
 
 .studio-board.is-phone-pocket .win-pill {
-  gap: 6px;
-  padding: 6px 8px;
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 7px;
   border-radius: 16px;
   border-width: 2.5px;
 }
 
 .studio-board.is-phone-pocket .win-pill-icon {
-  width: 26px;
-  height: 26px;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
 }
 
 .studio-board.is-phone-pocket .win-pill-text {
-  font-size: 14px;
+  font-size: 13px;
 }
 
 .studio-board.is-phone-pocket .win-replay-btn,
 .studio-board.is-phone-pocket .win-next-btn {
-  height: 40px;
+  height: 44px;
   min-width: 44px;
-  padding: 0 9px;
+  padding: 0 8px;
+  gap: 4px;
   font-size: 12px;
+}
+
+.studio-board.is-phone-pocket .win-replay-btn .btn-icon,
+.studio-board.is-phone-pocket .win-next-btn .btn-icon {
+  width: 17px;
+  height: 17px;
 }
 
 .studio-board.is-phone-pocket .scan-save-toast,
 .studio-board.is-phone-pocket .hash-error-toast,
-.studio-board.is-phone-pocket .notice-toast {
-  max-width: calc(100% - 14px);
-  padding: 6px 8px;
+.studio-board.is-phone-pocket .stage-notice-toast,
+.studio-board.is-phone-pocket .sw-update-toast {
+  left: 6px;
+  right: 6px;
+  width: fit-content;
+  max-width: calc(100% - 12px);
+  padding: 5px 7px;
   gap: 6px;
   font-size: 12px;
+  white-space: normal;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.studio-board.is-phone-pocket .scan-toast-text,
+.studio-board.is-phone-pocket .hash-error-text {
+  font-size: 12.5px;
+  min-width: 0;
+}
+
+.studio-board.is-phone-pocket .scan-save-btn,
+.studio-board.is-phone-pocket .sw-update-reload-btn {
+  height: 42px;
+  min-width: 44px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.studio-board.is-phone-pocket .scan-save-dismiss {
+  width: 42px;
+  min-width: 42px;
+  height: 42px;
 }
 
 /* Pocket Menu & Read-Only Picture Rules Popovers */
@@ -3888,8 +3962,8 @@ body {
 .pocket-rules-popover {
   position: fixed;
   z-index: 70;
-  width: min(336px, calc(100vw - 20px));
-  max-height: calc(100dvh - 20px);
+  width: min(336px, calc(var(--vv-width, 100vw) - 20px));
+  max-height: calc(var(--vv-height, 100dvh) - 20px);
   overflow-y: auto;
   touch-action: pan-y;
   overscroll-behavior: contain;
@@ -3911,6 +3985,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex-shrink: 0;
 }
 
 .pocket-popover-title {
@@ -3932,6 +4007,7 @@ body {
   background: var(--rack-bg);
   border: 1.5px solid var(--rack-border);
   border-radius: 16px;
+  flex-shrink: 0;
 }
 
 .pocket-starter-row .starter-pill,
@@ -3945,6 +4021,7 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .pocket-rules-trigger-btn {
@@ -3966,6 +4043,7 @@ body {
   font-size: 12.5px;
   font-weight: 800;
   line-height: 1.3;
+  flex-shrink: 0;
 }
 
 .pocket-studio-note-ic {
@@ -3986,6 +4064,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: 7px;
+  flex-shrink: 0;
 }
 
 .pocket-rule-row {
@@ -3998,6 +4077,7 @@ body {
   border: 1.5px solid var(--rack-border);
   border-radius: 14px;
   box-shadow: 0 2px 0 var(--cream-lip);
+  flex-shrink: 0;
 }
 
 .pocket-rule-row.is-muted {
@@ -4040,16 +4120,26 @@ body {
 @media (max-width: 600px), (max-height: 500px) and (max-width: 960px) {
   .qr-modal-backdrop,
   .cardbox-modal-backdrop {
-    padding: 8px;
+    padding:
+      max(8px, env(safe-area-inset-top))
+      max(8px, env(safe-area-inset-right))
+      max(8px, env(safe-area-inset-bottom))
+      max(8px, env(safe-area-inset-left));
   }
 
   .qr-modal,
   .cardbox-modal {
-    width: calc(100vw - 16px);
-    max-height: calc(100dvh - 16px);
+    width: 100%;
+    max-width: 100%;
+    max-height: 100%;
     border-radius: 20px;
     padding: 10px 12px;
     gap: 8px;
+  }
+
+  .qr-modal-header {
+    flex-wrap: wrap;
+    gap: 6px;
   }
 
   .qr-card-pair {
@@ -4065,6 +4155,77 @@ body {
     border-radius: 13px;
   }
 
+  .card-stage-thumb-wrap {
+    height: 128px;
+    border-radius: 9px;
+  }
+
+  .card-front-title {
+    height: 20px;
+    font-size: 11.5px;
+    gap: 4px;
+  }
+
+  .card-title-emblem {
+    width: 17px;
+    height: 17px;
+  }
+
+  .qr-card-pair[data-ink-mode='crayon'] .card-crayon-line {
+    width: 68px !important;
+    min-width: 36px;
+  }
+
+  .card-rule-preview {
+    height: 30px;
+    gap: 6px;
+    border-radius: 9px;
+  }
+
+  .card-mini-icon {
+    width: 22px;
+    height: 22px;
+  }
+
+  .card-frog-pill {
+    width: 54px;
+    height: 22px;
+  }
+
+  .card-frog-pill svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .card-qr-plate {
+    width: 128px;
+    height: 128px;
+    padding: 3px;
+    border-radius: 8px;
+  }
+
+  .card-qr-plate svg {
+    width: 122px;
+    height: 122px;
+  }
+
+  .card-back-icons {
+    height: 22px;
+    gap: 8px;
+  }
+
+  .card-foot-ic {
+    width: 18px;
+    height: 18px;
+  }
+
+  .qr-print-tips {
+    height: auto;
+    min-height: 20px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
   .qr-print-footer,
   .qr-meta-row,
   .cardbox-header,
@@ -4075,11 +4236,386 @@ body {
 
   .cardbox-body {
     padding: 10px;
-    min-height: 140px;
+    min-height: 120px;
+  }
+}
+
+/* Narrow Portrait Phones (<= 600px, e.g. 375x667 & 390x844 in DE/EN) */
+@media (max-width: 600px) {
+  .cardbox-tabs {
+    flex: 1 1 0;
+    min-width: 0;
+    margin-right: 0;
+    gap: 5px;
+  }
+
+  .cardbox-tab-btn {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    height: 48px;
+    padding: 0 8px;
+    gap: 4px;
+    font-size: 12px;
+    overflow: hidden;
+  }
+
+  .cardbox-tab-btn .btn-icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .cardbox-tab-btn .btn-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cardbox-tab-pill {
+    height: 19px;
+    padding: 0 5px;
+    font-size: 10px;
+    flex-shrink: 0;
+  }
+
+  .cardbox-header .qr-close-btn {
+    order: 2;
+    flex-shrink: 0;
+  }
+
+  .cardbox-save-btn {
+    order: 3;
+    flex: 1 0 100%;
+    width: 100%;
+  }
+
+  .cardbox-deckbar {
+    padding: 8px 10px;
+  }
+
+  .cardbox-sel-group {
+    flex: 1 1 100%;
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .cardbox-sel-all-btn {
+    min-width: 48px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  .cardbox-filter-pills {
+    max-width: 100%;
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+
+  .cardbox-filter-pill {
+    min-width: 44px;
+    padding: 0 9px;
+    font-size: 12px;
+  }
+
+  .cardbox-deck-actions {
+    flex: 1 1 100%;
+    min-width: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+    gap: 6px;
+    justify-content: space-between;
+  }
+
+  .cardbox-export-btn,
+  .cardbox-import-label {
+    flex: 0 1 auto;
+    min-width: 48px;
+    padding: 0 8px;
+    gap: 4px;
+    font-size: 12px;
+  }
+
+  .cardbox-print-btn {
+    flex: 1 1 auto;
+    min-width: 48px;
+    padding: 0 10px;
+    gap: 4px;
+    font-size: 12px;
+  }
+
+  .cardbox-export-btn .btn-icon,
+  .cardbox-import-label .btn-icon,
+  .cardbox-print-btn .btn-icon {
+    width: 18px;
+    height: 18px;
   }
 
   .cardbox-grid {
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
+  }
+
+  .cardbox-item {
+    min-width: 0;
+    padding: 8px;
+    gap: 6px;
+  }
+
+  .cardbox-item-title-with-ic,
+  .cardbox-title-text {
+    min-width: 0;
+  }
+
+  .cardbox-item-actions {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .cardbox-load-btn {
+    flex: 1 0 100%;
+    min-width: 48px;
+  }
+
+  .cardbox-act-icon-btn {
+    flex: 1 1 48px;
+    width: auto;
+    min-width: 48px;
+  }
+
+  .cardbox-undo-toast,
+  .cardbox-status-toast {
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .cardbox-undo-text,
+  .cardbox-status-text {
+    min-width: 0;
+  }
+
+  .qr-tab-btn {
+    padding: 0 12px;
+    font-size: 13px;
+  }
+
+  .qr-print-modes {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+  }
+
+  .qr-mode-btn {
+    min-width: 0;
+    padding: 0 4px;
+    gap: 3px;
+    font-size: 11px;
+    overflow: hidden;
+  }
+
+  .qr-mode-ic {
+    width: 15px;
+    height: 15px;
+  }
+
+  .qr-mode-btn > span:last-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .qr-payload-bar {
+    gap: 6px;
+  }
+
+  .qr-payload-toggle,
+  .qr-ink-toggle {
+    max-width: 100%;
+  }
+
+  .qr-payload-btn,
+  .qr-ink-btn {
+    padding: 0 8px;
+    gap: 4px;
+    font-size: 11.5px;
+  }
+
+  .qr-customizer {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .qr-customizer-icons {
+    width: 100%;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 4px;
+    justify-items: center;
+  }
+
+  .qr-icon-chip {
+    width: 100%;
+    max-width: 38px;
+    height: auto;
+    aspect-ratio: 1 / 1;
+  }
+
+  .qr-customizer-div {
+    width: 100%;
+    height: 1.5px;
+  }
+
+  .qr-customizer-title {
+    width: 100%;
+    flex: none;
+    gap: 6px;
+  }
+
+  .qr-a4-stage {
+    padding: 10px;
+    gap: 8px;
+  }
+
+  .qr-a4-controls {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+  }
+
+  .qr-a4-info-pill {
+    height: 32px;
+    padding: 0 10px;
+    font-size: 11.5px;
+  }
+
+  .qr-a4-page-toggle {
+    max-width: 100%;
+    height: 34px;
+  }
+
+  .qr-side-chip {
+    height: 26px;
+    padding: 0 9px;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+
+  .qr-byte-gauge {
+    height: 34px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  .qr-print-actions {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .qr-save-png-btn,
+  .qr-print-btn {
+    flex: 1 1 auto;
+    min-width: 48px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+
+  .qr-save-png-btn .btn-icon,
+  .qr-print-btn .btn-icon {
+    width: 20px;
+    height: 20px;
+  }
+
+  .qr-scan-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .qr-scan-big-btn {
+    min-width: 0;
+    height: 54px;
+    padding: 0 10px;
+    gap: 5px;
+    font-size: 13px;
+    overflow: hidden;
+  }
+
+  .qr-scan-big-btn .btn-icon {
+    width: 20px;
+    height: 20px;
+  }
+
+  .qr-scan-big-btn .btn-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .qr-scan-status {
+    padding: 10px 12px;
+    gap: 10px;
+    font-size: 14px;
+  }
+
+  .scan-status-text {
+    min-width: 0;
+    text-align: center;
+  }
+}
+
+/* Short Landscape Phones (667x375 & 844x390) */
+@media (max-height: 500px) and (max-width: 960px) {
+  .qr-viewfinder {
+    height: 150px;
+  }
+
+  .qr-a4-preview {
+    height: 184px;
+  }
+
+  .pocket-menu-popover,
+  .pocket-rules-popover {
+    padding: 9px 10px;
+    gap: 7px;
+  }
+
+  .pocket-rule-row {
+    padding: 4px 8px;
+  }
+
+  .pocket-rule-slot svg {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+@media (max-height: 500px) and (max-width: 960px) and (min-width: 601px) {
+  .cardbox-sel-group {
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .cardbox-body {
+    min-height: 100px;
+    padding: 10px;
+  }
+
+  .cardbox-grid {
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 10px;
+  }
+
+  .cardbox-empty {
+    min-height: 120px;
+    padding: 10px;
+    gap: 8px;
+  }
+
+  .cardbox-empty-frog,
+  .cardbox-empty-card {
+    width: 42px;
+    height: 42px;
   }
 }

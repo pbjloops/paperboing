@@ -274,9 +274,6 @@ export class CardBoxModal {
 
     tabs.append(savedTabBtn, startersTabBtn);
 
-    const headerActions = document.createElement('div');
-    headerActions.className = 'cardbox-header-actions';
-
     if (savedActive) {
       const saveBtn = document.createElement('button');
       saveBtn.type = 'button';
@@ -287,7 +284,9 @@ export class CardBoxModal {
       saveBtn.hidden = this.locked;
       saveBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg(this.justSaved ? 'checkOk' : 'save')}</span><span class="btn-label">${t(this.lang, this.justSaved ? 'savedOk' : 'saveCard')}</span>`;
       saveBtn.addEventListener('click', () => this.handleSaveCurrentStage());
-      headerActions.append(saveBtn);
+      header.append(tabs, saveBtn);
+    } else {
+      header.append(tabs);
     }
 
     const closeBtn = document.createElement('button');
@@ -302,8 +301,7 @@ export class CardBoxModal {
       this.close();
     });
 
-    headerActions.append(closeBtn);
-    header.append(tabs, headerActions);
+    header.append(closeBtn);
 
     // --- SHARED DECK PRINT BAR (operates on active tab) ---
     const deckBar = document.createElement('div');

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { decodeStage, encodeStage } from '../../src/core/codec';
 import { STARTER_PACK } from '../../src/core/presets';
 import { encodeQrMatrix } from '../../src/core/qr';
@@ -499,7 +499,20 @@ async function dispatchTouchPointer(
   );
 }
 
+async function isolateHostGamepads(target: BrowserContext | Page): Promise<void> {
+  await target.addInitScript(() => {
+    Object.defineProperty(navigator, 'getGamepads', {
+      configurable: true,
+      value: () => [],
+    });
+  });
+}
+
 test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
+  test.beforeEach(async ({ context }) => {
+    await isolateHostGamepads(context);
+  });
+
   test('1. Desktop 1280x720: boot sunlit Play-ready, layout/hit-targets, PWA assets, Play -> Win -> Reset', async ({
     page,
   }) => {
@@ -1248,6 +1261,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
       hasTouch: true,
       isMobile: true,
     });
+    await isolateHostGamepads(context);
     const page = await context.newPage();
     const guard = attachCleanSessionGuard(page);
 
@@ -1793,6 +1807,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
       hasTouch: true,
       isMobile: true,
     });
+    await isolateHostGamepads(context);
     const page = await context.newPage();
     const guard = attachCleanSessionGuard(page);
 
@@ -1864,6 +1879,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
       hasTouch: true,
       isMobile: true,
     });
+    await isolateHostGamepads(context);
     const page = await context.newPage();
     const guard = attachCleanSessionGuard(page);
 
@@ -3204,6 +3220,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
       isMobile: true,
       deviceScaleFactor: 2,
     });
+    await isolateHostGamepads(context);
     const page = await context.newPage();
     const guard = attachCleanSessionGuard(page);
 

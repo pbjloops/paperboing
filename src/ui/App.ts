@@ -486,8 +486,11 @@ export class PaperBoingApp {
         }
         this.input.setTouchInput(p1Bits, p2Bits);
       },
-      onPocketPlayerChange: () => {
+      onPocketPlayerChange: (activePlayer) => {
         this.dismissRuleHint();
+        if (activePlayer === 1) {
+          this.input.clearP1TouchOverride();
+        }
         toySynth.play('uiPop');
       },
     });
@@ -655,6 +658,18 @@ export class PaperBoingApp {
       this.syncPhoneViewport(true);
       this.syncVisualViewport();
       this.renderer.invalidateViewport();
+      if (this.inputPopoverOpen) {
+        this.positionInputPopover();
+      }
+      if (this.themePopoverOpen) {
+        this.positionThemePopover();
+      }
+      if (this.pocketMenuOpen) {
+        this.positionPocketMenu();
+      }
+      if (this.pocketRulesOpen) {
+        this.positionPocketRules();
+      }
     };
     this.onSwUpdateBound = () => {
       this.swUpdateReady = true;
@@ -751,24 +766,46 @@ export class PaperBoingApp {
   private scheduleViewportSettle(): void {
     this.clearViewportSettleTimers();
     const run = (): void => {
-      this.onWindowResizeBound();
       if (this.phonePocket && !this.isAnyModalOpen()) {
         window.scrollTo(0, 0);
       }
+      this.onWindowResizeBound();
     };
     run();
     this.viewportSettleTimers.push(
       window.setTimeout(run, 120),
       window.setTimeout(run, 340),
+      window.setTimeout(run, 480),
     );
   }
 
+  private getLiveViewportBox(): { left: number; top: number; width: number; height: number } {
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (vv && vv.width > 0 && vv.height > 0) {
+      return {
+        left: Math.max(0, Math.round(vv.offsetLeft)),
+        top: Math.max(0, Math.round(vv.offsetTop)),
+        width: Math.floor(vv.width),
+        height: Math.floor(vv.height),
+      };
+    }
+    return {
+      left: 0,
+      top: 0,
+      width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+      height: typeof window !== 'undefined' ? window.innerHeight : 720,
+    };
+  }
+
   private syncVisualViewport(): void {
+    const rootStyle = document.documentElement.style;
     if (!this.phonePocket) {
-      this.deskEl.style.removeProperty('--vv-top');
-      this.deskEl.style.removeProperty('--vv-left');
-      this.deskEl.style.removeProperty('--vv-width');
-      this.deskEl.style.removeProperty('--vv-height');
+      for (const styleObj of [rootStyle, this.deskEl.style]) {
+        styleObj.removeProperty('--vv-top');
+        styleObj.removeProperty('--vv-left');
+        styleObj.removeProperty('--vv-width');
+        styleObj.removeProperty('--vv-height');
+      }
       return;
     }
 
@@ -777,16 +814,25 @@ export class PaperBoingApp {
     }
 
     const vv = window.visualViewport;
-    if (vv && vv.width > 0 && vv.height > 0) {
-      this.deskEl.style.setProperty('--vv-top', `${Math.max(0, Math.round(vv.offsetTop))}px`);
-      this.deskEl.style.setProperty('--vv-left', `${Math.max(0, Math.round(vv.offsetLeft))}px`);
-      this.deskEl.style.setProperty('--vv-width', `${Math.round(vv.width)}px`);
-      this.deskEl.style.setProperty('--vv-height', `${Math.round(vv.height)}px`);
-    } else {
-      this.deskEl.style.setProperty('--vv-top', '0px');
-      this.deskEl.style.setProperty('--vv-left', '0px');
-      this.deskEl.style.setProperty('--vv-width', '100%');
-      this.deskEl.style.setProperty('--vv-height', '100%');
+    const vals =
+      vv && vv.width > 0 && vv.height > 0
+        ? {
+            top: `${Math.max(0, Math.round(vv.offsetTop))}px`,
+            left: `${Math.max(0, Math.round(vv.offsetLeft))}px`,
+            width: `${Math.floor(vv.width)}px`,
+            height: `${Math.floor(vv.height)}px`,
+          }
+        : {
+            top: '0px',
+            left: '0px',
+            width: '100vw',
+            height: '100dvh',
+          };
+    for (const styleObj of [rootStyle, this.deskEl.style]) {
+      styleObj.setProperty('--vv-top', vals.top);
+      styleObj.setProperty('--vv-left', vals.left);
+      styleObj.setProperty('--vv-width', vals.width);
+      styleObj.setProperty('--vv-height', vals.height);
     }
   }
 
@@ -822,6 +868,9 @@ export class PaperBoingApp {
       : 'studio';
 
     this.touchControls.setPhonePocket(nextPocket);
+    if (changed) {
+      this.touchControls.clear();
+    }
 
     if (nextPocket) {
       if (this.mode === 'edit') {
@@ -842,6 +891,7 @@ export class PaperBoingApp {
     }
 
     if (changed && reRender) {
+      this.syncVisualViewport();
       this.syncControlsState();
       this.renderAllChrome();
     }
@@ -876,6 +926,7 @@ export class PaperBoingApp {
     const showDock = this.phonePocket ? playActive : dockReady && !this.dockRulesExpanded;
     this.boardEl.classList.toggle('is-touch-dock', showDock);
     this.ruleRack.setShowDockCollapse(!this.phonePocket && dockReady && this.dockRulesExpanded);
+    this.renderCoopHud();
     this.renderRuleHint();
   }
 
@@ -1850,6 +1901,9 @@ export class PaperBoingApp {
         e.stopPropagation();
         toySynth.play('uiPop');
         this.touchControls.setPref(item.pref);
+        if (!this.touchControls.isEnabled()) {
+          this.input.clearP1TouchOverride();
+        }
         if (item.pref === 'on' || item.pref === 'off') {
           this.dockRulesExpanded = false;
         }
@@ -2075,16 +2129,20 @@ export class PaperBoingApp {
     if (!this.pocketMenuEl) return;
     const anchor = this.topBarEl.querySelector<HTMLElement>('[data-testid="pocket-menu-btn"]');
     const pRect = this.pocketMenuEl.getBoundingClientRect();
+    const vv = this.getLiveViewportBox();
     const margin = 10;
 
-    let left = margin;
-    let top = 66;
+    let left = vv.left + margin;
+    let top = vv.top + 66;
     if (anchor) {
       const aRect = anchor.getBoundingClientRect();
-      left = Math.max(margin, Math.min(window.innerWidth - pRect.width - margin, aRect.left));
+      left = Math.max(
+        vv.left + margin,
+        Math.min(vv.left + vv.width - pRect.width - margin, aRect.left),
+      );
       top = aRect.bottom + 8;
-      if (top + pRect.height > window.innerHeight - margin) {
-        top = Math.max(margin, window.innerHeight - pRect.height - margin);
+      if (top + pRect.height > vv.top + vv.height - margin) {
+        top = Math.max(vv.top + margin, vv.top + vv.height - pRect.height - margin);
       }
     }
 
@@ -2181,9 +2239,16 @@ export class PaperBoingApp {
   private positionPocketRules(): void {
     if (!this.pocketRulesEl) return;
     const pRect = this.pocketRulesEl.getBoundingClientRect();
+    const vv = this.getLiveViewportBox();
     const margin = 10;
-    const left = Math.max(margin, Math.round((window.innerWidth - pRect.width) / 2));
-    const top = Math.max(margin, Math.round((window.innerHeight - pRect.height) / 2));
+    const left = Math.max(
+      vv.left + margin,
+      Math.round(vv.left + (vv.width - pRect.width) / 2),
+    );
+    const top = Math.max(
+      vv.top + margin,
+      Math.round(vv.top + (vv.height - pRect.height) / 2),
+    );
     this.pocketRulesEl.style.left = `${left}px`;
     this.pocketRulesEl.style.top = `${top}px`;
   }
@@ -2293,6 +2358,7 @@ export class PaperBoingApp {
 
   private renderCoopHud(): void {
     const hideKeyboardHud =
+      this.phonePocket ||
       this.touchControls.isDockVisible() ||
       this.touchControls.isEnabled() ||
       this.lastGamepadAnyActive;
@@ -2399,9 +2465,10 @@ export class PaperBoingApp {
 
   private renderScanSaveToast(): void {
     const stage = this.scanToastStage;
-    this.scanSaveToastEl.classList.toggle('is-hidden', !stage);
+    const hidden = !stage || (this.sim.status === 'won' && this.mode === 'play');
+    this.scanSaveToastEl.classList.toggle('is-hidden', hidden);
     this.scanSaveToastEl.innerHTML = '';
-    if (!stage) return;
+    if (hidden || !stage) return;
 
     const ic = document.createElement('span');
     ic.className = 'scan-toast-ic';
@@ -2580,7 +2647,36 @@ export class PaperBoingApp {
     reloadBtn.dataset.testid = 'sw-update-reload-btn';
     reloadBtn.textContent = t(this.lang, 'reloadNow');
     reloadBtn.addEventListener('click', () => {
-      window.location.reload();
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        void navigator.serviceWorker
+          .getRegistration()
+          .then((reg) => {
+            if (reg?.waiting) {
+              let reloaded = false;
+              navigator.serviceWorker.addEventListener(
+                'controllerchange',
+                () => {
+                  if (!reloaded) {
+                    reloaded = true;
+                    window.location.reload();
+                  }
+                },
+                { once: true },
+              );
+              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+              window.setTimeout(() => {
+                if (!reloaded) window.location.reload();
+              }, 350);
+              return;
+            }
+            window.location.reload();
+          })
+          .catch(() => {
+            window.location.reload();
+          });
+      } else {
+        window.location.reload();
+      }
     });
 
     const closeBtn = document.createElement('button');
@@ -2795,6 +2891,7 @@ export class PaperBoingApp {
     this.input.resetMovementFlags();
     this.touchControls.resetPocketActivePlayer();
     this.renderWinOverlay();
+    this.renderScanSaveToast();
     this.renderCoopHud();
   }
 
@@ -3394,9 +3491,11 @@ export class PaperBoingApp {
       if (this.sim.status === 'won' && !this.wasWon) {
         this.wasWon = true;
         this.renderWinOverlay();
+        this.renderScanSaveToast();
       } else if (this.sim.status !== 'won' && this.wasWon) {
         this.wasWon = false;
         this.renderWinOverlay();
+        this.renderScanSaveToast();
       }
 
       if (this.stage.twoPlayer) {

@@ -511,6 +511,10 @@ export class InputManager {
     }
   }
 
+  public clearP1TouchOverride(): void {
+    this.p1UsingTouch = false;
+  }
+
   public clear(): void {
     this.keys.clear();
     this.touchP1 = 0;
