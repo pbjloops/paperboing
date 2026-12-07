@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { base45Encode, decodeStage, encodeStage } from '../src/core/codec';
-import { STARTER_STAGES } from '../src/core/presets';
+import { STARTER_PACK, STARTER_STAGES } from '../src/core/presets';
 import { encodeQrMatrix, measureQrVersion } from '../src/core/qr';
 import {
   ACTOR,
@@ -47,6 +47,7 @@ function expectStagesEqual(actual: StageData, expected: StageData): void {
   expect(actual.iconId).toBe(expected.iconId);
   expect(actual.titleId).toBe(expected.titleId);
   expect(actual.twoPlayer).toBe(expected.twoPlayer);
+  expect(actual.locked).toBe(expected.locked);
   expect(actual.seed).toBe(expected.seed);
   expect(Array.from(actual.tiles)).toEqual(Array.from(expected.tiles));
   expect(actual.actors).toEqual(expected.actors);
@@ -252,6 +253,59 @@ describe('URL QR Codec (urlCodec.ts)', () => {
       expect(scan.qrChars).toBe(encoded.qrChars);
       expectStagesEqual(scan.stage, stage);
     }
+  });
+
+  it('round-trips all 12 STARTER_PACK levels (including v2 #9..#12, V<=8-M safe) and a v2 locked:true stage through Camera Link QR -> RGBA -> scanner', () => {
+    expect(STARTER_PACK.length).toBe(12);
+
+    for (let i = 0; i < STARTER_PACK.length; i++) {
+      const stage = STARTER_PACK[i]!;
+      const encoded = encodeStage(stage);
+      expect(encoded.ok, `STARTER_PACK[${i}] encode`).toBe(true);
+      if (!encoded.ok) continue;
+
+      const camUrl = encodeCameraUrl(encoded.qrText, TEST_BASE);
+      expect(camUrl.ok, `STARTER_PACK[${i}] Camera Link`).toBe(true);
+      if (!camUrl.ok) continue;
+
+      expect(camUrl.url.startsWith(`${TEST_BASE}#PB1:`)).toBe(true);
+      expect(camUrl.fitsRecommended, `STARTER_PACK[${i}] must fit V<=8-M`).toBe(true);
+      expect(camUrl.version, `STARTER_PACK[${i}] QR version <= 8`).toBeLessThanOrEqual(8);
+
+      const matrix = encodeQrMatrix(camUrl.url);
+      expect(matrix.version).toBeLessThanOrEqual(8);
+
+      const rgba = renderQrToRgba(matrix, { quietZone: 4, scale: 5 });
+      const scan = decodeQrFromImageData(rgba.data, rgba.width, rgba.height);
+      expect(scan.ok, `STARTER_PACK[${i}] scan`).toBe(true);
+      if (!scan.ok) continue;
+
+      expect(scan.qrText).toBe(encoded.qrText);
+      expectStagesEqual(scan.stage, stage);
+    }
+
+    // Verify v2 locked:true stage preserves locked:true through Camera Link URL -> RGBA -> scanner
+    const lockedStage = cloneStage(STARTER_PACK[8]!); // #9 Switch Vault (v2)
+    lockedStage.locked = true;
+    const lockedEnc = encodeStage(lockedStage);
+    expect(lockedEnc.ok).toBe(true);
+    if (!lockedEnc.ok) return;
+
+    const lockedCam = encodeCameraUrl(lockedEnc.qrText, TEST_BASE);
+    expect(lockedCam.ok).toBe(true);
+    if (!lockedCam.ok) return;
+    expect(lockedCam.version).toBeLessThanOrEqual(8);
+
+    const lockedMatrix = encodeQrMatrix(lockedCam.url);
+    const lockedRgba = renderQrToRgba(lockedMatrix, { quietZone: 4, scale: 5 });
+    const lockedScan = decodeQrFromImageData(lockedRgba.data, lockedRgba.width, lockedRgba.height);
+    expect(lockedScan.ok).toBe(true);
+    if (!lockedScan.ok) return;
+
+    expect(lockedScan.qrText).toBe(lockedEnc.qrText);
+    expect(lockedScan.stage.version).toBe(2);
+    expect(lockedScan.stage.locked).toBe(true);
+    expectStagesEqual(lockedScan.stage, lockedStage);
   });
 
   it('decodes raw PB1, #PB1, #PB1%3A, URL fragments, /PB1 paths, and hand-pasted space-only %20 forms', () => {
@@ -794,11 +848,12 @@ describe('Pure Canvas2D Trading-Card PNG Renderer (cardPng.ts)', () => {
 
     const thumbMock = createRasterMockCanvas(372, 392);
 
-    // Test both 'offline' and 'camera' modes and all 8 iconIds 0..7
-    for (let icon = 0; icon < 8; icon++) {
+    // Test both 'offline' and 'camera' modes and all 16 iconIds 0..15 (Color + Crayon B&W)
+    for (let icon = 0; icon < 16; icon++) {
       const s = cloneStage(stage);
       s.iconId = icon as IconId;
       const qrMode = icon % 2 === 0 ? 'offline' : 'camera';
+      const inkSaver = icon >= 8 && icon % 2 === 1;
       const payload = qrMode === 'offline' ? enc.qrText : camUrl.url;
       const matrix = encodeQrMatrix(payload);
 
@@ -807,15 +862,18 @@ describe('Pure Canvas2D Trading-Card PNG Renderer (cardPng.ts)', () => {
         title: 'Portal Buddies',
         qrMatrix: matrix,
         qrMode,
+        inkSaver,
         thumbCanvas: thumbMock.canvas,
       });
 
       expect(outCanvas.width).toBe(1320);
       expect(outCanvas.height).toBe(980);
 
-      const mock = createdMocks[createdMocks.length - 1]!;
+      const mock = createdMocks.find((m) => m.canvas === outCanvas)!;
       expect(mock.getDrawImageCount()).toBe(1);
-      expect(mock.texts).toContain('Portal Buddies');
+      if (!inkSaver) {
+        expect(mock.texts).toContain('Portal Buddies');
+      }
       expect(mock.texts).toContain('2P');
       expect(mock.texts).toContain('PaperBoing');
 

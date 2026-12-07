@@ -23,12 +23,17 @@ import {
   FIXED_DT,
   GRID_H,
   LIMITS,
+  RULE_ACTION,
+  RULE_SUBJECT,
   RULE_TRIGGER,
   THEME_IDS,
   TILE,
   cloneStage,
+  getGateFootprint,
+  getGateSpan,
   tileIndex,
   type ActorKind,
+  type ActorSpawn,
   type Lang,
   type Rule,
   type RuleTrigger,
@@ -113,11 +118,37 @@ const STAMP_ACTORS: readonly ActorKind[] = [
   ACTOR.STAR,
   ACTOR.CHILI,
   ACTOR.PORTAL_A,
+  ACTOR.SWITCH,
+  ACTOR.GATE,
+  ACTOR.CRITTER,
   ACTOR.SHROOM,
-  ACTOR.FLOWER,
   ACTOR.FROG1,
   ACTOR.FROG2,
 ];
+
+function nextSpringParam(param: number): 0 | 1 | 2 {
+  return param === 0 ? 1 : param === 1 ? 2 : 0;
+}
+
+function springBadgeText(param: number): string {
+  return param === 1 ? '↗' : param === 2 ? '↖' : '↑';
+}
+
+function switchBadgeText(param: number): string {
+  return (param & 1) !== 0 ? '↓' : '⇄';
+}
+
+function gateBadgeText(param: number): string {
+  const span = getGateSpan(param);
+  if (span === 1) return '1×2';
+  if (span === 2) return '2×1';
+  if (span === 3) return '3×1';
+  return '1×1';
+}
+
+function critterBadgeText(param: number): string {
+  return (param & 1) !== 0 ? '»' : '›';
+}
 
 function isGrassOrDirt(tile: TileId): boolean {
   return tile === TILE.GRASS || tile === TILE.DIRT;
@@ -138,6 +169,11 @@ function triggerForActor(kind: ActorKind): RuleTrigger | null {
       return RULE_TRIGGER.PORTAL;
     case ACTOR.FROG2:
       return RULE_TRIGGER.BUDDY;
+    case ACTOR.SWITCH:
+    case ACTOR.GATE:
+      return RULE_TRIGGER.SWITCH;
+    case ACTOR.CRITTER:
+      return RULE_TRIGGER.CRITTER;
     default:
       return null;
   }
@@ -183,6 +219,12 @@ export class PaperBoingApp {
   private undoStack: StageData[] = [];
   private stampTool: StampTool = { kind: 'tile', tile: TILE.GRASS };
   private moverAxis: 'h' | 'v' = 'h';
+  private springParam: 0 | 1 | 2 = 0;
+  private switchParam: 0 | 1 = 0;
+  private gateParam: 0 | 4 | 8 | 12 = 0;
+  private critterParam: 0 | 1 = 0;
+  private decorKind: typeof ACTOR.SHROOM | typeof ACTOR.FLOWER = ACTOR.SHROOM;
+  private crownParam: 0 | 1 = 0;
   private lastPlacedPortal: 'a' | 'b' = 'b';
   private activeStrokePortal: ActorKind | null = null;
 
@@ -392,6 +434,7 @@ export class PaperBoingApp {
       onStageMetaChange: (patch) => {
         if (!this.qrModalTracksActiveStage || this.playLocked) return;
         this.pushUndoSnapshot();
+        this.clearStageLocked();
         if (patch.iconId !== undefined) this.stage.iconId = patch.iconId;
         if (patch.titleId !== undefined) this.stage.titleId = patch.titleId;
         this.updateUndoButtonState();
@@ -409,6 +452,7 @@ export class PaperBoingApp {
         toySynth.play('cardFlip');
         this.dismissScanSaveToast();
         this.qrModalTracksActiveStage = false;
+        this.qrModal.setLocked(this.playLocked);
         this.qrModal.openDeck(stages, this.lang);
         this.syncControlsState();
       },
@@ -416,6 +460,7 @@ export class PaperBoingApp {
         toySynth.play('cardFlip');
         this.dismissScanSaveToast();
         this.qrModalTracksActiveStage = false;
+        this.qrModal.setLocked(this.playLocked);
         const copy = cloneStage(starterStage);
         this.qrModal.open(copy, createSim(copy), this.lang, 'print');
         this.syncControlsState();
@@ -698,6 +743,7 @@ export class PaperBoingApp {
     coopBtn.addEventListener('click', () => {
       toySynth.play('uiPop');
       this.pushUndoSnapshot();
+      this.clearStageLocked();
       this.stage.twoPlayer = !this.stage.twoPlayer;
       this.resetSim();
       this.syncControlsState();
@@ -742,9 +788,13 @@ export class PaperBoingApp {
       this.closeInputPopover();
       this.dismissScanSaveToast();
       this.qrModalTracksActiveStage = true;
+      this.qrModal.setLocked(this.playLocked);
+      const stageForQr = this.playLocked
+        ? { ...cloneStage(this.stage), locked: true }
+        : this.stage;
       // Use a clean preview sim so card front shows crisp frogs & items
-      const previewSim = this.mode === 'play' ? this.sim : createSim(this.stage);
-      this.qrModal.open(this.stage, previewSim, this.lang, 'print');
+      const previewSim = this.mode === 'play' ? this.sim : createSim(stageForQr);
+      this.qrModal.open(stageForQr, previewSim, this.lang, 'print');
       this.syncControlsState();
     });
 
@@ -855,11 +905,18 @@ export class PaperBoingApp {
         ? t(this.lang, 'stampMover')
         : t(this.lang, `tile_${tileId}` as StringKey);
       btn.dataset.testid = `stamp-tile-${tileId}`;
+      if (isMover) {
+        btn.dataset.moverAxis = this.moverAxis;
+      }
       btn.title = label;
       btn.setAttribute('aria-label', label);
-      btn.innerHTML = getTileStampSvg(
+      const svg = getTileStampSvg(
         isMover ? (this.moverAxis === 'h' ? TILE.MOVER_H : TILE.MOVER_V) : tileId,
       );
+      const badgeHtml = isMover
+        ? `<span class="stamp-badge" aria-hidden="true">${this.moverAxis === 'h' ? '↔' : '↕'}</span>`
+        : '';
+      btn.innerHTML = svg + badgeHtml;
       btn.addEventListener('click', () => {
         toySynth.play('uiPop');
         if (isMover) {
@@ -882,29 +939,123 @@ export class PaperBoingApp {
     divider.className = 'stamp-divider';
     palette.append(divider);
 
-    // Smart Actor Stamps (9 actors: Portal auto-pairs A/B)
+    const existingCrown = this.stage.actors.find((a) => a.kind === ACTOR.CROWN);
+    const effectiveCrownParam: 0 | 1 = existingCrown
+      ? existingCrown.param === 1
+        ? 1
+        : 0
+      : this.crownParam;
+
+    // Smart Actor Stamps (11 actors: Portal auto-pairs A/B, Decor folds Shroom/Flower, Tap-to-Cycle variants)
     for (const actorKind of STAMP_ACTORS) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'stamp-tool-btn';
       const isPortal = actorKind === ACTOR.PORTAL_A;
+      const isDecor = actorKind === ACTOR.SHROOM;
+      const isSpring = actorKind === ACTOR.SPRING;
+      const isCrown = actorKind === ACTOR.CROWN;
+      const isSwitch = actorKind === ACTOR.SWITCH;
+      const isGate = actorKind === ACTOR.GATE;
+      const isCritter = actorKind === ACTOR.CRITTER;
+
       const isSelected = isPortal
         ? this.stampTool.kind === 'actor' &&
           (this.stampTool.actor === ACTOR.PORTAL_A || this.stampTool.actor === ACTOR.PORTAL_B)
-        : this.stampTool.kind === 'actor' && this.stampTool.actor === actorKind;
+        : isDecor
+          ? this.stampTool.kind === 'actor' &&
+            (this.stampTool.actor === ACTOR.SHROOM || this.stampTool.actor === ACTOR.FLOWER)
+          : this.stampTool.kind === 'actor' && this.stampTool.actor === actorKind;
       if (isSelected) btn.classList.add('is-selected');
+
       const label = isPortal
         ? t(this.lang, 'stampPortal')
-        : t(this.lang, `actor_${actorKind}` as StringKey);
+        : isDecor
+          ? t(this.lang, 'stampDecor')
+          : t(this.lang, `actor_${actorKind}` as StringKey);
       btn.dataset.testid = `stamp-actor-${actorKind}`;
       btn.title = label;
       btn.setAttribute('aria-label', label);
-      const displayActor = isPortal ? this.resolveNextPortalKind() : actorKind;
-      btn.innerHTML = getActorStampSvg(displayActor);
+
+      let displayActor: ActorKind = actorKind;
+      let displayParam = 0;
+      let badgeHtml = '';
+
+      if (isPortal) {
+        displayActor = this.resolveNextPortalKind();
+      } else if (isDecor) {
+        displayActor = this.decorKind;
+        btn.dataset.decorKind = String(this.decorKind);
+        badgeHtml = '<span class="stamp-badge" aria-hidden="true">◐</span>';
+      } else if (isSpring) {
+        displayParam = this.springParam;
+        btn.dataset.stampParam = String(this.springParam);
+        badgeHtml = `<span class="stamp-badge" aria-hidden="true">${springBadgeText(this.springParam)}</span>`;
+      } else if (isCrown) {
+        displayParam = effectiveCrownParam;
+        btn.dataset.stampParam = String(effectiveCrownParam);
+        if (effectiveCrownParam === 1) {
+          badgeHtml = `<span class="stamp-badge stamp-badge-lock" aria-hidden="true">${getUiIconSvg('lock')}</span>`;
+        }
+      } else if (isSwitch) {
+        displayParam = this.switchParam;
+        btn.dataset.stampParam = String(this.switchParam);
+        badgeHtml = `<span class="stamp-badge" aria-hidden="true">${switchBadgeText(this.switchParam)}</span>`;
+      } else if (isGate) {
+        displayParam = this.gateParam;
+        btn.dataset.stampParam = String(this.gateParam);
+        badgeHtml = `<span class="stamp-badge" aria-hidden="true">${gateBadgeText(this.gateParam)}</span>`;
+      } else if (isCritter) {
+        displayParam = this.critterParam;
+        btn.dataset.stampParam = String(this.critterParam);
+        badgeHtml = `<span class="stamp-badge" aria-hidden="true">${critterBadgeText(this.critterParam)}</span>`;
+      }
+
+      btn.innerHTML = getActorStampSvg(displayActor, displayParam) + badgeHtml;
       btn.addEventListener('click', () => {
         toySynth.play('uiPop');
         if (isPortal) {
           this.stampTool = { kind: 'actor', actor: this.resolveNextPortalKind() };
+        } else if (isDecor) {
+          if (isSelected) {
+            this.decorKind = this.decorKind === ACTOR.SHROOM ? ACTOR.FLOWER : ACTOR.SHROOM;
+          }
+          this.stampTool = { kind: 'actor', actor: this.decorKind };
+        } else if (isSpring) {
+          if (isSelected) {
+            this.springParam = nextSpringParam(this.springParam);
+          }
+          this.stampTool = { kind: 'actor', actor: ACTOR.SPRING, param: this.springParam };
+        } else if (isCrown) {
+          if (isSelected) {
+            const nextParam: 0 | 1 = effectiveCrownParam === 1 ? 0 : 1;
+            this.crownParam = nextParam;
+            this.stampTool = { kind: 'actor', actor: ACTOR.CROWN, param: nextParam };
+            if (existingCrown && !this.playLocked) {
+              this.pushUndoSnapshot();
+              this.clearStageLocked();
+              existingCrown.param = nextParam;
+              this.sim = createSim(this.stage);
+            }
+          } else {
+            this.crownParam = effectiveCrownParam;
+            this.stampTool = { kind: 'actor', actor: ACTOR.CROWN, param: effectiveCrownParam };
+          }
+        } else if (isSwitch) {
+          if (isSelected) {
+            this.switchParam = this.switchParam === 0 ? 1 : 0;
+          }
+          this.stampTool = { kind: 'actor', actor: ACTOR.SWITCH, param: this.switchParam };
+        } else if (isGate) {
+          if (isSelected) {
+            this.gateParam = (((getGateSpan(this.gateParam) + 1) & 3) << 2) as 0 | 4 | 8 | 12;
+          }
+          this.stampTool = { kind: 'actor', actor: ACTOR.GATE, param: this.gateParam };
+        } else if (isCritter) {
+          if (isSelected) {
+            this.critterParam = this.critterParam === 0 ? 1 : 0;
+          }
+          this.stampTool = { kind: 'actor', actor: ACTOR.CRITTER, param: this.critterParam };
         } else {
           this.stampTool = { kind: 'actor', actor: actorKind };
         }
@@ -928,6 +1079,7 @@ export class PaperBoingApp {
     themeBtn.addEventListener('click', () => {
       toySynth.play('uiPop');
       this.pushUndoSnapshot();
+      this.clearStageLocked();
       const nextIdx = (THEME_IDS.indexOf(this.stage.themeId) + 1) % THEME_IDS.length;
       this.stage.themeId = THEME_IDS[nextIdx] ?? 0;
       this.renderStampBar();
@@ -1205,19 +1357,36 @@ export class PaperBoingApp {
     }
   }
 
-  private togglePlayLock(): void {
-    this.playLocked = !this.playLocked;
-    toySynth.play(this.playLocked ? 'scanOk' : 'uiPop');
+  private clearStageLocked(): void {
+    if (!this.playLocked) {
+      delete this.stage.locked;
+    }
+  }
+
+  private setPlayLocked(next: boolean, playSound = false): void {
+    this.playLocked = next;
+    if (playSound) {
+      toySynth.play(this.playLocked ? 'scanOk' : 'uiPop');
+    }
     if (this.playLocked && this.mode === 'edit') {
       this.mode = 'play';
       this.hoverCell = null;
       this.isPainting = false;
       this.activePaintPointerId = null;
       this.lastPaintedCell = null;
+      this.activeStrokePortal = null;
       this.resetSim();
+    }
+    if (this.playLocked) {
+      this.dismissScanSaveToast();
     }
     this.ruleRack.setLocked(this.playLocked);
     this.cardBoxModal.setLocked(this.playLocked);
+    this.qrModal.setLocked(this.playLocked);
+  }
+
+  private togglePlayLock(): void {
+    this.setPlayLocked(!this.playLocked, true);
     this.syncControlsState();
     this.renderAllChrome();
   }
@@ -1395,12 +1564,15 @@ export class PaperBoingApp {
       this.mode = 'play';
       this.ruleRack.closePicker();
       this.dismissHashErrorToast();
+      if (this.stage.locked === true) {
+        this.setPlayLocked(true);
+      }
       this.resetSim();
       this.syncControlsState();
       if (!isBoot) {
         this.renderAllChrome();
       }
-      if (!cardBox.hasQrText(res.qrText)) {
+      if (!this.playLocked && !cardBox.hasQrText(res.qrText)) {
         this.showScanSaveToast(cloneStage(this.stage));
       } else {
         this.dismissScanSaveToast();
@@ -1520,6 +1692,9 @@ export class PaperBoingApp {
     this.dockRulesExpanded = false;
     this.ruleRack.closePicker();
     this.dismissScanSaveToast();
+    if (this.stage.locked === true) {
+      this.setPlayLocked(true);
+    }
     this.resetSim();
     this.syncControlsState();
     this.renderAllChrome();
@@ -1575,6 +1750,7 @@ export class PaperBoingApp {
       case 'toggleCoop':
         toySynth.play('uiPop');
         this.pushUndoSnapshot();
+        this.clearStageLocked();
         this.stage.twoPlayer = !this.stage.twoPlayer;
         this.resetSim();
         this.syncControlsState();
@@ -1663,6 +1839,13 @@ export class PaperBoingApp {
     if (!prev) return;
     toySynth.play('uiPop');
     this.stage = prev;
+    const restoredCrown = this.stage.actors.find((a) => a.kind === ACTOR.CROWN);
+    if (restoredCrown) {
+      this.crownParam = restoredCrown.param === 1 ? 1 : 0;
+      if (this.stampTool.kind === 'actor' && this.stampTool.actor === ACTOR.CROWN) {
+        this.stampTool = { kind: 'actor', actor: ACTOR.CROWN, param: this.crownParam };
+      }
+    }
     this.resetSim();
     this.syncControlsState();
     this.renderAllChrome();
@@ -1672,6 +1855,7 @@ export class PaperBoingApp {
     if (this.playLocked) return;
     if (index < 0 || index >= this.stage.rules.length) return;
     this.pushUndoSnapshot();
+    this.clearStageLocked();
     this.stage.rules[index] = next;
     this.ruleRack.setState(this.stage.rules, this.lang, index);
     this.renderDockRuleStrip();
@@ -1682,6 +1866,7 @@ export class PaperBoingApp {
     if (this.playLocked) return;
     if (this.stage.rules.length >= LIMITS.MAX_RULES) return;
     this.pushUndoSnapshot();
+    this.clearStageLocked();
     this.stage.rules.push(rule);
     this.ruleRack.setState(this.stage.rules, this.lang, this.stage.rules.length - 1);
     this.renderDockRuleStrip();
@@ -1692,6 +1877,7 @@ export class PaperBoingApp {
     if (this.playLocked) return;
     if (index < 0 || index >= this.stage.rules.length) return;
     this.pushUndoSnapshot();
+    this.clearStageLocked();
     this.stage.rules.splice(index, 1);
     const nextIdx = Math.max(0, Math.min(index, this.stage.rules.length - 1));
     this.ruleRack.setState(this.stage.rules, this.lang, nextIdx);
@@ -1706,11 +1892,18 @@ export class PaperBoingApp {
     this.mode = 'play';
     this.dockRulesExpanded = false;
     this.ruleRack.closePicker();
+    if (this.stage.locked === true) {
+      this.setPlayLocked(true);
+    }
     this.resetSim();
     this.syncControlsState();
     this.renderAllChrome();
 
-    // Offer 1-tap Save to Card Box via non-blocking toast (skip if already saved)
+    // Offer 1-tap Save to Card Box via non-blocking toast (skip if locked or already saved)
+    if (this.playLocked) {
+      this.dismissScanSaveToast();
+      return;
+    }
     let resolvedQr = qrText ?? '';
     if (!resolvedQr) {
       const enc = encodeStage(this.stage);
@@ -1846,6 +2039,44 @@ export class PaperBoingApp {
     }
   }
 
+  private findGateAtCell(gx: number, gy: number): ActorSpawn | undefined {
+    return this.stage.actors.find(
+      (a) =>
+        a.kind === ACTOR.GATE &&
+        getGateFootprint(a.gx, a.gy, a.param).some((c) => c.gx === gx && c.gy === gy),
+    );
+  }
+
+  private clearSolidTilesUnderGate(gx: number, gy: number, param: number): void {
+    for (const cell of getGateFootprint(gx, gy, param)) {
+      const cIdx = tileIndex(cell.gx, cell.gy);
+      const tile = (this.stage.tiles[cIdx] ?? TILE.EMPTY) as TileId;
+      if (SOLID_TILES.has(tile)) {
+        this.stage.tiles[cIdx] = TILE.EMPTY;
+        this.restoreGrassBelowIfUncovered(cell.gx, cell.gy);
+      }
+    }
+  }
+
+  private placeRepeatableActor(kind: ActorKind, gx: number, gy: number, param: number): boolean {
+    // Remove any same-cell non-frog actor first
+    this.stage.actors = this.stage.actors.filter(
+      (a) => !(a.gx === gx && a.gy === gy && a.kind !== ACTOR.FROG1 && a.kind !== ACTOR.FROG2),
+    );
+    if (this.stage.actors.length >= LIMITS.MAX_ACTORS) {
+      // Gently recycle oldest decorative/repeatable actor to honor <= 16 limit
+      const recycleIdx = this.stage.actors.findIndex((a) => !UNIQUE_ACTORS.has(a.kind));
+      if (recycleIdx >= 0) {
+        this.stage.actors.splice(recycleIdx, 1);
+      }
+    }
+    if (this.stage.actors.length < LIMITS.MAX_ACTORS) {
+      this.stage.actors.push({ kind, gx, gy, param });
+      return true;
+    }
+    return false;
+  }
+
   private applyStampAt(
     gx: number,
     gy: number,
@@ -1856,18 +2087,25 @@ export class PaperBoingApp {
     if (key === this.lastPaintedKey) return;
     this.lastPaintedKey = key;
 
+    this.clearStageLocked();
+
     const idx = tileIndex(gx, gy);
-    let playCrownTogglePop = false;
+    let playCyclePop = false;
     let shouldRefreshStampBar = false;
     let focusTrigger: RuleTrigger | null = null;
+    let autoAddedRuleIndex: number | null = null;
 
     if (forceErase || this.stampTool.kind === 'eraser') {
       this.stage.tiles[idx] = TILE.EMPTY;
       this.restoreGrassBelowIfUncovered(gx, gy);
-      // Remove non-FROG1 actors at this cell (always keep P1 spawn safe!)
-      this.stage.actors = this.stage.actors.filter(
-        (a) => !(a.gx === gx && a.gy === gy && a.kind !== ACTOR.FROG1),
-      );
+      // Remove non-FROG1 actors at this cell (including any Gate covering this footprint cell)
+      this.stage.actors = this.stage.actors.filter((a) => {
+        if (a.kind === ACTOR.FROG1) return true;
+        if (a.kind === ACTOR.GATE) {
+          return !getGateFootprint(a.gx, a.gy, a.param).some((c) => c.gx === gx && c.gy === gy);
+        }
+        return !(a.gx === gx && a.gy === gy);
+      });
       if (
         this.stampTool.kind === 'actor' &&
         (this.stampTool.actor === ACTOR.PORTAL_A || this.stampTool.actor === ACTOR.PORTAL_B)
@@ -1899,6 +2137,7 @@ export class PaperBoingApp {
         this.moverAxis = tileToWrite === TILE.MOVER_H ? 'h' : 'v';
         this.stampTool = { kind: 'tile', tile: tileToWrite };
         this.stage.tiles[idx] = tileToWrite;
+        playCyclePop = true;
         shouldRefreshStampBar = true;
       } else {
         this.stage.tiles[idx] = tileToWrite;
@@ -1908,9 +2147,13 @@ export class PaperBoingApp {
       }
 
       if (SOLID_TILES.has(tileToWrite)) {
-        this.stage.actors = this.stage.actors.filter(
-          (a) => !(a.gx === gx && a.gy === gy && a.kind !== ACTOR.FROG1),
-        );
+        this.stage.actors = this.stage.actors.filter((a) => {
+          if (a.kind === ACTOR.FROG1) return true;
+          if (a.kind === ACTOR.GATE) {
+            return !getGateFootprint(a.gx, a.gy, a.param).some((c) => c.gx === gx && c.gy === gy);
+          }
+          return !(a.gx === gx && a.gy === gy);
+        });
       }
 
       if (isInitialTap) {
@@ -1941,13 +2184,16 @@ export class PaperBoingApp {
         if (existing) {
           if (isInitialTap && existing.gx === gx && existing.gy === gy) {
             existing.param = existing.param === 1 ? 0 : 1;
-            playCrownTogglePop = true;
+            this.crownParam = existing.param as 0 | 1;
+            this.stampTool = { kind: 'actor', actor: ACTOR.CROWN, param: this.crownParam };
+            playCyclePop = true;
+            shouldRefreshStampBar = true;
           } else {
             existing.gx = gx;
             existing.gy = gy;
           }
         } else if (this.stage.actors.length < LIMITS.MAX_ACTORS) {
-          this.stage.actors.push({ kind: ACTOR.CROWN, gx, gy, param: 0 });
+          this.stage.actors.push({ kind: ACTOR.CROWN, gx, gy, param: this.crownParam });
         }
       } else if (UNIQUE_ACTORS.has(actorKind)) {
         const existing = this.stage.actors.find((a) => a.kind === actorKind);
@@ -1957,21 +2203,115 @@ export class PaperBoingApp {
         } else if (this.stage.actors.length < LIMITS.MAX_ACTORS) {
           this.stage.actors.push({ kind: actorKind, gx, gy, param: 0 });
         }
-      } else {
-        // Remove any same-cell non-frog actor first
-        this.stage.actors = this.stage.actors.filter(
-          (a) => !(a.gx === gx && a.gy === gy && a.kind !== ACTOR.FROG1 && a.kind !== ACTOR.FROG2),
+      } else if (actorKind === ACTOR.SPRING) {
+        const existing = this.stage.actors.find(
+          (a) => a.kind === ACTOR.SPRING && a.gx === gx && a.gy === gy,
         );
-        if (this.stage.actors.length >= LIMITS.MAX_ACTORS) {
-          // Gently recycle oldest decorative/repeatable actor to honor <= 16 limit
-          const recycleIdx = this.stage.actors.findIndex((a) => !UNIQUE_ACTORS.has(a.kind));
-          if (recycleIdx >= 0) {
-            this.stage.actors.splice(recycleIdx, 1);
+        if (existing) {
+          if (isInitialTap) {
+            const nextP = nextSpringParam(existing.param);
+            existing.param = nextP;
+            this.springParam = nextP;
+            this.stampTool = { kind: 'actor', actor: ACTOR.SPRING, param: nextP };
+            playCyclePop = true;
+            shouldRefreshStampBar = true;
+          }
+        } else {
+          this.placeRepeatableActor(ACTOR.SPRING, gx, gy, this.springParam);
+        }
+      } else if (actorKind === ACTOR.SWITCH) {
+        const existing = this.stage.actors.find(
+          (a) => a.kind === ACTOR.SWITCH && a.gx === gx && a.gy === gy,
+        );
+        if (existing) {
+          if (isInitialTap) {
+            existing.param = (existing.param ^ 1) & 0x0f;
+            this.switchParam = (existing.param & 1) as 0 | 1;
+            this.stampTool = { kind: 'actor', actor: ACTOR.SWITCH, param: this.switchParam };
+            playCyclePop = true;
+            shouldRefreshStampBar = true;
+          }
+        } else {
+          const placed = this.placeRepeatableActor(ACTOR.SWITCH, gx, gy, this.switchParam);
+          if (
+            placed &&
+            !this.stage.rules.some((r) => r.trigger === RULE_TRIGGER.SWITCH) &&
+            this.stage.rules.length < LIMITS.MAX_RULES
+          ) {
+            this.stage.rules.push({
+              subject: RULE_SUBJECT.FROG,
+              trigger: RULE_TRIGGER.SWITCH,
+              action: RULE_ACTION.FLIP_SWITCH,
+              enabled: true,
+            });
+            autoAddedRuleIndex = this.stage.rules.length - 1;
           }
         }
-        if (this.stage.actors.length < LIMITS.MAX_ACTORS) {
-          this.stage.actors.push({ kind: actorKind, gx, gy, param: 0 });
+      } else if (actorKind === ACTOR.GATE) {
+        const existing = this.findGateAtCell(gx, gy);
+        if (existing) {
+          if (isInitialTap) {
+            const nextSpan = (getGateSpan(existing.param) + 1) & 3;
+            existing.param = (nextSpan << 2) | (existing.param & 3);
+            this.gateParam = (nextSpan << 2) as 0 | 4 | 8 | 12;
+            this.stampTool = { kind: 'actor', actor: ACTOR.GATE, param: this.gateParam };
+            this.clearSolidTilesUnderGate(existing.gx, existing.gy, existing.param);
+            playCyclePop = true;
+            shouldRefreshStampBar = true;
+          }
+        } else {
+          this.clearSolidTilesUnderGate(gx, gy, this.gateParam);
+          this.placeRepeatableActor(ACTOR.GATE, gx, gy, this.gateParam);
         }
+      } else if (actorKind === ACTOR.CRITTER) {
+        const existing = this.stage.actors.find(
+          (a) => a.kind === ACTOR.CRITTER && a.gx === gx && a.gy === gy,
+        );
+        if (existing) {
+          if (isInitialTap) {
+            existing.param = (existing.param ^ 1) & 0x0f;
+            this.critterParam = (existing.param & 1) as 0 | 1;
+            this.stampTool = { kind: 'actor', actor: ACTOR.CRITTER, param: this.critterParam };
+            playCyclePop = true;
+            shouldRefreshStampBar = true;
+          }
+        } else {
+          const placed = this.placeRepeatableActor(ACTOR.CRITTER, gx, gy, this.critterParam);
+          if (
+            placed &&
+            !this.stage.rules.some((r) => r.trigger === RULE_TRIGGER.CRITTER) &&
+            this.stage.rules.length < LIMITS.MAX_RULES
+          ) {
+            this.stage.rules.push({
+              subject: RULE_SUBJECT.FROG,
+              trigger: RULE_TRIGGER.CRITTER,
+              action: RULE_ACTION.BOING,
+              enabled: true,
+            });
+            autoAddedRuleIndex = this.stage.rules.length - 1;
+          }
+        }
+      } else if (actorKind === ACTOR.SHROOM || actorKind === ACTOR.FLOWER) {
+        const existing = this.stage.actors.find(
+          (a) =>
+            (a.kind === ACTOR.SHROOM || a.kind === ACTOR.FLOWER) &&
+            a.gx === gx &&
+            a.gy === gy,
+        );
+        if (existing) {
+          if (isInitialTap) {
+            const nextDecor = existing.kind === ACTOR.SHROOM ? ACTOR.FLOWER : ACTOR.SHROOM;
+            existing.kind = nextDecor;
+            this.decorKind = nextDecor;
+            this.stampTool = { kind: 'actor', actor: nextDecor };
+            playCyclePop = true;
+            shouldRefreshStampBar = true;
+          }
+        } else {
+          this.placeRepeatableActor(this.decorKind, gx, gy, 0);
+        }
+      } else {
+        this.placeRepeatableActor(actorKind, gx, gy, 0);
       }
 
       if (isPortalStamp) {
@@ -1984,7 +2324,7 @@ export class PaperBoingApp {
       }
     }
 
-    if (playCrownTogglePop) {
+    if (playCyclePop) {
       toySynth.play('uiPop');
     } else {
       const now = performance.now();
@@ -1994,7 +2334,10 @@ export class PaperBoingApp {
       }
     }
 
-    if (focusTrigger !== null) {
+    if (autoAddedRuleIndex !== null) {
+      this.ruleRack.setState(this.stage.rules, this.lang, autoAddedRuleIndex);
+      this.renderDockRuleStrip();
+    } else if (focusTrigger !== null) {
       this.ruleRack.focusRuleForTrigger(focusTrigger);
     }
 

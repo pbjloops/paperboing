@@ -9,23 +9,41 @@ import {
   RULE_SUBJECT,
   RULE_TRIGGER,
   SCHEMA_VERSION,
+  SCHEMA_VERSION_V2,
   THEME,
   TILE,
   TILE_COUNT,
   cloneStage,
+  getGateFootprint,
+  getGateSpan,
+  getSpringLaunchVelocity,
+  isGateBridge,
+  isGateOpen,
+  isGateSolid,
   tileIndex,
   type ActorKind,
+  type IconId,
   type InputFrame,
   type RuleAction,
   type RuleSubject,
   type RuleTrigger,
   type SimState,
   type StageData,
+  type TitleId,
 } from '../src/core/types';
 import { nextRng, rngFloat, rngRange } from '../src/core/rng';
-import { createSim, findSafeSpawn, stepSim } from '../src/core/physics';
+import {
+  createSim,
+  findSafeSpawn,
+  getGateFootprint as physicsGetGateFootprint,
+  getSpringLaunchVelocity as physicsGetSpringLaunchVelocity,
+  isGateBridge as physicsIsGateBridge,
+  isGateOpen as physicsIsGateOpen,
+  isGateSolid as physicsIsGateSolid,
+  stepSim,
+} from '../src/core/physics';
 import { applyTriggers } from '../src/core/rules_vm';
-import { STARTER_STAGES, getStarterStage } from '../src/core/presets';
+import { STARTER_PACK, STARTER_STAGES, getStarterStage } from '../src/core/presets';
 
 function snapshotState(state: SimState): string {
   return JSON.stringify({
@@ -36,6 +54,11 @@ function snapshotState(state: SimState): string {
     coinsCollected: state.coinsCollected,
     coinsTotal: state.coinsTotal,
     screenShake: state.screenShake,
+    switchOn: state.switchOn,
+    switchCooldownTicks: state.switchCooldownTicks,
+    allStarsFired: state.allStarsFired,
+    pressureHeld: state.pressureHeld,
+    switchTouchMask: Array.from(state.switchTouchMask),
     players: state.players,
     entities: state.entities,
     movers: state.movers,
@@ -51,6 +74,8 @@ function assertStateFiniteAndBounded(state: SimState): void {
   expect(Number.isFinite(state.tick)).toBe(true);
   expect(Number.isFinite(state.rngState)).toBe(true);
   expect(Number.isFinite(state.screenShake)).toBe(true);
+  expect(Number.isFinite(state.switchCooldownTicks)).toBe(true);
+  expect(state.switchTouchMask.length).toBe(LIMITS.MAX_ENTITIES);
   expect(state.entities.length).toBeLessThanOrEqual(LIMITS.MAX_ENTITIES);
 
   for (const p of state.players) {
@@ -65,6 +90,12 @@ function assertStateFiniteAndBounded(state: SimState): void {
       expect(Number.isFinite(pt.x)).toBe(true);
       expect(Number.isFinite(pt.y)).toBe(true);
     }
+  }
+  for (const e of state.entities) {
+    expect(Number.isFinite(e.x)).toBe(true);
+    expect(Number.isFinite(e.y)).toBe(true);
+    expect(Number.isFinite(e.vx)).toBe(true);
+    expect(Number.isFinite(e.vy)).toBe(true);
   }
   for (const m of state.movers) {
     expect(Number.isFinite(m.x)).toBe(true);
@@ -840,9 +871,731 @@ describe('core/rules_vm bounds, cooldowns & all actions', () => {
   });
 });
 
-describe('adversarial fuzz gate (220 stages x 300 ticks)', () => {
-  it('survives 220 adversarial stages x 300 ticks with 0 throws, 0 NaN, and strict bounds', () => {
-    const stageCount = 220;
+describe('Wave 4B v2 mechanics: SWITCH, GATE, ALL_STARS, CRITTER, Angled SPRING & Star Retention', () => {
+  it('produces 600-tick bit-identical SimState snapshots across v2 stages (Switch, Gate, Critter, All-Stars, Angled Spring)', () => {
+    for (const idx of [8, 9, 10, 11]) {
+      const stageA = cloneStage(STARTER_PACK[idx]!);
+      const stageB = cloneStage(STARTER_PACK[idx]!);
+      const simA = createSim(stageA);
+      const simB = createSim(stageB);
+
+      let rng = 0x9e3779b9 ^ (idx * 7919);
+      for (let t = 0; t < 600; t += 1) {
+        rng = nextRng(rng);
+        const p1 = (rng >>> 0) & 0x0f;
+        rng = nextRng(rng);
+        const p2 = (rng >>> 0) & 0x0f;
+        stepSim(simA, stageA, { p1, p2 });
+        stepSim(simB, stageB, { p1, p2 });
+        if (t % 120 === 119) {
+          expect(snapshotState(simA)).toBe(snapshotState(simB));
+        }
+      }
+      expect(snapshotState(simA)).toBe(snapshotState(simB));
+    }
+  });
+
+  it('Toggle Switch: rising-edge anti-jitter debounce, 2P same-tick non-cancellation, and duplicate-rule non-cancellation', () => {
+    const stage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      twoPlayer: true,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 4, gy: 7, param: 0 },
+        { kind: ACTOR.FROG2, gx: 4, gy: 7, param: 0 },
+        { kind: ACTOR.SWITCH, gx: 4, gy: 7, param: 0 },
+      ],
+      rules: [
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.SWITCH,
+          action: RULE_ACTION.FLIP_SWITCH,
+          enabled: true,
+        },
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.SWITCH,
+          action: RULE_ACTION.FLIP_SWITCH,
+          enabled: true,
+        },
+      ],
+    });
+
+    const sim = createSim(stage);
+    expect(sim.switchOn).toBe(false);
+
+    // Tick 1: both P1 and P2 touch switch simultaneously + 2 duplicate rules -> flips ONCE to true (no cancel-out!)
+    stepSim(sim, stage, { p1: 0, p2: 0 });
+    expect(sim.switchOn).toBe(true);
+    expect(sim.switchCooldownTicks).toBe(8);
+    expect(sim.events.filter((e) => e.type === 'sfx' && e.sound === 'switchClick')).toEqual([
+      { type: 'sfx', sound: 'switchClick', pitch: 1.12 },
+    ]);
+
+    // Standing on switch for 30 ticks MUST NOT re-flip
+    for (let t = 0; t < 30; t += 1) {
+      stepSim(sim, stage, { p1: 0, p2: 0 });
+      expect(sim.switchOn).toBe(true);
+    }
+
+    // Step off for 1 tick and immediately jump back on while entity debounce (12 ticks) is still active -> wait first test quick re-entry
+    const singleStage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 4, gy: 7, param: 0 },
+        { kind: ACTOR.SWITCH, gx: 4, gy: 7, param: 0 },
+      ],
+      rules: [
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.SWITCH,
+          action: RULE_ACTION.FLIP_SWITCH,
+          enabled: true,
+        },
+      ],
+    });
+    const sSim = createSim(singleStage);
+    stepSim(sSim, singleStage, { p1: 0, p2: 0 });
+    expect(sSim.switchOn).toBe(true);
+    // Step off on tick 2 (entity cooldownTicks now 11)
+    sSim.players[0]!.x = 8;
+    stepSim(sSim, singleStage, { p1: 0, p2: 0 });
+    // Step right back on at tick 3 (debounce still > 0 -> must NOT jitter-flip!)
+    sSim.players[0]!.x = 4;
+    stepSim(sSim, singleStage, { p1: 0, p2: 0 });
+    expect(sSim.switchOn).toBe(true);
+
+    // Wait out debounce while off, then step back on -> flips cleanly OFF with pitch 0.88!
+    sSim.players[0]!.x = 8;
+    for (let t = 0; t < 14; t += 1) {
+      stepSim(sSim, singleStage, { p1: 0, p2: 0 });
+    }
+    sSim.players[0]!.x = 4;
+    stepSim(sSim, singleStage, { p1: 0, p2: 0 });
+    expect(sSim.switchOn).toBe(false);
+    expect(sSim.events).toContainEqual({ type: 'sfx', sound: 'switchClick', pitch: 0.88 });
+  });
+
+  it('Pressure-Hold Switch: 2P hold, seamless P1<->P2 handoff, step-off release, cooldown self-recovery, and 1P auto-latch', () => {
+    const stage2p = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      twoPlayer: true,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 },
+        { kind: ACTOR.FROG2, gx: 9, gy: 7, param: 0 },
+        { kind: ACTOR.SWITCH, gx: 4, gy: 7, param: 1 },
+      ],
+      rules: [
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.SWITCH,
+          action: RULE_ACTION.FLIP_SWITCH,
+          enabled: true,
+        },
+      ],
+    });
+
+    const sim = createSim(stage2p);
+    // P1 steps on pressure plate -> switchOn=true, pressureHeld=true
+    sim.players[0]!.x = 4;
+    stepSim(sim, stage2p, { p1: 0, p2: 0 });
+    expect(sim.switchOn).toBe(true);
+    expect(sim.pressureHeld).toBe(true);
+    expect(sim.events).toContainEqual({ type: 'sfx', sound: 'switchClick', pitch: 1.12 });
+
+    // Seamless P1 -> P2 handoff: P2 steps on, next tick P1 steps off -> stays ON with zero clicks!
+    sim.players[1]!.x = 4;
+    stepSim(sim, stage2p, { p1: 0, p2: 0 });
+    expect(sim.switchOn).toBe(true);
+    expect(sim.pressureHeld).toBe(true);
+    expect(sim.events.some((e) => e.type === 'sfx' && e.sound === 'switchClick')).toBe(false);
+
+    sim.players[0]!.x = 1;
+    stepSim(sim, stage2p, { p1: 0, p2: 0 });
+    expect(sim.switchOn).toBe(true);
+    expect(sim.pressureHeld).toBe(true);
+    expect(sim.events.some((e) => e.type === 'sfx' && e.sound === 'switchClick')).toBe(false);
+
+    // P2 steps off -> releases cleanly with pitch 0.88!
+    sim.players[1]!.x = 9;
+    stepSim(sim, stage2p, { p1: 0, p2: 0 });
+    expect(sim.switchOn).toBe(false);
+    expect(sim.pressureHeld).toBe(false);
+    expect(sim.events).toContainEqual({ type: 'sfx', sound: 'switchClick', pitch: 0.88 });
+
+    // Rapid step-back-on by P1 during RULE_COOLDOWN_TICKS -> self-recovers cleanly as soon as cooldown expires!
+    sim.players[0]!.x = 4;
+    for (let t = 0; t < 15; t += 1) {
+      stepSim(sim, stage2p, { p1: 0, p2: 0 });
+      if (sim.switchOn) break;
+    }
+    expect(sim.switchOn).toBe(true);
+    expect(sim.pressureHeld).toBe(true);
+
+    // 1P Pressure-Hold auto-latches (stays switchOn=true after stepping off!)
+    const stage1p = cloneStage(stage2p);
+    stage1p.twoPlayer = false;
+    const sim1p = createSim(stage1p);
+    sim1p.players[0]!.x = 4;
+    stepSim(sim1p, stage1p, { p1: 0, p2: 0 });
+    expect(sim1p.switchOn).toBe(true);
+    expect(sim1p.pressureHeld).toBe(true);
+
+    sim1p.players[0]!.x = 1;
+    stepSim(sim1p, stage1p, { p1: 0, p2: 0 });
+    expect(sim1p.switchOn).toBe(true); // Auto-latched in 1P!
+    expect(sim1p.pressureHeld).toBe(false); // Visual depression resets cleanly
+  });
+
+  it('GATE helpers truth table, re-exports, solid blocking, 4-tier Anti-Crush Pop-Out, and portal/findSafeSpawn gate avoidance', () => {
+    // Re-export identity check between types.ts and physics.ts
+    expect(physicsGetGateFootprint).toBe(getGateFootprint);
+    expect(physicsIsGateBridge).toBe(isGateBridge);
+    expect(physicsIsGateOpen).toBe(isGateOpen);
+    expect(physicsIsGateSolid).toBe(isGateSolid);
+    expect(physicsGetSpringLaunchVelocity).toBe(getSpringLaunchVelocity);
+
+    // Footprint geometry + boundary clipping
+    expect(getGateSpan(0)).toBe(0);
+    expect(getGateSpan(4)).toBe(1);
+    expect(getGateSpan(8)).toBe(2);
+    expect(getGateSpan(12)).toBe(3);
+    expect(getGateFootprint(10, 7, 0)).toEqual([{ gx: 10, gy: 7 }]);
+    expect(getGateFootprint(10, 7, 4)).toEqual([
+      { gx: 10, gy: 7 },
+      { gx: 10, gy: 6 },
+    ]);
+    expect(getGateFootprint(10, 0, 4)).toEqual([{ gx: 10, gy: 0 }]); // clipped at gy<0
+    expect(getGateFootprint(5, 5, 8)).toEqual([
+      { gx: 5, gy: 5 },
+      { gx: 6, gy: 5 },
+    ]);
+    expect(getGateFootprint(5, 5, 12)).toEqual([
+      { gx: 5, gy: 5 },
+      { gx: 6, gy: 5 },
+      { gx: 7, gy: 5 },
+    ]);
+    expect(getGateFootprint(14, 5, 12)).toEqual([
+      { gx: 14, gy: 5 },
+      { gx: 15, gy: 5 },
+    ]); // clipped at gx>=16
+
+    // Polarity truth table: doors solid when switchOn=false; bridges solid when switchOn=true; bit 0 inverts
+    expect(isGateBridge(0)).toBe(false);
+    expect(isGateBridge(4)).toBe(false);
+    expect(isGateBridge(8)).toBe(true);
+    expect(isGateBridge(12)).toBe(true);
+    expect(isGateOpen(0, false)).toBe(false);
+    expect(isGateOpen(0, true)).toBe(true);
+    expect(isGateOpen(1, false)).toBe(true);
+    expect(isGateOpen(1, true)).toBe(false);
+    // Normal doors (0, 4): solid OFF, ghost ON
+    expect(isGateSolid(0, false)).toBe(true);
+    expect(isGateSolid(0, true)).toBe(false);
+    expect(isGateSolid(4, false)).toBe(true);
+    expect(isGateSolid(4, true)).toBe(false);
+    // Inverted doors (1, 5): ghost OFF, solid ON (pop-up doors)
+    expect(isGateSolid(1, false)).toBe(false);
+    expect(isGateSolid(5, true)).toBe(true);
+    // Normal drawbridges (8, 12): ghost OFF, solid ON
+    expect(isGateSolid(8, false)).toBe(false);
+    expect(isGateSolid(8, true)).toBe(true);
+    expect(isGateSolid(12, false)).toBe(false);
+    expect(isGateSolid(12, true)).toBe(true);
+    // Inverted trapdoors (9, 13): solid OFF, ghost ON
+    expect(isGateSolid(9, false)).toBe(true);
+    expect(isGateSolid(13, true)).toBe(false);
+
+    // Solid door collision blocking when switchOn=false vs passing through when switchOn=true
+    const doorStage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 6, gy: 7, param: 0 },
+        { kind: ACTOR.GATE, gx: 8, gy: 7, param: 4 }, // 1x2 closed door
+      ],
+    });
+    const dSim = createSim(doorStage);
+    for (let t = 0; t < 40; t += 1) {
+      stepSim(dSim, doorStage, { p1: INPUT.RIGHT, p2: 0 });
+    }
+    expect(dSim.players[0]!.x).toBeLessThan(7.2); // Blocked before gx=8!
+    dSim.switchOn = true;
+    for (let t = 0; t < 40; t += 1) {
+      stepSim(dSim, doorStage, { p1: INPUT.RIGHT, p2: 0 });
+    }
+    expect(dSim.players[0]!.x).toBeGreaterThan(9.0); // Walked right through open gate!
+
+    // Anti-Crush Tier 1: Drawbridge materializing under falling frog pops UP smoothly onto deck
+    const bridgeCrushStage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 },
+        { kind: ACTOR.GATE, gx: 5, gy: 5, param: 12 }, // 3x1 drawbridge at (5..7, 5)
+        { kind: ACTOR.STAR, gx: 6, gy: 4, param: 0 },
+      ],
+      rules: [
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.STAR,
+          action: RULE_ACTION.SPARK_POP,
+          enabled: true,
+        },
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.ALL_STARS,
+          action: RULE_ACTION.FLIP_SWITCH,
+          enabled: true,
+        },
+      ],
+    });
+    const bSim = createSim(bridgeCrushStage);
+    bSim.players[0]!.x = 6.0;
+    bSim.players[0]!.y = 4.35; // Overlapping (6,5) AND touching Star (6,4) -> ALL_STARS deploys drawbridge on same tick!
+    bSim.players[0]!.vy = 2.0;
+    stepSim(bSim, bridgeCrushStage, { p1: 0, p2: 0 });
+    expect(bSim.switchOn).toBe(true);
+    expect(bSim.players[0]!.y).toBe(4.0); // Popped cleanly onto top of drawbridge (5 - 1.0)
+    expect(bSim.players[0]!.grounded).toBe(true);
+    expect(bSim.players[0]!.vy).toBeLessThanOrEqual(0);
+
+    // Anti-Crush Tier 2: 1x2 door closing on frog under roof pops laterally to closer clear side
+    const roofTiles = new Uint8Array(TILE_COUNT);
+    for (let gx = 0; gx < GRID_W; gx += 1) {
+      roofTiles[tileIndex(gx, 8)] = TILE.GRASS;
+      roofTiles[tileIndex(gx, 9)] = TILE.DIRT;
+    }
+    for (let gx = 9; gx <= 12; gx += 1) {
+      roofTiles[tileIndex(gx, 5)] = TILE.GRASS;
+    }
+    const doorCrushStage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      tiles: roofTiles,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 },
+        { kind: ACTOR.GATE, gx: 10, gy: 7, param: 4 }, // 1x2 door at (10,7)+(10,6)
+      ],
+    });
+    const dcSim = createSim(doorCrushStage);
+    dcSim.players[0]!.x = 10.12; // Slightly closer to right exit (10.84) than left (9.16)
+    dcSim.players[0]!.y = 7.0;
+    stepSim(dcSim, doorCrushStage, { p1: 0, p2: 0 });
+    expect(dcSim.players[0]!.x).toBeGreaterThanOrEqual(10.8);
+
+    // Anti-Crush Tier 3 & Tier 4: boxed-in cavity pops to nearby open cell; all-solid+gate falls back to safe spawn + bubble FX
+    const boxedTiles = new Uint8Array(TILE_COUNT);
+    for (let gx = 0; gx < GRID_W; gx += 1) {
+      boxedTiles[tileIndex(gx, 8)] = TILE.GRASS;
+    }
+    boxedTiles[tileIndex(4, 7)] = TILE.GRASS;
+    boxedTiles[tileIndex(6, 7)] = TILE.GRASS;
+    boxedTiles[tileIndex(5, 6)] = TILE.GRASS;
+    const boxedStage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      tiles: boxedTiles,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 },
+        { kind: ACTOR.GATE, gx: 5, gy: 7, param: 0 }, // 1x1 door boxed on left, right, top, bottom!
+      ],
+    });
+    const boxSim = createSim(boxedStage);
+    boxSim.players[0]!.x = 5;
+    boxSim.players[0]!.y = 7;
+    stepSim(boxSim, boxedStage, { p1: 0, p2: 0 });
+    expect(boxSim.players[0]!.x !== 5 || boxSim.players[0]!.y !== 7).toBe(true);
+    assertStateFiniteAndBounded(boxSim);
+
+    // Tier 4 fallback: surround frog with solid tiles out to radius 4 except spawn (1,7)
+    const wallTiles = new Uint8Array(TILE_COUNT).fill(TILE.GRASS);
+    wallTiles[tileIndex(1, 7)] = TILE.EMPTY;
+    wallTiles[tileIndex(10, 5)] = TILE.EMPTY;
+    const tier4Stage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      tiles: wallTiles,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 },
+        { kind: ACTOR.GATE, gx: 10, gy: 5, param: 0 },
+      ],
+    });
+    const t4Sim = createSim(tier4Stage);
+    t4Sim.players[0]!.x = 10;
+    t4Sim.players[0]!.y = 5;
+    stepSim(t4Sim, tier4Stage, { p1: 0, p2: 0 });
+    expect(t4Sim.players[0]!.x).toBe(1);
+    expect(t4Sim.players[0]!.y).toBe(7);
+    expect(t4Sim.events.some((e) => e.type === 'fx' && e.kind === 'bubble')).toBe(true);
+
+    // findSafeSpawn & Portal gate avoidance
+    const gateSpawnStage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 },
+        { kind: ACTOR.GATE, gx: 8, gy: 7, param: 4 }, // solid (8,7)+(8,6) when switchOn=false
+      ],
+    });
+    expect(findSafeSpawn(gateSpawnStage, 8, 7, false)).not.toEqual({ x: 8, y: 7 });
+    expect(findSafeSpawn(gateSpawnStage, 8, 7, true)).toEqual({ x: 8, y: 7 });
+
+    // Paired portal sitting inside a closed 1x2 gate avoids warping into closed gate
+    const portalGateStage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 2, gy: 7, param: 0 },
+        { kind: ACTOR.PORTAL_A, gx: 2, gy: 7, param: 0 },
+        { kind: ACTOR.PORTAL_B, gx: 10, gy: 7, param: 0 },
+        { kind: ACTOR.GATE, gx: 10, gy: 7, param: 4 },
+      ],
+      rules: [
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.PORTAL,
+          action: RULE_ACTION.TELEPORT,
+          enabled: true,
+        },
+      ],
+    });
+    const pgSim = createSim(portalGateStage);
+    stepSim(pgSim, portalGateStage, { p1: 0, p2: 0 });
+    const destGx = Math.round(pgSim.players[0]!.x);
+    const destGy = Math.round(pgSim.players[0]!.y);
+    expect(!(destGx === 10 && (destGy === 7 || destGy === 6))).toBe(true);
+  });
+
+  it('ALL_STARS: same-tick trigger, 0-star no-op, once-only latch, shared 2P pool, and MAX_RULE_FIRES_PER_TICK cap', () => {
+    // 1. Same-tick trigger on collecting last star + once-only latch
+    const stage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      twoPlayer: true,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 2, gy: 7, param: 0 },
+        { kind: ACTOR.FROG2, gx: 6, gy: 7, param: 0 },
+        { kind: ACTOR.STAR, gx: 2, gy: 7, param: 0 },
+        { kind: ACTOR.STAR, gx: 6, gy: 7, param: 0 },
+      ],
+      rules: [
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.STAR,
+          action: RULE_ACTION.SPARK_POP,
+          enabled: true,
+        },
+        {
+          subject: RULE_SUBJECT.BOTH_FROGS,
+          trigger: RULE_TRIGGER.ALL_STARS,
+          action: RULE_ACTION.FLIP_SWITCH,
+          enabled: true,
+        },
+      ],
+    });
+    const sim = createSim(stage);
+    stepSim(sim, stage, { p1: 0, p2: 0 });
+    expect(sim.coinsCollected).toBe(2);
+    expect(sim.allStarsFired).toBe(true);
+    expect(sim.switchOn).toBe(true); // Fired on the EXACT same tick!
+
+    // Subsequent ticks MUST NOT fire ALL_STARS again
+    for (let t = 0; t < 20; t += 1) {
+      stepSim(sim, stage, { p1: 0, p2: 0 });
+      expect(sim.switchOn).toBe(true);
+    }
+
+    // 2. 0-star stage -> strict no-op
+    const zeroStarStage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      actors: [{ kind: ACTOR.FROG1, gx: 2, gy: 7, param: 0 }],
+      rules: [
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.ALL_STARS,
+          action: RULE_ACTION.CONFETTI_WIN,
+          enabled: true,
+        },
+      ],
+    });
+    const zSim = createSim(zeroStarStage);
+    stepSim(zSim, zeroStarStage, { p1: 0, p2: 0 });
+    expect(zSim.allStarsFired).toBe(false);
+    expect(zSim.status).toBe('playing');
+
+    // 3. Respects MAX_RULE_FIRES_PER_TICK=16 cap combined with normal hits
+    const capStage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 2, gy: 7, param: 0 },
+        { kind: ACTOR.STAR, gx: 2, gy: 7, param: 0 },
+      ],
+      rules: [
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.STAR,
+          action: RULE_ACTION.SPARK_POP,
+          enabled: true,
+        },
+        ...Array.from({ length: LIMITS.MAX_RULES - 1 }, () => ({
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.ALL_STARS,
+          action: RULE_ACTION.SPARK_POP,
+          enabled: true,
+        })),
+      ],
+    });
+    const capSim = createSim(capStage);
+    stepSim(capSim, capStage, { p1: 0, p2: 0 });
+    expect(capSim.events.filter((e) => e.type === 'ruleFired').length).toBeLessThanOrEqual(
+      LIMITS.MAX_RULE_FIRES_PER_TICK,
+    );
+  });
+
+  it('CRITTER: gentle/brisk speeds, facing, wall/gate/spike/edge/ledge turns, wall-only OOB respawn, and CRITTER->BOING + critterBoop', () => {
+    // 1. Speed & initial facing check
+    const speedStage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 0, gy: 7, param: 0 },
+        { kind: ACTOR.CRITTER, gx: 4, gy: 7, param: 0 }, // gentle 1.6 right
+        { kind: ACTOR.CRITTER, gx: 10, gy: 7, param: 5 }, // brisk 3.0 left (bit0=1, bit2=4)
+      ],
+    });
+    const spSim = createSim(speedStage);
+    const gentle = spSim.entities[0]!;
+    const brisk = spSim.entities[1]!;
+    expect(gentle.vx).toBeCloseTo(1.6, 5);
+    expect(brisk.vx).toBeCloseTo(-3.0, 5);
+    for (let t = 0; t < 30; t += 1) {
+      stepSim(spSim, speedStage, { p1: 0, p2: 0 });
+    }
+    expect(gentle.x).toBeCloseTo(4.8, 1);
+    expect(brisk.x).toBeCloseTo(8.5, 1);
+
+    // 2. Ledge-turn (param=0) stays on 3-tile island; Wall-only (param=2) walks off & OOB-respawns at (gx, gy)
+    const islandTiles = new Uint8Array(TILE_COUNT);
+    for (let gx = 4; gx <= 6; gx += 1) {
+      islandTiles[tileIndex(gx, 8)] = TILE.GRASS;
+    }
+    islandTiles[tileIndex(1, 8)] = TILE.GRASS;
+    const ledgeStage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      tiles: islandTiles,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 },
+        { kind: ACTOR.CRITTER, gx: 5, gy: 7, param: 1 }, // brisk ledge-turn
+        { kind: ACTOR.CRITTER, gx: 5, gy: 7, param: 3 }, // brisk wall-only (param & 2 === 2)
+      ],
+    });
+    const lSim = createSim(ledgeStage);
+    const ledgeCrit = lSim.entities[0]!;
+    const wallCrit = lSim.entities[1]!;
+    let sawWallCritFall = false;
+    let sawWallCritRespawn = false;
+    for (let t = 0; t < 180; t += 1) {
+      stepSim(lSim, ledgeStage, { p1: 0, p2: 0 });
+      expect(ledgeCrit.y).toBeCloseTo(7, 1);
+      expect(ledgeCrit.x).toBeGreaterThanOrEqual(3.8);
+      expect(ledgeCrit.x).toBeLessThanOrEqual(6.2);
+      if (wallCrit.y > 8.5) sawWallCritFall = true;
+      if (sawWallCritFall && wallCrit.y === 7 && wallCrit.x === 5) sawWallCritRespawn = true;
+    }
+    expect(sawWallCritFall).toBe(true);
+    expect(sawWallCritRespawn).toBe(true);
+
+    // 3. Closed-gate & spike wall turn
+    const turnTiles = new Uint8Array(TILE_COUNT);
+    for (let gx = 0; gx < GRID_W; gx += 1) {
+      turnTiles[tileIndex(gx, 8)] = TILE.GRASS;
+    }
+    turnTiles[tileIndex(3, 7)] = TILE.SPIKE;
+    const turnStage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      tiles: turnTiles,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 0, gy: 7, param: 0 },
+        { kind: ACTOR.CRITTER, gx: 5, gy: 7, param: 1 }, // brisk right
+        { kind: ACTOR.GATE, gx: 7, gy: 7, param: 0 }, // closed door on right
+      ],
+    });
+    const tSim = createSim(turnStage);
+    const c = tSim.entities[0]!;
+    let turnedAtGate = false;
+    let turnedAtSpike = false;
+    for (let t = 0; t < 180; t += 1) {
+      stepSim(tSim, turnStage, { p1: 0, p2: 0 });
+      if (c.vx < 0) turnedAtGate = true;
+      if (turnedAtGate && c.vx > 0) turnedAtSpike = true;
+      expect(c.x).toBeGreaterThan(3.5);
+      expect(c.x).toBeLessThan(6.5);
+    }
+    expect(turnedAtGate).toBe(true);
+    expect(turnedAtSpike).toBe(true);
+
+    // 4. CRITTER -> BOING: standstill vertical hop, squash animTicks=18, emits boing + critterBoop (P2 pitch 1.16)
+    const boingStage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      twoPlayer: true,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 5, gy: 7, param: 0 },
+        { kind: ACTOR.FROG2, gx: 10, gy: 7, param: 0 },
+        { kind: ACTOR.CRITTER, gx: 5, gy: 7, param: 0 },
+        { kind: ACTOR.CRITTER, gx: 10, gy: 7, param: 0 },
+      ],
+      rules: [
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.CRITTER,
+          action: RULE_ACTION.BOING,
+          enabled: true,
+        },
+      ],
+    });
+    const cbSim = createSim(boingStage);
+    stepSim(cbSim, boingStage, { p1: 0, p2: 0 });
+    expect(cbSim.players[0]!.vy).toBe(-12.6);
+    expect(cbSim.players[0]!.vx).toBe(0); // Standstill vertical hop preserved!
+    expect(cbSim.entities[0]!.animTicks).toBe(18);
+    expect(cbSim.events).toContainEqual({ type: 'sfx', sound: 'boing' });
+    expect(cbSim.events).toContainEqual({ type: 'sfx', sound: 'critterBoop' });
+    expect(cbSim.events).toContainEqual({ type: 'sfx', sound: 'critterBoop', pitch: 1.16 });
+  });
+
+  it('Non-Punitive Star Retention preserves stars, allStarsFired, and switchOn across SHAKE_POP & OOB (while releasing 2P pressure plate)', () => {
+    const tiles = new Uint8Array(TILE_COUNT);
+    for (let gx = 0; gx <= 6; gx += 1) {
+      tiles[tileIndex(gx, 8)] = TILE.GRASS;
+    }
+    tiles[tileIndex(5, 7)] = TILE.SPIKE;
+    const stage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      tiles,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 },
+        { kind: ACTOR.STAR, gx: 2, gy: 7, param: 0 },
+        { kind: ACTOR.SWITCH, gx: 3, gy: 7, param: 0 },
+      ],
+      rules: [
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.STAR,
+          action: RULE_ACTION.SPARK_POP,
+          enabled: true,
+        },
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.SWITCH,
+          action: RULE_ACTION.FLIP_SWITCH,
+          enabled: true,
+        },
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.ALL_STARS,
+          action: RULE_ACTION.SPARK_POP,
+          enabled: true,
+        },
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.SPIKE,
+          action: RULE_ACTION.SHAKE_POP,
+          enabled: true,
+        },
+      ],
+    });
+    const sim = createSim(stage);
+    // Run right across Star (2,7), Switch (3,7), and into Spike (5,7) -> SHAKE_POP
+    let sawShakePop = false;
+    for (let t = 0; t < 80; t += 1) {
+      stepSim(sim, stage, { p1: INPUT.RIGHT, p2: 0 });
+      if (sim.events.some((e) => e.type === 'sfx' && e.sound === 'shakePop')) {
+        sawShakePop = true;
+        break;
+      }
+    }
+    expect(sawShakePop).toBe(true);
+    expect(sim.coinsCollected).toBe(1);
+    expect(sim.entities[0]!.active).toBe(false);
+    expect(sim.allStarsFired).toBe(true);
+    expect(sim.switchOn).toBe(true);
+
+    // OOB fall also strictly preserves stars, allStarsFired, and switchOn
+    sim.players[0]!.respawnTicks = 0;
+    sim.players[0]!.x = 12;
+    sim.players[0]!.y = GRID_H + 2;
+    stepSim(sim, stage, { p1: 0, p2: 0 });
+    expect(sim.events.some((e) => e.type === 'respawn')).toBe(true);
+    expect(sim.coinsCollected).toBe(1);
+    expect(sim.entities[0]!.active).toBe(false);
+    expect(sim.allStarsFired).toBe(true);
+    expect(sim.switchOn).toBe(true);
+
+    // 2P pressure-hold plate releases if holding frog respawns from spike
+    const p2Stage = makeFlatStage({
+      version: SCHEMA_VERSION_V2,
+      twoPlayer: true,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 4, gy: 7, param: 0 },
+        { kind: ACTOR.FROG2, gx: 1, gy: 7, param: 0 },
+        { kind: ACTOR.SWITCH, gx: 4, gy: 7, param: 1 },
+      ],
+      rules: [
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.SWITCH,
+          action: RULE_ACTION.FLIP_SWITCH,
+          enabled: true,
+        },
+      ],
+    });
+    const p2Sim = createSim(p2Stage);
+    stepSim(p2Sim, p2Stage, { p1: 0, p2: 0 });
+    expect(p2Sim.switchOn).toBe(true);
+    expect(p2Sim.pressureHeld).toBe(true);
+    // Holding frog enters respawn
+    p2Sim.players[0]!.respawnTicks = 10;
+    stepSim(p2Sim, p2Stage, { p1: 0, p2: 0 });
+    expect(p2Sim.switchOn).toBe(false);
+    expect(p2Sim.pressureHeld).toBe(false);
+  });
+
+  it('Angled SPRING (param 0/1/2/>=3): exact #7 velocities, facing updates, and 100% v1 parity for 0 & >=3', () => {
+    expect(getSpringLaunchVelocity(1, 0, -1)).toEqual({ vx: 8.4, vy: -10.8 });
+    expect(getSpringLaunchVelocity(2, 6, 1)).toEqual({ vx: -8.4, vy: -10.8 });
+    expect(getSpringLaunchVelocity(0, 0, 1)).toEqual({ vx: 2.2, vy: -12.6 });
+    expect(getSpringLaunchVelocity(0, 0, -1)).toEqual({ vx: -2.2, vy: -12.6 });
+    expect(getSpringLaunchVelocity(0, 3.0, 1)).toEqual({ vx: 9.2, vy: -12.6 });
+    expect(getSpringLaunchVelocity(0, -10.5, 1)).toEqual({ vx: -10.5, vy: -12.6 });
+    expect(getSpringLaunchVelocity(7, 0, 1)).toEqual({ vx: 2.2, vy: -12.6 }); // >=3 safe fallback
+
+    // In-sim angled springs update facing and exact vx/vy
+    const rightStage = makeFlatStage({
+      actors: [
+        { kind: ACTOR.FROG1, gx: 4, gy: 7, param: 0 },
+        { kind: ACTOR.SPRING, gx: 4, gy: 7, param: 1 },
+      ],
+      rules: [
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.SPRING,
+          action: RULE_ACTION.BOING,
+          enabled: true,
+        },
+      ],
+    });
+    const rSim = createSim(rightStage);
+    rSim.players[0]!.facing = -1;
+    stepSim(rSim, rightStage, { p1: 0, p2: 0 });
+    expect(rSim.players[0]!.vx).toBe(8.4);
+    expect(rSim.players[0]!.vy).toBe(-10.8);
+    expect(rSim.players[0]!.facing).toBe(1);
+
+    const leftStage = cloneStage(rightStage);
+    leftStage.actors[1]!.param = 2;
+    const lSim = createSim(leftStage);
+    lSim.players[0]!.facing = 1;
+    stepSim(lSim, leftStage, { p1: 0, p2: 0 });
+    expect(lSim.players[0]!.vx).toBe(-8.4);
+    expect(lSim.players[0]!.vy).toBe(-10.8);
+    expect(lSim.players[0]!.facing).toBe(-1);
+  });
+});
+
+describe('adversarial fuzz gate (240 stages x 300 ticks, full v1+v2 enums)', () => {
+  it('survives 240 adversarial stages x 300 ticks with 0 throws, 0 NaN, and strict bounds', () => {
+    const stageCount = 240;
     const ticksPerStage = 300;
     let rng = 0x12345678;
 
@@ -866,43 +1619,87 @@ describe('adversarial fuzz gate (220 stages x 300 ticks)', () => {
       } else if (s === 3) {
         // Adversarial case 3: all-empty void
         tiles.fill(TILE.EMPTY);
+      } else if (s === 5) {
+        // Adversarial case 5: all-gate trap room
+        tiles.fill(TILE.EMPTY);
+        for (let gx = 0; gx < GRID_W; gx += 1) {
+          tiles[tileIndex(gx, 8)] = TILE.GRASS;
+        }
+      } else if (s === 6) {
+        // Adversarial case 6: switch-spam arena
+        for (let gx = 0; gx < GRID_W; gx += 1) {
+          tiles[tileIndex(gx, 8)] = TILE.GRASS;
+        }
+      } else if (s === 7) {
+        // Adversarial case 7: critter-pit with spikes & ledges
+        for (let gx = 0; gx < GRID_W; gx += 1) {
+          tiles[tileIndex(gx, 8)] = gx % 4 === 0 ? TILE.EMPTY : gx % 5 === 0 ? TILE.SPIKE : TILE.GRASS;
+        }
       } else {
         for (let i = 0; i < TILE_COUNT; i += 1) {
           tiles[i] = nextInt(100) < 42 ? nextInt(8) : TILE.EMPTY;
         }
       }
 
-      const actorCount = s === 4 ? LIMITS.MAX_ACTORS : nextInt(LIMITS.MAX_ACTORS + 1);
+      const actorCount = s >= 4 && s <= 7 ? LIMITS.MAX_ACTORS : nextInt(LIMITS.MAX_ACTORS + 1);
       const actors = [];
       for (let a = 0; a < actorCount; a += 1) {
-        const kind: ActorKind =
-          s === 4
-            ? ((a % 2 === 0 ? ACTOR.PORTAL_A : ACTOR.PORTAL_B) as ActorKind)
-            : (nextInt(10) as ActorKind);
-        actors.push({
-          kind,
-          gx: s === 4 ? 2 + (a % 2) : nextInt(GRID_W),
-          gy: s === 4 ? 5 : nextInt(GRID_H),
-          param: nextInt(16),
-        });
+        let kind: ActorKind;
+        let gx = nextInt(GRID_W);
+        let gy = nextInt(GRID_H);
+        let param = nextInt(16);
+
+        if (s === 4) {
+          kind = (a % 2 === 0 ? ACTOR.PORTAL_A : ACTOR.PORTAL_B) as ActorKind;
+          gx = 2 + (a % 2);
+          gy = 5;
+        } else if (s === 5) {
+          // Dense gates + switch right on top of frogs
+          kind = a === 0 ? ACTOR.SWITCH : ACTOR.GATE;
+          gx = a % 6;
+          gy = 7;
+          param = (a % 4) * 4 + (a % 2);
+        } else if (s === 6) {
+          kind = a % 3 === 0 ? ACTOR.SWITCH : a % 3 === 1 ? ACTOR.GATE : ACTOR.STAR;
+          gx = 1 + (a % 5);
+          gy = 7;
+        } else if (s === 7) {
+          kind = ACTOR.CRITTER;
+          gx = a % GRID_W;
+          gy = 6;
+          param = a & 7;
+        } else {
+          kind = nextInt(13) as ActorKind;
+        }
+
+        actors.push({ kind, gx, gy, param });
       }
 
-      const ruleCount = s < 6 ? LIMITS.MAX_RULES : nextInt(LIMITS.MAX_RULES + 1);
+      const ruleCount = s < 8 ? LIMITS.MAX_RULES : nextInt(LIMITS.MAX_RULES + 1);
       const rules = [];
       for (let r = 0; r < ruleCount; r += 1) {
-        rules.push({
-          subject: nextInt(2) as RuleSubject,
-          trigger: nextInt(8) as RuleTrigger,
-          action: nextInt(7) as RuleAction,
-          enabled: nextInt(10) > 0,
-        });
+        if (s === 5 || s === 6) {
+          rules.push({
+            subject: (r % 2) as RuleSubject,
+            trigger: (r % 3 === 0 ? RULE_TRIGGER.SWITCH : RULE_TRIGGER.ALL_STARS) as RuleTrigger,
+            action: RULE_ACTION.FLIP_SWITCH as RuleAction,
+            enabled: true,
+          });
+        } else {
+          rules.push({
+            subject: nextInt(2) as RuleSubject,
+            trigger: nextInt(11) as RuleTrigger,
+            action: nextInt(8) as RuleAction,
+            enabled: nextInt(10) > 0,
+          });
+        }
       }
 
       const stage: StageData = {
-        version: SCHEMA_VERSION,
+        version: s % 3 === 0 ? SCHEMA_VERSION : SCHEMA_VERSION_V2,
         themeId: nextInt(4) as 0 | 1 | 2 | 3,
-        iconId: nextInt(8) as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7,
-        titleId: nextInt(8) as 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7,
+        iconId: nextInt(16) as IconId,
+        titleId: nextInt(16) as TitleId,
         twoPlayer: s % 2 === 0,
         seed: nextInt(65536),
         tiles,

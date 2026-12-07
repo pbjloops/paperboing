@@ -1,12 +1,12 @@
 /**
- * Offline Kid-Friendly Card Box & 8-Level Starter Pack Drawer / Modal for PaperBoing.
+ * Offline Kid-Friendly Card Box & 12-Level Starter Pack Drawer / Modal for PaperBoing.
  *
  * - Zero accounts, zero PII, zero free-text:
  *   Tab 1: Card Box — validated local PB1: cards from CardBoxStore (max 36 cards)
- *          with live stage thumbnails, closed-enum titles, 3-icon rule strips, 2P badges,
+ *          with live stage thumbnails, closed-enum titles, 3-icon rule strips, 2P & lock badges,
  *          1-tap Save current stage, Play, Duplicate, Delete-with-Undo, and Print A4.
- *   Tab 2: Starter Pack — 8 curated levels (STARTER_PACK) with live canvas thumbnails,
- *          #1..#8 badges, 2P chips, iconId emblems, multi-select Print A4, and
+ *   Tab 2: Starter Pack — 12 curated levels (STARTER_PACK) with live canvas thumbnails,
+ *          #1..#12 badges, 2P chips, iconId emblems, multi-select Print A4, and
  *          1-tap Play, Print single card, or Save copy to Card Box.
  */
 
@@ -390,7 +390,7 @@ export class CardBoxModal {
     deckActions.append(printDeckBtn);
     deckBar.append(selGroup, deckActions);
 
-    // --- RECESSED SCROLL BODY: Saved Cards OR 8-Level Starter Pack ---
+    // --- RECESSED SCROLL BODY: Saved Cards OR 12-Level Starter Pack ---
     const body = document.createElement('div');
     body.className = 'cardbox-body';
 
@@ -517,11 +517,28 @@ export class CardBoxModal {
     });
     thumbWrap.append(selectBtn);
 
-    if (card.twoPlayer) {
-      const chip = document.createElement('span');
-      chip.className = 'cardbox-2p-chip';
-      chip.textContent = t(this.lang, 'coop');
-      thumbWrap.append(chip);
+    if (stage.locked === true || card.twoPlayer) {
+      const badges = document.createElement('div');
+      badges.className = 'cardbox-thumb-badges';
+
+      if (stage.locked === true) {
+        const lockChip = document.createElement('span');
+        lockChip.className = 'cardbox-lock-chip';
+        lockChip.dataset.testid = `card-box-lock-${card.id}`;
+        lockChip.title = t(this.lang, 'playLocked');
+        lockChip.setAttribute('aria-label', t(this.lang, 'playLocked'));
+        lockChip.innerHTML = getUiIconSvg('lock');
+        badges.append(lockChip);
+      }
+
+      if (card.twoPlayer) {
+        const chip = document.createElement('span');
+        chip.className = 'cardbox-2p-chip is-inline';
+        chip.textContent = t(this.lang, 'coop');
+        badges.append(chip);
+      }
+
+      thumbWrap.append(badges);
     }
 
     // Closed-enum stage title
@@ -642,7 +659,7 @@ export class CardBoxModal {
     });
     thumbWrap.append(selectBtn);
 
-    // Top-right badges: #1..#8 gold pill + optional 2P violet chip
+    // Top-right badges: #1..#12 gold pill + optional 2P violet chip
     const badges = document.createElement('div');
     badges.className = 'cardbox-thumb-badges';
 

@@ -54,6 +54,14 @@ const ICON_PASTEL_BG: Record<IconId, string> = {
   5: '#FFEEDB', // Spring
   6: '#DCF6FA', // Both Frogs
   7: '#FDE8E6', // Mushroom
+  8: '#E5F2FF', // Switch
+  9: '#FFEAE6', // Beetle
+  10: '#FFF2DC', // Bridge
+  11: '#E6EEF8', // Gate
+  12: '#E8FAEC', // Flower
+  13: '#FCEFD9', // Crate
+  14: '#E4F4FF', // Cloud
+  15: '#F1ECFF', // Rocket
 };
 
 const CARD_FONT_FAMILY =
@@ -645,8 +653,7 @@ function drawEmblemIcon(
       break;
     }
 
-    case 7:
-    default: {
+    case 7: {
       // Mushroom
       roundedRectPath(ctx, -6, 1, 12, 13, 5);
       ctx.fillStyle = f('#FFF3D6');
@@ -680,6 +687,473 @@ function drawEmblemIcon(
           ctx.strokeStyle = '#1E293B';
           ctx.stroke();
         }
+      }
+      break;
+    }
+
+    case 8: {
+      // Switch (Toggle dome + slate base + emerald spark rays)
+      for (const [x1, y1, x2, y2] of [
+        [-7.2, -9.8, -9.8, -12.4],
+        [0, -11.2, 0, -14.8],
+        [7.2, -9.8, 9.8, -12.4],
+      ] as const) {
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = s('#30C567');
+        ctx.stroke();
+      }
+
+      ctx.beginPath();
+      ctx.arc(0, 2.5, 10.2, Math.PI, 0);
+      ctx.closePath();
+      ctx.fillStyle = f('#EE4D3A');
+      ctx.fill();
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = s('#8A2218');
+      ctx.stroke();
+
+      if (!inkSaver) {
+        ctx.beginPath();
+        ctx.arc(0, 2.5, 6.8, Math.PI * 1.18, Math.PI * 1.52);
+        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = '#FF9B8E';
+        ctx.stroke();
+      }
+
+      roundedRectPath(ctx, -14.5, 2, 29, 9.5, 4.2);
+      ctx.fillStyle = f('#4C5D73');
+      ctx.fill();
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = s('#2D3548');
+      ctx.stroke();
+
+      for (const rx of [-9.8, 9.8]) {
+        ctx.beginPath();
+        ctx.arc(rx, 6.75, 1.6, 0, Math.PI * 2);
+        ctx.fillStyle = inkSaver ? '#1E293B' : '#CBD5E1';
+        ctx.fill();
+      }
+      break;
+    }
+
+    case 9: {
+      // Beetle (Cute domed ladybug critter)
+      // Antennae
+      ctx.beginPath();
+      ctx.moveTo(7.8, -1);
+      ctx.quadraticCurveTo(10.5, -8.2, 13.4, -10.4);
+      ctx.moveTo(5.4, -1.8);
+      ctx.quadraticCurveTo(6.8, -9.2, 8.6, -12.2);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = s('#2D3548');
+      ctx.stroke();
+
+      for (const [ax, ay] of [
+        [13.4, -10.4],
+        [8.6, -12.2],
+      ] as const) {
+        ctx.beginPath();
+        ctx.arc(ax, ay, 1.7, 0, Math.PI * 2);
+        ctx.fillStyle = s('#2D3548');
+        ctx.fill();
+      }
+
+      // 6 little legs
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = s('#2D3548');
+      for (const lx of [-9.5, -5.5, -1.5, 2.5, 6.5, 10]) {
+        ctx.beginPath();
+        ctx.moveTo(lx, 8);
+        ctx.lineTo(lx + (lx < 0 ? -0.8 : 0.8), 11.8);
+        ctx.stroke();
+      }
+
+      // Red domed shell
+      ctx.beginPath();
+      ctx.arc(-1.8, 7.6, 12.2, Math.PI, 0);
+      ctx.closePath();
+      ctx.fillStyle = f('#EE4D3A');
+      ctx.fill();
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = s('#8A2218');
+      ctx.stroke();
+
+      // 3 polka dots
+      for (const [dx, dy, dr] of [
+        [-8, 2.6, 2.1],
+        [-2.2, -1.2, 2.3],
+        [3.2, 2.6, 1.9],
+      ] as const) {
+        ctx.beginPath();
+        ctx.arc(dx, dy, dr, 0, Math.PI * 2);
+        ctx.fillStyle = inkSaver ? '#FFFFFF' : '#2D3548';
+        ctx.fill();
+        if (inkSaver) {
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = '#1E293B';
+          ctx.stroke();
+        }
+      }
+
+      // Head + big glossy eye + tiny smile
+      ctx.beginPath();
+      ctx.arc(9.2, 4.4, 5.2, 0, Math.PI * 2);
+      ctx.fillStyle = f('#3B475C');
+      ctx.fill();
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = s('#2D3548');
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(10.5, 3, 2.4, 0, Math.PI * 2);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fill();
+      if (inkSaver) {
+        ctx.lineWidth = 1.3;
+        ctx.strokeStyle = '#1E293B';
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(11.1, 3.1, 1.2, 0, Math.PI * 2);
+      ctx.fillStyle = s('#1E293B');
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(10.6, 2.4, 0.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(8.5, 6.8);
+      ctx.quadraticCurveTo(10.5, 8.2, 12.2, 6.6);
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = inkSaver ? '#1E293B' : '#FFFBF2';
+      ctx.stroke();
+      break;
+    }
+
+    case 10: {
+      // Bridge (Oak-gold plank deck + support posts + steel-emerald hinge hub)
+      for (const px of [-11.5, 7]) {
+        roundedRectPath(ctx, px, 2, 4.5, 10.5, 2);
+        ctx.fillStyle = f('#B87638');
+        ctx.fill();
+        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = s('#6E3F19');
+        ctx.stroke();
+      }
+
+      roundedRectPath(ctx, -15.5, -6.5, 31, 10.5, 4.2);
+      ctx.fillStyle = f('#E8A652');
+      ctx.fill();
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = s('#6E3F19');
+      ctx.stroke();
+
+      ctx.lineWidth = 2.1;
+      ctx.strokeStyle = s('#6E3F19');
+      for (const sx of [-4.5, 5.2]) {
+        ctx.beginPath();
+        ctx.moveTo(sx, -6);
+        ctx.lineTo(sx, 3.5);
+        ctx.stroke();
+      }
+
+      if (!inkSaver) {
+        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = '#F8D9A8';
+        ctx.beginPath();
+        ctx.moveTo(-2, -3.5);
+        ctx.lineTo(2.8, -3.5);
+        ctx.moveTo(7.6, -3.5);
+        ctx.lineTo(12.2, -3.5);
+        ctx.stroke();
+      }
+
+      // Left pivot hinge hub with emerald gem
+      ctx.beginPath();
+      ctx.arc(-11.2, -1.2, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = f('#4A6B8A');
+      ctx.fill();
+      ctx.lineWidth = 2.1;
+      ctx.strokeStyle = s('#243447');
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(-11.2, -1.2, 2, 0, Math.PI * 2);
+      ctx.fillStyle = f('#30C567');
+      ctx.fill();
+      if (inkSaver) {
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = '#1E293B';
+        ctx.stroke();
+      }
+      break;
+    }
+
+    case 11: {
+      // Gate (Steel-blue barred vault door + coral lock diamond)
+      roundedRectPath(ctx, -13.5, -13.5, 27, 27, 5.5);
+      ctx.fillStyle = f('#4A6B8A');
+      ctx.fill();
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = s('#243447');
+      ctx.stroke();
+
+      roundedRectPath(ctx, -9.2, -9.2, 18.4, 18.4, 3);
+      ctx.fillStyle = inkSaver ? '#FFFFFF' : '#DCE7F3';
+      ctx.fill();
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = s('#243447');
+      ctx.stroke();
+
+      for (const bx of [-4.6, 0, 4.6]) {
+        ctx.beginPath();
+        ctx.moveTo(bx, -9);
+        ctx.lineTo(bx, 9);
+        ctx.lineWidth = 3.2;
+        ctx.strokeStyle = s('#243447');
+        ctx.stroke();
+        if (!inkSaver) {
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = '#F2F7FC';
+          ctx.stroke();
+        }
+      }
+
+      roundedRectPath(ctx, -11.5, -2.5, 23, 5, 2);
+      ctx.fillStyle = f('#5B7FA1');
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = s('#243447');
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(0, -4.4);
+      ctx.lineTo(4.2, 0);
+      ctx.lineTo(0, 4.4);
+      ctx.lineTo(-4.2, 0);
+      ctx.closePath();
+      ctx.fillStyle = f('#EE4D3A');
+      ctx.fill();
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = s('#8A2218');
+      ctx.stroke();
+      break;
+    }
+
+    case 12: {
+      // Flower (Meadow daisy matching ACTOR.FLOWER)
+      ctx.beginPath();
+      ctx.moveTo(0, 1.5);
+      ctx.lineTo(0, 14.5);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = s('#2D9E4B');
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(0, 10.5);
+      ctx.quadraticCurveTo(-7, 9.5, -8.2, 5.2);
+      ctx.quadraticCurveTo(-3.5, 5, 0, 10.5);
+      ctx.closePath();
+      ctx.fillStyle = f('#39C05E');
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = s('#1E6B34');
+      ctx.stroke();
+
+      for (let i = 0; i < 5; i++) {
+        const angle = -Math.PI / 2 + (i * Math.PI * 2) / 5;
+        const px = Math.cos(angle) * 7.2;
+        const py = -3.8 + Math.sin(angle) * 7.2;
+        ctx.beginPath();
+        ctx.arc(px, py, 4.6, 0, Math.PI * 2);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fill();
+        ctx.lineWidth = 2.1;
+        ctx.strokeStyle = s('#4A6857');
+        ctx.stroke();
+      }
+
+      ctx.beginPath();
+      ctx.arc(0, -3.8, 5.2, 0, Math.PI * 2);
+      ctx.fillStyle = f('#FFC933');
+      ctx.fill();
+      ctx.lineWidth = 2.1;
+      ctx.strokeStyle = s('#9C6009');
+      ctx.stroke();
+
+      if (!inkSaver) {
+        ctx.beginPath();
+        ctx.arc(-1.5, -5.2, 1.3, 0, Math.PI * 2);
+        ctx.fillStyle = '#FFF7C2';
+        ctx.fill();
+      }
+      break;
+    }
+
+    case 13: {
+      // Crate (Chunky wooden toy crate with cross-brace & corner nails)
+      roundedRectPath(ctx, -13.5, -13.5, 27, 27, 4.5);
+      ctx.fillStyle = f('#D9924C');
+      ctx.fill();
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = s('#7A481D');
+      ctx.stroke();
+
+      roundedRectPath(ctx, -9.2, -9.2, 18.4, 18.4, 2);
+      ctx.fillStyle = f('#F0BE78');
+      ctx.fill();
+      ctx.lineWidth = 1.9;
+      ctx.strokeStyle = s('#7A481D');
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(-8.2, 8.2);
+      ctx.lineTo(8.2, -8.2);
+      ctx.lineWidth = 5.4;
+      ctx.strokeStyle = s('#7A481D');
+      ctx.stroke();
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = f('#D9924C');
+      ctx.stroke();
+
+      for (const [nx, ny] of [
+        [-11.2, -11.2],
+        [11.2, -11.2],
+        [-11.2, 11.2],
+        [11.2, 11.2],
+      ] as const) {
+        ctx.beginPath();
+        ctx.arc(nx, ny, 1.25, 0, Math.PI * 2);
+        ctx.fillStyle = s('#7A481D');
+        ctx.fill();
+      }
+      break;
+    }
+
+    case 14: {
+      // Cloud (Fluffy smiling toy cloud)
+      ctx.beginPath();
+      ctx.moveTo(-10.5, 8.5);
+      ctx.bezierCurveTo(-16.5, 8.5, -16.8, 1.5, -12, -0.5);
+      ctx.bezierCurveTo(-12.5, -7, -6.5, -10.5, -2, -9.5);
+      ctx.bezierCurveTo(3.5, -11, 10.5, -8, 10.5, -1.5);
+      ctx.bezierCurveTo(16.5, -0.5, 16.5, 8.5, 10.5, 8.5);
+      ctx.closePath();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fill();
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = s('#4D7EAD');
+      ctx.stroke();
+
+      if (!inkSaver) {
+        ctx.beginPath();
+        ctx.moveTo(-9, 6);
+        ctx.lineTo(9, 6);
+        ctx.lineWidth = 2.4;
+        ctx.strokeStyle = '#CFE8FF';
+        ctx.stroke();
+      }
+
+      for (const ex of [-4, 4]) {
+        ctx.beginPath();
+        ctx.arc(ex, 0.2, 1.65, 0, Math.PI * 2);
+        ctx.fillStyle = s('#2D3548');
+        ctx.fill();
+      }
+
+      ctx.beginPath();
+      ctx.moveTo(-2.4, 3.4);
+      ctx.quadraticCurveTo(0, 5.6, 2.4, 3.4);
+      ctx.lineWidth = 1.9;
+      ctx.strokeStyle = s('#2D3548');
+      ctx.stroke();
+      break;
+    }
+
+    case 15:
+    default: {
+      // Rocket (Playful cream & coral toy rocket with porthole & flame)
+      // Flame
+      ctx.beginPath();
+      ctx.moveTo(-3.8, 8.5);
+      ctx.quadraticCurveTo(-4.5, 13.5, 0, 16.2);
+      ctx.quadraticCurveTo(4.5, 13.5, 3.8, 8.5);
+      ctx.closePath();
+      ctx.fillStyle = f('#FF8C32');
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = s('#B83B14');
+      ctx.stroke();
+
+      if (!inkSaver) {
+        ctx.beginPath();
+        ctx.moveTo(-1.8, 8.8);
+        ctx.quadraticCurveTo(-2, 11.8, 0, 13.5);
+        ctx.quadraticCurveTo(2, 11.8, 1.8, 8.8);
+        ctx.closePath();
+        ctx.fillStyle = '#FFD23F';
+        ctx.fill();
+      }
+
+      // Left & right fins
+      for (const dir of [-1, 1] as const) {
+        ctx.beginPath();
+        ctx.moveTo(dir * 5.8, 1);
+        ctx.lineTo(dir * 12.2, 8.5);
+        ctx.lineTo(dir * 11, 11.2);
+        ctx.lineTo(dir * 5.4, 8);
+        ctx.closePath();
+        ctx.fillStyle = f('#EE4D3A');
+        ctx.fill();
+        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = s('#8A2218');
+        ctx.stroke();
+      }
+
+      // Fuselage
+      ctx.beginPath();
+      ctx.moveTo(0, -15.5);
+      ctx.bezierCurveTo(6.8, -10.5, 7.6, -1, 6, 8.5);
+      ctx.lineTo(-6, 8.5);
+      ctx.bezierCurveTo(-7.6, -1, -6.8, -10.5, 0, -15.5);
+      ctx.closePath();
+      ctx.fillStyle = f('#FFFBF2');
+      ctx.fill();
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = s('#2D3548');
+      ctx.stroke();
+
+      // Coral nose cone
+      ctx.beginPath();
+      ctx.moveTo(0, -15.5);
+      ctx.bezierCurveTo(3.4, -12.6, 5.2, -9.4, 5.7, -6.8);
+      ctx.quadraticCurveTo(0, -5.5, -5.7, -6.8);
+      ctx.bezierCurveTo(-5.2, -9.4, -3.4, -12.6, 0, -15.5);
+      ctx.closePath();
+      ctx.fillStyle = f('#EE4D3A');
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = s('#8A2218');
+      ctx.stroke();
+
+      // Porthole window
+      ctx.beginPath();
+      ctx.arc(0, 0.2, 3.8, 0, Math.PI * 2);
+      ctx.fillStyle = f('#45C8F5');
+      ctx.fill();
+      ctx.lineWidth = 2.1;
+      ctx.strokeStyle = s('#2D3548');
+      ctx.stroke();
+
+      if (!inkSaver) {
+        ctx.beginPath();
+        ctx.arc(-1.2, -1, 1.1, 0, Math.PI * 2);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fill();
       }
       break;
     }

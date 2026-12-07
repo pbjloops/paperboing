@@ -138,6 +138,30 @@ const SVG_SPRING = svg(`
   <path d="M15.5 37.8H26" stroke="#7A869A" stroke-width="1.6"/>
 `);
 
+const SVG_SPRING_RIGHT = svg(`
+  <g transform="rotate(22 24 36)">
+    <path d="M17 18.5L31 23L17 28L31 32.5L18 36" stroke="#94620B" stroke-width="5.8"/>
+    <path d="M17 18.5L31 23L17 28L31 32.5L18 36" stroke="#F7C62E" stroke-width="3.2"/>
+    <path d="M18.5 19L29.5 22.6M18.5 28.4L29.5 32" stroke="#FFF2A6" stroke-width="1.3"/>
+    <rect x="10.5" y="9.5" width="27" height="9.2" rx="4.6" fill="#EE4D3A" stroke="#8A2218" stroke-width="2.5"/>
+    <path d="M20.5 15.8L24 12.2L27.5 15.8" stroke="#FFFFFF" stroke-width="2.6"/>
+  </g>
+  <rect x="11.5" y="35.5" width="25" height="6" rx="3" fill="#3A4352" stroke="#2D3548" stroke-width="2.5"/>
+  <path d="M15.5 37.8H26" stroke="#7A869A" stroke-width="1.6"/>
+`);
+
+const SVG_SPRING_LEFT = svg(`
+  <g transform="rotate(-22 24 36)">
+    <path d="M17 18.5L31 23L17 28L31 32.5L18 36" stroke="#94620B" stroke-width="5.8"/>
+    <path d="M17 18.5L31 23L17 28L31 32.5L18 36" stroke="#F7C62E" stroke-width="3.2"/>
+    <path d="M18.5 19L29.5 22.6M18.5 28.4L29.5 32" stroke="#FFF2A6" stroke-width="1.3"/>
+    <rect x="10.5" y="9.5" width="27" height="9.2" rx="4.6" fill="#EE4D3A" stroke="#8A2218" stroke-width="2.5"/>
+    <path d="M20.5 15.8L24 12.2L27.5 15.8" stroke="#FFFFFF" stroke-width="2.6"/>
+  </g>
+  <rect x="11.5" y="35.5" width="25" height="6" rx="3" fill="#3A4352" stroke="#2D3548" stroke-width="2.5"/>
+  <path d="M15.5 37.8H26" stroke="#7A869A" stroke-width="1.6"/>
+`);
+
 const SVG_CROWN = svg(`
   <circle cx="24" cy="25" r="19" fill="#FFF5CC"/>
   <path d="M9 35L7 17.5L16.5 24L24 12.5L31.5 24L41 17.5L39 35C39 36.7 37.7 38 36 38H12C10.3 38 9 36.7 9 35Z" fill="#FFC933" stroke="#8A540A" stroke-width="2.5"/>
@@ -151,6 +175,18 @@ const SVG_CROWN = svg(`
   <circle cx="33" cy="29" r="2.3" fill="#39C05E" stroke="#1B5E2E" stroke-width="1.6"/>
   <path d="M39.5 7.5L40.3 9.7L42.5 10.5L40.3 11.3L39.5 13.5L38.7 11.3L36.5 10.5L38.7 9.7Z" fill="#FFC933"/>
   <path d="M9.5 8.5L10.1 10.1L11.7 10.7L10.1 11.3L9.5 12.9L8.9 11.3L7.3 10.7L8.9 10.1Z" fill="#45C8F5"/>
+`);
+
+const SVG_CROWN_LOCKED = svg(`
+  <circle cx="24" cy="24" r="20" fill="#FFF5CC" stroke="#E09818" stroke-width="2.2" stroke-dasharray="4.5 3.5"/>
+  <path d="M10.5 33.5L9 18.5L17.2 24L24 14L30.8 24L39 18.5L37.5 33.5C37.5 35 36.3 36 34.8 36H13.2C11.7 36 10.5 35 10.5 33.5Z" fill="#FFC933" stroke="#8A540A" stroke-width="2.3"/>
+  <path d="M12.5 32H35.5" stroke="#E09412" stroke-width="2.6"/>
+  <circle cx="24" cy="13" r="2.5" fill="#FFD966" stroke="#8A540A" stroke-width="1.8"/>
+  <polygon points="24,23.5 27,27 24,30.5 21,27" fill="#EA483A" stroke="#8A2218" stroke-width="1.5"/>
+  <circle cx="35.5" cy="34.5" r="9" fill="#FFFBF2" stroke="#995E0E" stroke-width="2"/>
+  <path d="M32.5 33.5V31.2C32.5 29.5 33.8 28.2 35.5 28.2C37.2 28.2 38.5 29.5 38.5 31.2V33.5" stroke="#4C5D73" stroke-width="2.2"/>
+  <rect x="30.5" y="33.2" width="10" height="7.2" rx="2.2" fill="#F5B623" stroke="#8C520B" stroke-width="1.8"/>
+  <circle cx="35.5" cy="36.4" r="1.1" fill="#5C3B0D"/>
 `);
 
 const SVG_STAR = svg(`
@@ -232,6 +268,178 @@ const SVG_BUDDY = svg(`
   <path d="M36 9.5C34.5 7.5 31.3 8.2 31.3 10.8C31.3 13.4 36 16.2 36 16.2C36 16.2 40.7 13.4 40.7 10.8C40.7 8.2 37.5 7.5 36 9.5Z" fill="#FF6B7A" stroke="#9E2434" stroke-width="2"/>
 `);
 
+const SVG_SWITCH_TOGGLE = svg(`
+  <circle cx="24" cy="24" r="20.5" fill="#E5F2FF"/>
+  <path d="M13 29.5C13 21.8 17.8 16.5 24 16.5C30.2 16.5 35 21.8 35 29.5Z" fill="#EE4D3A" stroke="#8C2318" stroke-width="2.5"/>
+  <path d="M17.5 22.8C19 20.4 21.4 19.2 24.4 19.2" stroke="#FFFFFF" stroke-width="2.4" opacity="0.82"/>
+  <rect x="7.5" y="28.5" width="33" height="9.5" rx="4.5" fill="#4C5D73" stroke="#2D3548" stroke-width="2.5"/>
+  <path d="M12.5 31.6H35.5" stroke="#7E93AD" stroke-width="2"/>
+  <circle cx="12.5" cy="33.4" r="1.5" fill="#CBD8E6"/>
+  <circle cx="35.5" cy="33.4" r="1.5" fill="#CBD8E6"/>
+  <path d="M24 9.5V12.5M14.5 12.5L16.5 14.8M33.5 12.5L31.5 14.8" stroke="#F59E2D" stroke-width="2.4"/>
+`);
+
+const SVG_SWITCH_PAD = svg(`
+  <circle cx="24" cy="24" r="20.5" fill="#E5F2FF"/>
+  <rect x="10" y="20.5" width="28" height="8.5" rx="4" fill="#3FA9F5" stroke="#1E5585" stroke-width="2.5"/>
+  <path d="M14.5 23.4H26.5" stroke="#A6DDFF" stroke-width="2.2"/>
+  <path d="M21 12.5L24 15.8L27 12.5" stroke="#2E8BE6" stroke-width="2.8"/>
+  <rect x="6.5" y="27.5" width="35" height="9.5" rx="4.5" fill="#4C5D73" stroke="#2D3548" stroke-width="2.5"/>
+  <path d="M11.5 30.6H36.5" stroke="#7E93AD" stroke-width="1.9"/>
+  <circle cx="11.5" cy="32.4" r="1.6" fill="#CBD8E6"/>
+  <circle cx="36.5" cy="32.4" r="1.6" fill="#CBD8E6"/>
+`);
+
+const SVG_ALL_STARS = svg(`
+  <circle cx="24" cy="24" r="20.5" fill="#FFF5CC"/>
+  <circle cx="24" cy="24" r="16.5" stroke="#F5B623" stroke-width="1.8" stroke-dasharray="4 3.5" opacity="0.72"/>
+  <path d="M24 7.5L26.8 13.3L33.2 14.2L28.6 18.7L29.7 25L24 22L18.3 25L19.4 18.7L14.8 14.2L21.2 13.3Z" fill="#FFD23F" stroke="#9C6009" stroke-width="2.2"/>
+  <path d="M24 10.6L25.6 14" stroke="#FFF8C4" stroke-width="1.8"/>
+  <path d="M13.5 23.5L15.4 27.4L19.7 28L16.6 31L17.3 35.3L13.5 33.3L9.7 35.3L10.4 31L7.3 28L11.6 27.4Z" fill="#FFC933" stroke="#9C6009" stroke-width="2"/>
+  <path d="M34.5 23.5L36.4 27.4L40.7 28L37.6 31L38.3 35.3L34.5 33.3L30.7 35.3L31.4 31L28.3 28L32.6 27.4Z" fill="#FFC933" stroke="#9C6009" stroke-width="2"/>
+  <path d="M38 9.5L38.8 11.4L40.7 12.2L38.8 13L38 14.9L37.2 13L35.3 12.2L37.2 11.4Z" fill="#FFA928"/>
+  <path d="M10 11L10.7 12.6L12.3 13.3L10.7 14L10 15.6L9.3 14L7.7 13.3L9.3 12.6Z" fill="#FFA928"/>
+`);
+
+const SVG_CRITTER_GENTLE = svg(`
+  <circle cx="24" cy="24" r="20.5" fill="#FFEAE6"/>
+  <path d="M14 35.5V39M21 36V39.5M28 36V39.5" stroke="#2D3548" stroke-width="2.6"/>
+  <path d="M34.5 19.5C36 15.2 38.5 13.5 40.5 13.8" stroke="#2D3548" stroke-width="2.2"/>
+  <circle cx="40.8" cy="13.8" r="1.8" fill="#EE4D3A" stroke="#2D3548" stroke-width="1.5"/>
+  <path d="M31.5 18.2C32.2 14 34 12.2 36 11.8" stroke="#2D3548" stroke-width="2.2"/>
+  <circle cx="36.2" cy="11.8" r="1.6" fill="#EE4D3A" stroke="#2D3548" stroke-width="1.5"/>
+  <ellipse cx="22.5" cy="34.2" rx="13.2" ry="3.2" fill="#FFF4DE" stroke="#2D3548" stroke-width="2"/>
+  <path d="M8.8 33.2C8.8 21.8 15.6 15.5 24 15.5C31.2 15.5 36.2 20.5 36.8 33.2Z" fill="#EE4D3A" stroke="#2D3548" stroke-width="2.5"/>
+  <path d="M13 24C14.8 20.4 18.2 18.6 22 18.5" stroke="#FF9B8E" stroke-width="2.4"/>
+  <circle cx="15.5" cy="26.5" r="2.5" fill="#2D3548"/>
+  <circle cx="22.5" cy="22.2" r="2.6" fill="#2D3548"/>
+  <circle cx="22.5" cy="29.8" r="2.2" fill="#2D3548"/>
+  <path d="M29.2 18.5C34.2 18.8 38.2 22.8 38.5 29.5C38.5 32.5 36.4 34.4 33.4 34.4H29.2Z" fill="#3A4352" stroke="#2D3548" stroke-width="2.4"/>
+  <circle cx="34.5" cy="24.8" r="3.4" fill="#FFFFFF"/>
+  <circle cx="35.3" cy="25" r="1.8" fill="#2D3548"/>
+  <circle cx="34.3" cy="23.8" r="0.85" fill="#FFFFFF"/>
+  <path d="M32 30.2C33.4 31.6 35.4 31.4 36.5 30.2" stroke="#FFF4DE" stroke-width="1.8"/>
+`);
+
+const SVG_CRITTER_BRISK = svg(`
+  <circle cx="24" cy="24" r="20.5" fill="#FFF3D6"/>
+  <path d="M5.5 21H11.5M4.5 26H10M6.5 31H11" stroke="#45B5F5" stroke-width="2.4"/>
+  <path d="M15 35.5L13.5 39M22 36L20.5 39.5M29 36L28 39.5" stroke="#2D3548" stroke-width="2.6"/>
+  <path d="M35.5 19.5C37.5 15.8 40 14.5 42 14.8" stroke="#2D3548" stroke-width="2.2"/>
+  <circle cx="42" cy="14.8" r="1.7" fill="#FFD23F" stroke="#2D3548" stroke-width="1.5"/>
+  <ellipse cx="23.5" cy="34.2" rx="12.8" ry="3" fill="#FFF4DE" stroke="#2D3548" stroke-width="2"/>
+  <path d="M10.5 33.2C10.5 22.2 17 16.5 25 16.5C32 16.5 36.8 21.2 37.5 33.2Z" fill="#F59E2D" stroke="#2D3548" stroke-width="2.5"/>
+  <path d="M14.5 22.8L19.5 26.2L14.5 29.6" stroke="#FFF6B8" stroke-width="2.6"/>
+  <path d="M21 22.2L26 26.2L21 30.2" stroke="#FFD23F" stroke-width="2.8"/>
+  <path d="M29.8 19C34.8 19.4 38.8 23.2 39.2 29.6C39.2 32.5 37.2 34.2 34.2 34.2H29.8Z" fill="#3A4352" stroke="#2D3548" stroke-width="2.4"/>
+  <circle cx="35.2" cy="24.8" r="3.4" fill="#FFFFFF"/>
+  <circle cx="36" cy="25" r="1.8" fill="#2D3548"/>
+  <circle cx="35" cy="23.8" r="0.85" fill="#FFFFFF"/>
+  <path d="M32.5 30.2C34 31.5 36 31.2 37.2 30" stroke="#FFF4DE" stroke-width="1.8"/>
+`);
+
+const SVG_GATE_1X1 = svg(`
+  <circle cx="24" cy="24" r="20.5" fill="#E6EEF8"/>
+  <rect x="9" y="9" width="30" height="30" rx="6.5" fill="#4A6B8A" stroke="#2D3548" stroke-width="2.5"/>
+  <path d="M14 12.2H34" stroke="#85A7C7" stroke-width="2.2"/>
+  <rect x="13.5" y="14" width="21" height="20" rx="3" fill="#344C66" stroke="#2D3548" stroke-width="2"/>
+  <path d="M18.5 14.5V33.5M24 14.5V33.5M29.5 14.5V33.5" stroke="#E6EEF6" stroke-width="3.2"/>
+  <path d="M18.5 14.5V33.5M24 14.5V33.5M29.5 14.5V33.5" stroke="#2D3548" stroke-width="1"/>
+  <polygon points="24,19.5 28.2,24 24,28.5 19.8,24" fill="#EE4D3A" stroke="#2D3548" stroke-width="2"/>
+  <circle cx="23.2" cy="23" r="1" fill="#FFFFFF"/>
+`);
+
+const SVG_GATE_1X2 = svg(`
+  <rect x="13" y="5.5" width="22" height="37" rx="5.5" fill="#4A6B8A" stroke="#2D3548" stroke-width="2.5"/>
+  <path d="M17.5 8.5H30.5" stroke="#85A7C7" stroke-width="2"/>
+  <rect x="16.8" y="10.2" width="14.4" height="27.6" rx="2.5" fill="#344C66" stroke="#2D3548" stroke-width="1.8"/>
+  <path d="M21 10.8V37.2M27 10.8V37.2" stroke="#E6EEF6" stroke-width="2.8"/>
+  <rect x="15.5" y="21.5" width="17" height="5" rx="2" fill="#4A6B8A" stroke="#2D3548" stroke-width="2"/>
+  <polygon points="24,20 27.6,24 24,28 20.4,24" fill="#EE4D3A" stroke="#2D3548" stroke-width="1.8"/>
+  <circle cx="23.3" cy="23.2" r="0.9" fill="#FFFFFF"/>
+`);
+
+const SVG_GATE_2X1 = svg(`
+  <circle cx="24" cy="24" r="20.5" fill="#FFF2DC"/>
+  <rect x="8.5" y="20" width="32" height="12" rx="4.5" fill="#E0A25E" stroke="#2D3548" stroke-width="2.5"/>
+  <path d="M13 23H36" stroke="#FCE09B" stroke-width="2.2"/>
+  <path d="M24.5 20.5V31.5" stroke="#7A4B24" stroke-width="2.2"/>
+  <rect x="11" y="29.5" width="28" height="3.5" rx="1.6" fill="#4A6B8A" stroke="#2D3548" stroke-width="1.8"/>
+  <circle cx="11.5" cy="26" r="5.2" fill="#4A6B8A" stroke="#2D3548" stroke-width="2.2"/>
+  <circle cx="11.5" cy="26" r="2.2" fill="#30C567"/>
+  <path d="M26 14H36M33 11L36.5 14L33 17" stroke="#2E8BE6" stroke-width="2.4"/>
+`);
+
+const SVG_GATE_3X1 = svg(`
+  <circle cx="24" cy="24" r="20.5" fill="#FFF2DC"/>
+  <rect x="5.5" y="20.5" width="37" height="11" rx="4" fill="#E0A25E" stroke="#2D3548" stroke-width="2.5"/>
+  <path d="M10 23.2H39" stroke="#FCE09B" stroke-width="2"/>
+  <path d="M18.5 21V31M30.5 21V31" stroke="#7A4B24" stroke-width="2.2"/>
+  <rect x="8" y="29.2" width="33" height="3.4" rx="1.5" fill="#4A6B8A" stroke="#2D3548" stroke-width="1.8"/>
+  <circle cx="9.2" cy="26" r="4.6" fill="#4A6B8A" stroke="#2D3548" stroke-width="2.2"/>
+  <circle cx="9.2" cy="26" r="1.9" fill="#30C567"/>
+  <path d="M22 14.5H39M36 11.5L39.5 14.5L36 17.5" stroke="#2E8BE6" stroke-width="2.4"/>
+`);
+
+const SVG_FLIP_SWITCH = svg(`
+  <path d="M8.5 31.5C8.5 27.2 11.4 24.5 15.2 24.5C19 24.5 22 27.2 22 31.5Z" fill="#30C567" stroke="#1B6B38" stroke-width="2.3"/>
+  <rect x="5.5" y="31" width="19.5" height="6.8" rx="3.2" fill="#4C5D73" stroke="#2D3548" stroke-width="2.3"/>
+  <rect x="29.5" y="13.5" width="12" height="23.5" rx="3.5" fill="#DCEEF8" stroke="#30C567" stroke-width="2.2" stroke-dasharray="3.5 3"/>
+  <rect x="29.5" y="12" width="12" height="5" rx="2.2" fill="#4A6B8A" stroke="#2D3548" stroke-width="2"/>
+  <rect x="29.5" y="34" width="12" height="5" rx="2.2" fill="#4A6B8A" stroke="#2D3548" stroke-width="2"/>
+  <path d="M15.5 21C16.5 12.5 23.5 9.5 29.5 12" stroke="#30C567" stroke-width="3.2"/>
+  <path d="M25.5 8.5L30.8 12.4L25 15" stroke="#30C567" stroke-width="3"/>
+  <path d="M24 21L25.2 23.8L28 25L25.2 26.2L24 29L22.8 26.2L20 25L22.8 23.8Z" fill="#FFD23F" stroke="#9C6009" stroke-width="1.4"/>
+`);
+
+const SVG_FLOWER_CREST = svg(`
+  <circle cx="24" cy="24" r="20.5" fill="#E8FAEC"/>
+  <path d="M24 24V39" stroke="#2D9E4B" stroke-width="3.2"/>
+  <path d="M24 33.5C19.5 33.3 16.5 31.5 15.5 28.8C19 28.3 22.5 30 24 33.5Z" fill="#39C05E" stroke="#1E6B34" stroke-width="2"/>
+  <circle cx="24" cy="11.5" r="4.8" fill="#FFFFFF" stroke="#4A6857" stroke-width="2.2"/>
+  <circle cx="31.2" cy="16.4" r="4.8" fill="#FFFFFF" stroke="#4A6857" stroke-width="2.2"/>
+  <circle cx="28.6" cy="24.5" r="4.8" fill="#FFFFFF" stroke="#4A6857" stroke-width="2.2"/>
+  <circle cx="19.4" cy="24.5" r="4.8" fill="#FFFFFF" stroke="#4A6857" stroke-width="2.2"/>
+  <circle cx="16.8" cy="16.4" r="4.8" fill="#FFFFFF" stroke="#4A6857" stroke-width="2.2"/>
+  <circle cx="24" cy="18.8" r="5.4" fill="#FFC933" stroke="#9C6009" stroke-width="2.2"/>
+  <circle cx="22.4" cy="17.2" r="1.4" fill="#FFF7C2"/>
+`);
+
+const SVG_CRATE_CREST = svg(`
+  <circle cx="24" cy="24" r="20.5" fill="#FCEFD9"/>
+  <rect x="10.5" y="10.5" width="27" height="27" rx="5.5" fill="#DFA05B" stroke="#6E3F19" stroke-width="2.5"/>
+  <rect x="15" y="15" width="18" height="18" rx="2.8" fill="#C67F3C" stroke="#6E3F19" stroke-width="2.1"/>
+  <path d="M15.8 32.2L32.2 15.8" stroke="#DFA05B" stroke-width="4.8"/>
+  <path d="M15.8 32.2L32.2 15.8" stroke="#6E3F19" stroke-width="2.1"/>
+  <path d="M14 13H26.5" stroke="#F6D19E" stroke-width="2"/>
+  <circle cx="13" cy="13" r="1.1" fill="#6E3F19"/>
+  <circle cx="35" cy="13" r="1.1" fill="#6E3F19"/>
+  <circle cx="13" cy="35" r="1.1" fill="#6E3F19"/>
+  <circle cx="35" cy="35" r="1.1" fill="#6E3F19"/>
+`);
+
+const SVG_CLOUD_CREST = svg(`
+  <circle cx="24" cy="24" r="20.5" fill="#E4F4FF"/>
+  <circle cx="33" cy="16" r="6.2" fill="#FFD23F" stroke="#C97F10" stroke-width="2"/>
+  <path d="M13 33.5H34.5C38 33.5 40.5 31 40.5 27.8C40.5 24.8 38.2 22.4 35.3 22.1C34.3 17.5 30.2 14.2 25.3 14.2C20.8 14.2 17 17.1 15.7 21.1C11.8 21.4 8.8 24.4 8.8 28.2C8.8 31.2 10.6 33.5 13 33.5Z" fill="#FFFFFF" stroke="#3A6E9E" stroke-width="2.5"/>
+  <path d="M13.5 30.8H35.5" stroke="#CBE9FF" stroke-width="2.6"/>
+  <path d="M19.5 18.8C21.2 17.4 23.4 16.8 25.8 17" stroke="#A6DDFF" stroke-width="2"/>
+  <path d="M11.5 11L12.3 13L14.3 13.8L12.3 14.6L11.5 16.6L10.7 14.6L8.7 13.8L10.7 13Z" fill="#FFD23F"/>
+`);
+
+const SVG_ROCKET_CREST = svg(`
+  <circle cx="24" cy="24" r="20.5" fill="#F1ECFF"/>
+  <path d="M10.5 37.5C11.2 33 13.5 30.8 16.5 30.5C16.2 33.5 14 36.2 10.5 37.5Z" fill="#FFD23F" stroke="#D96B14" stroke-width="2"/>
+  <path d="M14.5 24.5L10.5 27L14 31.5L18.2 29Z" fill="#EE4D3A" stroke="#8C2318" stroke-width="2.2"/>
+  <path d="M23.5 33.5L21 37.5L16.5 34L19 29.8Z" fill="#EE4D3A" stroke="#8C2318" stroke-width="2.2"/>
+  <path d="M36.5 11.5C30 11.5 22.8 14.8 17.2 21.4L14.8 26.8L21.2 33.2L26.6 30.8C33.2 25.2 36.5 18 36.5 11.5Z" fill="#FFFDF6" stroke="#2D3548" stroke-width="2.5"/>
+  <path d="M36.5 11.5C33.2 11.5 29.8 12.6 26.8 14.4L33.6 21.2C35.4 18.2 36.5 14.8 36.5 11.5Z" fill="#EE4D3A" stroke="#8C2318" stroke-width="2.2"/>
+  <circle cx="25.8" cy="22.2" r="4.1" fill="#45C8F5" stroke="#2D3548" stroke-width="2.2"/>
+  <circle cx="24.5" cy="21" r="1.3" fill="#FFFFFF"/>
+  <path d="M12.5 12.5L13.3 14.5L15.3 15.3L13.3 16.1L12.5 18.1L11.7 16.1L9.7 15.3L11.7 14.5Z" fill="#FFD23F"/>
+  <circle cx="36" cy="34" r="2" fill="#8B5CF6"/>
+`);
+
 // ---------------------------------------------------------------------------
 // 3-Slot Picture Rule Pictograms
 // ---------------------------------------------------------------------------
@@ -250,6 +458,9 @@ const TRIGGER_SVGS: Record<RuleTrigger, string> = {
   5: SVG_PORTAL_BLUE,
   6: SVG_SPIKE,
   7: SVG_BUDDY,
+  8: SVG_SWITCH_TOGGLE,
+  9: SVG_ALL_STARS,
+  10: SVG_CRITTER_GENTLE,
 };
 
 const ACTION_SVGS: Record<RuleAction, string> = {
@@ -323,6 +534,9 @@ const ACTION_SVGS: Record<RuleAction, string> = {
     <circle cx="29.5" cy="29.2" r="1.8" fill="#FFFFFF" opacity="0.9"/>
     <path d="M24 6.5V9.5M24 38.5V41.5" stroke="#F59E2D" stroke-width="2.5"/>
   `),
+
+  // 7: FLIP_SWITCH — Emerald switch pressing down + curved flip arrow opening steel gate + spark
+  7: SVG_FLIP_SWITCH,
 };
 
 // ---------------------------------------------------------------------------
@@ -420,6 +634,12 @@ const ACTOR_STAMP_SVGS: Record<ActorKind, string> = {
     <circle cx="24" cy="19" r="5.6" fill="#FFC933" stroke="#9C6009" stroke-width="2.2"/>
     <circle cx="22.4" cy="17.4" r="1.4" fill="#FFF7C2"/>
   `),
+  // 10: SWITCH (Toggle default; Pressure Pad via getActorStampSvg(10, 1))
+  10: SVG_SWITCH_TOGGLE,
+  // 11: GATE (1x1 barred door default; 1x2 / 2x1 / 3x1 via getActorStampSvg(11, param))
+  11: SVG_GATE_1X1,
+  // 12: CRITTER (Gentle ladybug default; Brisk beetle via getActorStampSvg(12, 1))
+  12: SVG_CRITTER_GENTLE,
 };
 
 // ---------------------------------------------------------------------------
@@ -768,7 +988,7 @@ const UI_ICON_SVGS: Record<UiIconName, string> = {
 };
 
 // ---------------------------------------------------------------------------
-// Trading Card Badge Icons (IconId 0..7) & Matching Pastel Pill Backgrounds
+// Trading Card Badge Icons (IconId 0..15) & Matching Pastel Pill Backgrounds
 // ---------------------------------------------------------------------------
 
 export const CARD_ICON_BG: Record<IconId, string> = {
@@ -780,6 +1000,14 @@ export const CARD_ICON_BG: Record<IconId, string> = {
   5: '#FFEEDB', // Spring
   6: '#DCF6FA', // Both Frogs
   7: '#FDE8E6', // Mushroom
+  8: '#E5F2FF', // Switch
+  9: '#FFEAE6', // Beetle
+  10: '#FFF2DC', // Bridge
+  11: '#E6EEF8', // Gate
+  12: '#E8FAEC', // Flower
+  13: '#FCEFD9', // Crate
+  14: '#E4F4FF', // Cloud
+  15: '#F1ECFF', // Rocket
 };
 
 const CARD_ICON_SVGS: Record<IconId, string> = {
@@ -791,6 +1019,14 @@ const CARD_ICON_SVGS: Record<IconId, string> = {
   5: SVG_SPRING,
   6: SVG_BOTH_FROGS,
   7: ACTOR_STAMP_SVGS[8],
+  8: SVG_SWITCH_TOGGLE,
+  9: SVG_CRITTER_GENTLE,
+  10: SVG_GATE_2X1,
+  11: SVG_GATE_1X1,
+  12: SVG_FLOWER_CREST,
+  13: SVG_CRATE_CREST,
+  14: SVG_CLOUD_CREST,
+  15: SVG_ROCKET_CREST,
 };
 
 export function getCardIconSvg(iconId: IconId): string {
@@ -813,7 +1049,29 @@ export function getTileStampSvg(tile: TileId): string {
   return TILE_STAMP_SVGS[tile] ?? TILE_STAMP_SVGS[0];
 }
 
-export function getActorStampSvg(actor: ActorKind): string {
+export function getActorStampSvg(actor: ActorKind, param = 0): string {
+  const p = (param | 0) & 0x0f;
+  if (actor === 2) {
+    if (p === 1) return SVG_SPRING_RIGHT;
+    if (p === 2) return SVG_SPRING_LEFT;
+    return SVG_SPRING;
+  }
+  if (actor === 4) {
+    return (p & 1) !== 0 ? SVG_CROWN_LOCKED : SVG_CROWN;
+  }
+  if (actor === 10) {
+    return (p & 1) !== 0 ? SVG_SWITCH_PAD : SVG_SWITCH_TOGGLE;
+  }
+  if (actor === 11) {
+    const span = (p >>> 2) & 3;
+    if (span === 1) return SVG_GATE_1X2;
+    if (span === 2) return SVG_GATE_2X1;
+    if (span === 3) return SVG_GATE_3X1;
+    return SVG_GATE_1X1;
+  }
+  if (actor === 12) {
+    return (p & 1) !== 0 ? SVG_CRITTER_BRISK : SVG_CRITTER_GENTLE;
+  }
   return ACTOR_STAMP_SVGS[actor] ?? ACTOR_STAMP_SVGS[0];
 }
 

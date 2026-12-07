@@ -454,7 +454,9 @@ export class RuleRack {
             ? RULE_ACTION.SPARK_POP
             : nextTrigger === RULE_TRIGGER.CROWN
               ? RULE_ACTION.CONFETTI_WIN
-              : RULE_ACTION.BOING;
+              : nextTrigger === RULE_TRIGGER.SWITCH || nextTrigger === RULE_TRIGGER.ALL_STARS
+                ? RULE_ACTION.FLIP_SWITCH
+                : RULE_ACTION.BOING;
 
     const newRule: Rule = {
       subject: RULE_SUBJECT.FROG,
@@ -588,6 +590,7 @@ export class RuleRack {
     if (top < margin) {
       top = Math.min(window.innerHeight - pRect.height - margin, aRect.bottom + 10);
     }
+    top = Math.max(margin, top);
 
     this.pickerEl.style.left = `${Math.round(left)}px`;
     this.pickerEl.style.top = `${Math.round(top)}px`;

@@ -16,6 +16,8 @@ const SFX_PRIORITY: Record<ToySfxId, number> = {
   speed: 7,
   shakePop: 7,
   spark: 6,
+  switchClick: 6,
+  critterBoop: 6,
   crumble: 5,
   diceRattle: 5,
   jump: 4,
@@ -39,6 +41,8 @@ const EVENT_COOLDOWN_MS: Record<ToySfxId, number> = {
   uiPop: 30,
   scanOk: 150,
   scanErr: 150,
+  switchClick: 75,
+  critterBoop: 75,
   cardFlip: 60,
   diceRattle: 120,
 };
@@ -867,6 +871,56 @@ export class ToySynth {
           peakGain: 0.13,
           attack: 0.006,
           cutoffHz: 1000,
+        });
+        break;
+      }
+
+      case 'switchClick': {
+        // Crisp mechanical triangle click (740 -> 280Hz, 28ms) + warm sine latch chime (523.25 -> 659.25Hz, 95ms)
+        this.playTone(ctx, {
+          type: 'triangle',
+          startTime: t,
+          duration: 0.028,
+          startFreq: 740 * mult,
+          endFreq: 280 * mult,
+          peakGain: 0.18,
+          attack: 0.002,
+          cutoffHz: 2600,
+        });
+        this.playTone(ctx, {
+          type: 'sine',
+          startTime: t + 0.018,
+          duration: 0.095,
+          startFreq: 523.25 * mult,
+          endFreq: 659.25 * mult,
+          peakGain: 0.16,
+          attack: 0.004,
+          cutoffHz: 3200,
+        });
+        break;
+      }
+
+      case 'critterBoop': {
+        // Bouncy sine pop (440 -> 780Hz, 85ms) + soft triangle harmonic (620 -> 490Hz, 65ms)
+        this.playTone(ctx, {
+          type: 'sine',
+          startTime: t,
+          duration: 0.085,
+          startFreq: 440 * mult,
+          endFreq: 780 * mult,
+          peakGain: 0.19,
+          attack: 0.004,
+          cutoffHz: 2800,
+        });
+        this.playTone(ctx, {
+          type: 'triangle',
+          startTime: t + 0.012,
+          duration: 0.065,
+          startFreq: 620 * mult,
+          endFreq: 490 * mult,
+          peakGain: 0.1,
+          attack: 0.003,
+          cutoffHz: 2200,
         });
         break;
       }

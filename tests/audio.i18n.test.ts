@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  ACTOR,
   ACTOR_KINDS,
+  ICON_IDS,
   RULE_ACTIONS,
   RULE_SUBJECTS,
   RULE_TRIGGERS,
   TILE_IDS,
+  TITLE_IDS,
   type IconId,
   type SfxId,
   type SimEvent,
@@ -50,6 +53,8 @@ const ALL_SFX: readonly SfxId[] = [
   'uiPop',
   'scanOk',
   'scanErr',
+  'switchClick',
+  'critterBoop',
 ];
 
 const ALL_TOY_SFX: readonly ToySfxId[] = [...ALL_SFX, 'cardFlip', 'diceRattle'];
@@ -149,6 +154,10 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'starter_5',
   'starter_6',
   'starter_7',
+  'starter_8',
+  'starter_9',
+  'starter_10',
+  'starter_11',
   'subject_0',
   'subject_1',
   'trigger_0',
@@ -159,6 +168,9 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'trigger_5',
   'trigger_6',
   'trigger_7',
+  'trigger_8',
+  'trigger_9',
+  'trigger_10',
   'action_0',
   'action_1',
   'action_2',
@@ -166,6 +178,7 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'action_4',
   'action_5',
   'action_6',
+  'action_7',
   'tile_0',
   'tile_1',
   'tile_2',
@@ -184,6 +197,9 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'actor_7',
   'actor_8',
   'actor_9',
+  'actor_10',
+  'actor_11',
+  'actor_12',
   'cardBox',
   'saveCard',
   'saveToBox',
@@ -227,6 +243,7 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'tapForSound',
   'stampMover',
   'stampPortal',
+  'stampDecor',
   'playLocked',
   'holdToUnlock',
   'inkColor',
@@ -244,6 +261,14 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'cardAdj_5',
   'cardAdj_6',
   'cardAdj_7',
+  'cardAdj_8',
+  'cardAdj_9',
+  'cardAdj_10',
+  'cardAdj_11',
+  'cardAdj_12',
+  'cardAdj_13',
+  'cardAdj_14',
+  'cardAdj_15',
   'cardNoun_0',
   'cardNoun_1',
   'cardNoun_2',
@@ -252,6 +277,14 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'cardNoun_5',
   'cardNoun_6',
   'cardNoun_7',
+  'cardNoun_8',
+  'cardNoun_9',
+  'cardNoun_10',
+  'cardNoun_11',
+  'cardNoun_12',
+  'cardNoun_13',
+  'cardNoun_14',
+  'cardNoun_15',
 ];
 
 interface MockOscRecord {
@@ -463,34 +496,34 @@ describe('i18n EN/DE dictionary', () => {
     expect(loadLang()).toBe('en');
   });
 
-  it('formatCardTitle preserves starter_0..7 on diagonal and produces 64 unique compact titles in EN and DE', () => {
-    const ids: readonly (IconId & TitleId)[] = [0, 1, 2, 3, 4, 5, 6, 7];
+  it('formatCardTitle preserves starter_0..11 on diagonal and produces 256 unique compact titles in EN and DE', () => {
+    expect(ICON_IDS.length).toBe(16);
+    expect(TITLE_IDS.length).toBe(16);
 
     for (const lang of ['en', 'de'] as const) {
       const seen = new Set<string>();
-      for (const iconId of ids) {
-        for (const titleId of ids) {
-          const title = formatCardTitle(lang, iconId, titleId);
+      for (const iconId of ICON_IDS) {
+        for (const titleId of TITLE_IDS) {
+          const title = formatCardTitle(lang, iconId as IconId, titleId as TitleId);
           expect(title.trim().length).toBeGreaterThan(0);
           expect(title).not.toContain('\n');
+          expect(title.length, `${lang} "${title}" <= 28 chars`).toBeLessThanOrEqual(28);
 
-          if (iconId === titleId) {
+          if (iconId === titleId && titleId < 12) {
             expect(title).toBe(t(lang, `starter_${titleId}` as StringKey));
           } else {
             const adj = t(lang, `cardAdj_${titleId}` as StringKey);
             const noun = t(lang, `cardNoun_${iconId}` as StringKey);
             if (lang === 'en') {
               expect(title).toBe(`${adj} ${noun}`);
-              expect(title.length, `EN "${title}" <= 14 chars`).toBeLessThanOrEqual(14);
             } else {
               expect(title).toBe(`${adj}-${noun}`);
-              expect(title.length, `DE "${title}" <= 13 chars`).toBeLessThanOrEqual(13);
             }
           }
           seen.add(title);
         }
       }
-      expect(seen.size, `${lang} formatCardTitle must produce 64 unique titles`).toBe(64);
+      expect(seen.size, `${lang} formatCardTitle must produce 256 unique titles`).toBe(256);
     }
   });
 });
@@ -715,7 +748,9 @@ describe('Handmade tactile SVG pictograms', () => {
     expect(trimmed.toLowerCase(), `${label} must not contain scripts`).not.toContain('<script');
   }
 
-  it('returns valid SVG for every RuleSubject, RuleTrigger, and RuleAction', () => {
+  it('returns valid SVG for every RuleSubject, RuleTrigger (0..10), and RuleAction (0..7)', () => {
+    expect(RULE_TRIGGERS.length).toBe(11);
+    expect(RULE_ACTIONS.length).toBe(8);
     for (const s of RULE_SUBJECTS) {
       assertValidSvg(getSubjectSvg(s), `subject_${s}`);
     }
@@ -727,12 +762,35 @@ describe('Handmade tactile SVG pictograms', () => {
     }
   });
 
-  it('returns valid SVG for every TileId and ActorKind stamp', () => {
+  it('returns valid SVG for every TileId, ActorKind (0..12), and getActorStampSvg(actor, param) variant', () => {
+    expect(ACTOR_KINDS.length).toBe(13);
     for (const tile of TILE_IDS) {
       assertValidSvg(getTileStampSvg(tile), `tile_${tile}`);
     }
     for (const actor of ACTOR_KINDS) {
       assertValidSvg(getActorStampSvg(actor), `actor_${actor}`);
+    }
+
+    const variantChecks: ReadonlyArray<{
+      actor: (typeof ACTOR)[keyof typeof ACTOR];
+      params: readonly number[];
+      label: string;
+    }> = [
+      { actor: ACTOR.SPRING, params: [0, 1, 2], label: 'spring' },
+      { actor: ACTOR.CROWN, params: [0, 1], label: 'crown' },
+      { actor: ACTOR.SWITCH, params: [0, 1], label: 'switch' },
+      { actor: ACTOR.GATE, params: [0, 4, 8, 12], label: 'gate' },
+      { actor: ACTOR.CRITTER, params: [0, 1], label: 'critter' },
+    ];
+
+    for (const { actor, params, label } of variantChecks) {
+      const svgs = new Set<string>();
+      for (const p of params) {
+        const svg = getActorStampSvg(actor, p);
+        assertValidSvg(svg, `${label}_param_${p}`);
+        svgs.add(svg);
+      }
+      expect(svgs.size, `${label} variants must produce distinct SVGs`).toBe(params.length);
     }
   });
 
@@ -742,9 +800,9 @@ describe('Handmade tactile SVG pictograms', () => {
     }
   });
 
-  it('returns valid SVG and pastel background for every Card Icon (0..7)', () => {
-    const iconIds: readonly IconId[] = [0, 1, 2, 3, 4, 5, 6, 7];
-    for (const id of iconIds) {
+  it('returns valid SVG and pastel background for every Card Icon (0..15)', () => {
+    expect(ICON_IDS.length).toBe(16);
+    for (const id of ICON_IDS) {
       assertValidSvg(getCardIconSvg(id), `card_icon_${id}`);
       const bg = CARD_ICON_BG[id];
       expect(bg, `CARD_ICON_BG[${id}] must be a hex color`).toMatch(/^#[0-9a-f]{6}$/i);

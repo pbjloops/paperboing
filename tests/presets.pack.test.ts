@@ -7,9 +7,12 @@ import {
   RULE_SUBJECT,
   RULE_TRIGGER,
   SCHEMA_VERSION,
+  SCHEMA_VERSION_V2,
   THEME,
   TILE,
   TILE_COUNT,
+  cloneStage,
+  getGateFootprint,
   tileIndex,
   type SimEvent,
   type SimState,
@@ -17,6 +20,7 @@ import {
 } from '../src/core/types';
 import { decodeStage, encodeStage } from '../src/core/codec';
 import { encodeQrMatrix } from '../src/core/qr';
+import { encodeCameraUrl } from '../src/qr/urlCodec';
 import { createSim, findSafeSpawn, stepSim } from '../src/core/physics';
 import {
   STARTER_PACK,
@@ -154,10 +158,10 @@ function createMockAudio(opts?: { minimal?: boolean }) {
   };
 }
 
-describe('8-Level Starter Pack invariants & QR budgets', () => {
+describe('12-Level Starter Pack invariants & QR budgets', () => {
   it('keeps STARTER_STAGES length 3 and byte-identical to STARTER_PACK[0..2]', () => {
     expect(STARTER_STAGES.length).toBe(3);
-    expect(STARTER_PACK.length).toBe(8);
+    expect(STARTER_PACK.length).toBe(12);
 
     for (let i = 0; i < 3; i += 1) {
       const sLegacy = getStarterStage(i);
@@ -175,19 +179,20 @@ describe('8-Level Starter Pack invariants & QR budgets', () => {
     }
 
     // Safe modulo wrap & mutation isolation
-    expect(getStarterPackStage(-1).titleId).toBe(7);
-    expect(getStarterPackStage(8).titleId).toBe(0);
+    expect(getStarterPackStage(-1).titleId).toBe(11);
+    expect(getStarterPackStage(12).titleId).toBe(0);
     expect(getStarterPackStage(NaN).titleId).toBe(0);
 
-    const cloned = getStarterPackStage(4);
+    const cloned = getStarterPackStage(8);
     cloned.tiles[0] = TILE.SPIKE;
-    expect(STARTER_PACK[4]?.tiles[0]).toBe(TILE.EMPTY);
+    expect(STARTER_PACK[8]?.tiles[0]).toBe(TILE.EMPTY);
   });
 
-  it('validates metadata, QR V<=7-M round-trip, safe spawns, and 600-tick stability for all 8 stages', () => {
+  it('validates metadata, QR V<=7-M & Camera Link V<=8-M round-trip, safe spawns, gate footprints, and 600-tick stability for all 12 stages', () => {
+    const sampleBase = 'https://paperboing.example/play/';
     for (let i = 0; i < STARTER_PACK.length; i += 1) {
       const stage = getStarterPackStage(i);
-      expect(stage.version).toBe(SCHEMA_VERSION);
+      expect(stage.version).toBe(i < 8 ? SCHEMA_VERSION : SCHEMA_VERSION_V2);
       expect(stage.titleId).toBe(i);
       expect(stage.iconId).toBe(i);
       expect(stage.tiles.length).toBe(TILE_COUNT);
@@ -213,7 +218,15 @@ describe('8-Level Starter Pack invariants & QR budgets', () => {
       const matrix = encodeQrMatrix(encoded.qrText);
       expect(matrix.version, `starter ${i} QR version=${matrix.version}`).toBeLessThanOrEqual(7);
 
-      // Safe frog spawns (never inside solid tiles)
+      // Camera Link V<=8-M budget check for v2 showcase cards (#9..#12)
+      const cam = encodeCameraUrl(encoded.qrText, sampleBase);
+      expect(cam.ok, `starter ${i} encodeCameraUrl`).toBe(true);
+      if (cam.ok && i >= 8) {
+        const camMatrix = encodeQrMatrix(cam.url);
+        expect(camMatrix.version, `starter ${i} Camera Link version`).toBeLessThanOrEqual(8);
+      }
+
+      // Safe frog spawns (never inside solid tiles/gates) and open Gate footprints
       for (const actor of stage.actors) {
         if (actor.kind === ACTOR.FROG1 || actor.kind === ACTOR.FROG2) {
           const safe = findSafeSpawn(stage, actor.gx, actor.gy);
@@ -221,6 +234,12 @@ describe('8-Level Starter Pack invariants & QR budgets', () => {
             x: actor.gx,
             y: actor.gy,
           });
+        } else if (actor.kind === ACTOR.GATE) {
+          const cells = getGateFootprint(actor.gx, actor.gy, actor.param);
+          expect(cells.length).toBeGreaterThan(0);
+          for (const cell of cells) {
+            expect(stage.tiles[tileIndex(cell.gx, cell.gy)]).toBe(TILE.EMPTY);
+          }
         }
       }
 
@@ -421,6 +440,279 @@ describe('Deterministic playthrough proofs for all 5 new levels (STARTER_PACK[3.
   });
 });
 
+describe('Deterministic playthrough proofs for v2.0 levels (STARTER_PACK[8..11], #9..#12)', () => {
+  it('Index 8 (#9 "Switch Vault"): closed door blocks entry, switch opens vault, 3 stars unlock Crown within <= 360 ticks', () => {
+    const stage = getStarterPackStage(8);
+    expect(stage.version).toBe(SCHEMA_VERSION_V2);
+    expect(stage.themeId).toBe(THEME.SUNSET);
+    expect(stage.twoPlayer).toBe(false);
+    expect(stage.seed).toBe(909);
+
+    // Proof 1: Running straight right without flipping switch is blocked by closed 1x2 Gate at x=10
+    const blockedSim = createSim(stage);
+    for (let t = 0; t < 120; t += 1) {
+      stepSim(blockedSim, stage, { p1: INPUT.RIGHT, p2: 0 });
+    }
+    expect(blockedSim.switchOn).toBe(false);
+    expect(blockedSim.players[0]!.x).toBeLessThan(9.3);
+    expect(blockedSim.status).toBe('playing');
+
+    // Proof 2: Full deterministic playthrough
+    const sim = createSim(stage);
+    let sawSwitchClick = false;
+    let phase = 0; // 0: jump onto y=6 balcony & hit switch+star1; 1: jump to roof y=5 & get star2; 2: drop left to ground; 3: enter vault -> star3 + crown
+    let winTick = -1;
+
+    for (let t = 0; t < 360; t += 1) {
+      const p1 = sim.players[0]!;
+      let mask = 0;
+
+      if (phase === 0) {
+        mask = INPUT.RIGHT;
+        // Full jump onto y=6 balcony (hold JUMP while ascending)
+        if ((p1.grounded && p1.y > 6.5 && p1.x >= 1.0 && p1.x <= 2.4) || (!p1.grounded && p1.vy < 0)) {
+          mask |= INPUT.JUMP;
+        }
+        if (sim.switchOn && sim.coinsCollected >= 1 && p1.grounded && p1.y < 5.5) {
+          phase = 1;
+        }
+      } else if (phase === 1) {
+        mask = INPUT.RIGHT;
+        // Full jump from y=6 balcony right onto y=5 Vault roof (hold JUMP while ascending)
+        if ((p1.grounded && p1.y > 4.5 && p1.x >= 6.4) || (!p1.grounded && p1.vy < 0)) {
+          mask |= INPUT.JUMP;
+        }
+        if (sim.coinsCollected >= 2) {
+          phase = 2;
+        }
+      } else if (phase === 2) {
+        // Step left off Vault roof (x=10, y=5), then steer right to drop neatly into courtyard x=8..9 onto ground y=7
+        mask = p1.y <= 4.5 ? INPUT.LEFT : INPUT.RIGHT;
+        if (p1.grounded && p1.y >= 6.9) {
+          phase = 3;
+        }
+      } else {
+        mask = INPUT.RIGHT;
+      }
+
+      stepSim(sim, stage, { p1: mask, p2: 0 });
+      if (sim.events.some((e) => e.type === 'sfx' && e.sound === 'switchClick')) {
+        sawSwitchClick = true;
+      }
+      if (sim.status === 'won') {
+        winTick = sim.tick;
+        break;
+      }
+    }
+
+    expect(sawSwitchClick).toBe(true);
+    expect(sim.switchOn).toBe(true);
+    expect(sim.coinsCollected).toBe(3);
+    expect(sim.status).toBe('won');
+    expect(winTick).toBeGreaterThan(0);
+    expect(winTick).toBeLessThanOrEqual(360);
+  });
+
+  it('Index 9 (#10 "Critter Boing"): ↗ Spring -> Critter bounce -> ↖ Spring reaches Crown within <= 360 ticks', () => {
+    const stage = getStarterPackStage(9);
+    expect(stage.version).toBe(SCHEMA_VERSION_V2);
+    expect(stage.themeId).toBe(THEME.MEADOW);
+    expect(stage.twoPlayer).toBe(false);
+    expect(stage.seed).toBe(1010);
+
+    const sim = createSim(stage);
+    let sawBoing = false;
+    let sawCritterBoop = false;
+    let reachedMidBalcony = false;
+    let hitLeftSpring = false;
+    let winTick = -1;
+
+    for (let t = 0; t < 360; t += 1) {
+      const p1 = sim.players[0]!;
+      const critter = sim.entities.find((e) => e.kind === ACTOR.CRITTER)!;
+      let mask = 0;
+
+      if (!reachedMidBalcony) {
+        if (p1.x < 5.5) {
+          // Run into ↗ Spring at (2,7)
+          mask = INPUT.RIGHT;
+        } else if (p1.y <= 4.1 && p1.grounded && p1.x >= 10.5) {
+          reachedMidBalcony = true;
+          mask = INPUT.RIGHT;
+        } else if (p1.y < 5.2 && p1.vy < 0 && p1.x >= 9.0) {
+          // Rising from critter bounce: steer onto mid balcony (x:11..15, y:5)
+          mask = INPUT.RIGHT;
+        } else {
+          // Chase patrolling critter on runway to bounce onto mid balcony
+          mask = p1.x < critter.x - 0.1 ? INPUT.RIGHT : p1.x > critter.x + 0.1 ? INPUT.LEFT : 0;
+        }
+      } else if (!hitLeftSpring) {
+        // Walk right into ↖ Spring at (14,4)
+        mask = INPUT.RIGHT;
+        if (p1.vx < -5 && p1.vy < -5) {
+          hitLeftSpring = true;
+        }
+      } else {
+        // Steer left toward Crown (6,2) on upper balcony (x:4..9, y:3)
+        mask = p1.x > 6.2 ? INPUT.LEFT : p1.x < 5.8 ? INPUT.RIGHT : 0;
+      }
+
+      stepSim(sim, stage, { p1: mask, p2: 0 });
+      for (const ev of sim.events) {
+        if (ev.type === 'sfx' && ev.sound === 'boing') sawBoing = true;
+        if (ev.type === 'sfx' && ev.sound === 'critterBoop') sawCritterBoop = true;
+      }
+      if (sim.status === 'won') {
+        winTick = sim.tick;
+        break;
+      }
+    }
+
+    expect(sawBoing).toBe(true);
+    expect(sawCritterBoop).toBe(true);
+    expect(sim.status).toBe('won');
+    expect(winTick).toBeGreaterThan(0);
+    expect(winTick).toBeLessThanOrEqual(360);
+  });
+
+  it('Index 10 (#11 "Star Bridge"): collecting all 3 left-side stars deploys drawbridges via ALL_STARS -> FLIP_SWITCH and wins within <= 360 ticks', () => {
+    const stage = getStarterPackStage(10);
+    expect(stage.version).toBe(SCHEMA_VERSION_V2);
+    expect(stage.themeId).toBe(THEME.NIGHT);
+    expect(stage.twoPlayer).toBe(false);
+    expect(stage.seed).toBe(1111);
+
+    const sim = createSim(stage);
+    let winTick = -1;
+
+    for (let t = 0; t < 360; t += 1) {
+      const p1 = sim.players[0]!;
+      let mask = 0;
+
+      if (!sim.allStarsFired) {
+        if (sim.coinsCollected === 0) {
+          // Walk right to Star 1 at (4,7)
+          mask = INPUT.RIGHT;
+        } else if (sim.coinsCollected === 1) {
+          // Full jump up to mid terrace y=6 and grab Star 2 at (2,5)
+          mask = p1.x > 2.1 ? INPUT.LEFT : p1.x < 1.9 ? INPUT.RIGHT : 0;
+          if ((p1.grounded && p1.y > 5.5) || (!p1.grounded && p1.vy < 0)) {
+            mask |= INPUT.JUMP;
+          }
+        } else {
+          // Full jump up to top perch y=4 and grab Star 3 at (1,3)
+          mask = p1.x > 1.1 ? INPUT.LEFT : p1.x < 0.9 ? INPUT.RIGHT : 0;
+          if ((p1.grounded && p1.y > 3.5) || (!p1.grounded && p1.vy < 0)) {
+            mask |= INPUT.JUMP;
+          }
+        }
+      } else {
+        // Both drawbridges (5..7,5) and (9..11,4) are now solid! Cross chasm right to Crown (14,3)
+        mask = INPUT.RIGHT;
+        if (
+          (p1.grounded && ((p1.x >= 6.6 && p1.x <= 7.8) || (p1.x >= 10.6 && p1.x <= 11.8))) ||
+          (!p1.grounded && p1.vy < 0)
+        ) {
+          mask |= INPUT.JUMP;
+        }
+      }
+
+      stepSim(sim, stage, { p1: mask, p2: 0 });
+      if (sim.status === 'won') {
+        winTick = sim.tick;
+        break;
+      }
+    }
+
+    expect(sim.coinsCollected).toBe(3);
+    expect(sim.allStarsFired).toBe(true);
+    expect(sim.switchOn).toBe(true);
+    expect(sim.status).toBe('won');
+    expect(winTick).toBeGreaterThan(0);
+    expect(winTick).toBeLessThanOrEqual(360);
+  });
+
+  it('Index 11 (#12 "Hold the Bridge"): deterministically winnable in BOTH 2P co-op (hold plate) AND 1P solo (auto-latch) within <= 360 ticks', () => {
+    const stage2p = getStarterPackStage(11);
+    expect(stage2p.version).toBe(SCHEMA_VERSION_V2);
+    expect(stage2p.themeId).toBe(THEME.CANDY);
+    expect(stage2p.twoPlayer).toBe(true);
+    expect(stage2p.seed).toBe(1212);
+
+    // 1. 2P Co-op playthrough: P2 holds Pressure-Hold plate (3,7) while P1 crosses both deployed drawbridges to Crown (14,5)
+    const sim2p = createSim(stage2p);
+    expect(sim2p.players.length).toBe(2);
+    let saw2pPressureHeld = false;
+    let win2pTick = -1;
+
+    for (let t = 0; t < 360; t += 1) {
+      const p1 = sim2p.players[0]!;
+      const p2 = sim2p.players[1]!;
+
+      // P2 walks onto pressure plate (3,7) and holds still
+      const p2Mask = p2.x < 2.95 ? INPUT.RIGHT : p2.x > 3.15 ? INPUT.LEFT : 0;
+
+      // Once bridge is deployed, P1 runs right and hops the 1-tile +1-height gaps at x=8 and x=12
+      let p1Mask = 0;
+      if (sim2p.switchOn) {
+        p1Mask = INPUT.RIGHT;
+        if (
+          (p1.grounded && ((p1.x >= 6.6 && p1.x <= 7.8) || (p1.x >= 10.6 && p1.x <= 11.8))) ||
+          (!p1.grounded && p1.vy < 0)
+        ) {
+          p1Mask |= INPUT.JUMP;
+        }
+      }
+
+      stepSim(sim2p, stage2p, { p1: p1Mask, p2: p2Mask });
+      if (sim2p.pressureHeld) saw2pPressureHeld = true;
+      if (sim2p.status === 'won') {
+        win2pTick = sim2p.tick;
+        break;
+      }
+    }
+
+    expect(saw2pPressureHeld).toBe(true);
+    expect(sim2p.switchOn).toBe(true);
+    expect(sim2p.status).toBe('won');
+    expect(win2pTick).toBeGreaterThan(0);
+    expect(win2pTick).toBeLessThanOrEqual(360);
+
+    // 2. 1P Solo playthrough ({ ...stage, twoPlayer: false }): P1 steps on plate -> auto-latches -> crosses solo!
+    const stage1p = cloneStage(stage2p);
+    stage1p.twoPlayer = false;
+    const sim1p = createSim(stage1p);
+    expect(sim1p.players.length).toBe(1);
+    let stayedLatchedAfterStepOff = false;
+    let win1pTick = -1;
+
+    for (let t = 0; t < 360; t += 1) {
+      const p1 = sim1p.players[0]!;
+      let p1Mask: number = INPUT.RIGHT;
+      if (
+        (p1.grounded && ((p1.x >= 6.6 && p1.x <= 7.8) || (p1.x >= 10.6 && p1.x <= 11.8))) ||
+        (!p1.grounded && p1.vy < 0)
+      ) {
+        p1Mask |= INPUT.JUMP;
+      }
+
+      stepSim(sim1p, stage1p, { p1: p1Mask, p2: 0 });
+      if (p1.x > 5.0 && sim1p.switchOn && !sim1p.pressureHeld) {
+        stayedLatchedAfterStepOff = true;
+      }
+      if (sim1p.status === 'won') {
+        win1pTick = sim1p.tick;
+        break;
+      }
+    }
+
+    expect(stayedLatchedAfterStepOff).toBe(true);
+    expect(sim1p.status).toBe('won');
+    expect(win1pTick).toBeGreaterThan(0);
+    expect(win1pTick).toBeLessThanOrEqual(360);
+  });
+});
+
 describe('Distinct P1/P2 jump & boing pitches and ToySynth Wave 3 polish', () => {
   it('emits untouched pitch for P1 and brighter pitch for P2 on jump (1.18) and boing (1.22)', () => {
     const tiles = new Uint8Array(TILE_COUNT);
@@ -482,8 +774,14 @@ describe('Distinct P1/P2 jump & boing pitches and ToySynth Wave 3 polish', () =>
     expect(p2Boing).toEqual({ type: 'sfx', sound: 'boing', pitch: 1.22 });
   });
 
-  it('plays cardFlip, diceRattle, and polished win fanfare cleanly on full & minimal AudioContext mocks', () => {
-    const newSounds: readonly ToySfxId[] = ['cardFlip', 'diceRattle', 'win'];
+  it('plays cardFlip, diceRattle, switchClick, critterBoop, and polished win fanfare cleanly on full & minimal AudioContext mocks', () => {
+    const newSounds: readonly ToySfxId[] = [
+      'cardFlip',
+      'diceRattle',
+      'switchClick',
+      'critterBoop',
+      'win',
+    ];
 
     for (const minimal of [false, true]) {
       const env = createMockAudio({ minimal });
@@ -502,6 +800,17 @@ describe('Distinct P1/P2 jump & boing pitches and ToySynth Wave 3 polish', () =>
           expect(osc.stoppedAt!).toBeGreaterThan(osc.startedAt!);
         }
       }
+
+      // switchClick & critterBoop: 2 oscillators each, 0 buffers on both full and minimal mocks
+      env.reset();
+      synth.play('switchClick', 1.12);
+      expect(env.oscillators.length).toBe(2);
+      expect(env.bufferSourceCreates).toBe(0);
+
+      env.reset();
+      synth.play('critterBoop', 1.16);
+      expect(env.oscillators.length).toBe(2);
+      expect(env.bufferSourceCreates).toBe(0);
 
       if (!minimal) {
         // cardFlip should trigger noise swish + snap oscillator

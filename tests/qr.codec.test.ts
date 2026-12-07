@@ -6,6 +6,7 @@ import {
   crc16Ccitt,
   decodeStage,
   encodeStage,
+  needsV2Encoding,
 } from '../src/core/codec';
 import { encodeQrMatrix, measureQrVersion } from '../src/core/qr';
 import {
@@ -25,6 +26,7 @@ import {
   RULE_SUBJECT,
   RULE_TRIGGER,
   SCHEMA_VERSION,
+  SCHEMA_VERSION_V2,
   THEME,
   TILE,
   TILE_COUNT,
@@ -32,11 +34,14 @@ import {
   type ActorKind,
   type ActorSpawn,
   type CodecErrorCode,
+  type IconId,
   type Rule,
   type RuleAction,
   type RuleSubject,
   type RuleTrigger,
   type StageData,
+  type StageVersion,
+  type TitleId,
 } from '../src/core/types';
 import { renderQrSvg, renderQrToCanvas, renderQrToRgba } from '../src/qr/cardSvg';
 import {
@@ -222,6 +227,8 @@ function expectStagesEqual(actual: StageData, expected: StageData): void {
   expect(actual.iconId).toBe(expected.iconId);
   expect(actual.titleId).toBe(expected.titleId);
   expect(actual.twoPlayer).toBe(expected.twoPlayer);
+  expect(actual.locked).toBe(expected.locked);
+  expect('locked' in actual).toBe(expected.locked === true);
   expect(actual.seed).toBe(expected.seed);
   expect(Array.from(actual.tiles)).toEqual(Array.from(expected.tiles));
   expect(actual.actors).toEqual(expected.actors);
@@ -387,17 +394,211 @@ describe('PaperBoing Binary v1 Stage Codec & Budget Limits', () => {
     };
     expect(encodeStage(tooManyRules)).toEqual({ ok: false, code: 'TOO_LARGE' });
 
-    const badVer = { ...base, version: 2 as unknown as typeof SCHEMA_VERSION };
-    expect(encodeStage(badVer)).toEqual({ ok: false, code: 'UNSUPPORTED_VERSION' });
+    const badVerZero = { ...base, version: 0 as unknown as StageVersion };
+    expect(encodeStage(badVerZero)).toEqual({ ok: false, code: 'UNSUPPORTED_VERSION' });
+
+    const badVerThree = { ...base, version: 3 as unknown as StageVersion };
+    expect(encodeStage(badVerThree)).toEqual({ ok: false, code: 'UNSUPPORTED_VERSION' });
+
+    const badLocked = { ...base, locked: 'yes' as unknown as boolean };
+    expect(encodeStage(badLocked)).toEqual({ ok: false, code: 'INVALID_DATA' });
 
     const badTile = { ...base, tiles: new Uint8Array(TILE_COUNT).fill(8) };
     expect(encodeStage(badTile)).toEqual({ ok: false, code: 'INVALID_DATA' });
+
+    const badActorKind = {
+      ...base,
+      actors: [{ kind: 13 as ActorKind, gx: 0, gy: 0, param: 0 }],
+    };
+    expect(encodeStage(badActorKind)).toEqual({ ok: false, code: 'INVALID_DATA' });
 
     const badActorGy = {
       ...base,
       actors: [{ kind: ACTOR.FROG1, gx: 0, gy: 10, param: 0 }],
     };
     expect(encodeStage(badActorGy)).toEqual({ ok: false, code: 'INVALID_DATA' });
+  });
+
+  it('Smart Emitter emits wire v1 for v1-only stages (even with version: 2) and auto-emits v2 for every v2 feature & locked: true', () => {
+    const v1OnlyWithV2Meta: StageData = {
+      ...makeStarterStage(),
+      version: SCHEMA_VERSION_V2,
+      // SPRING.param=1/2 & CROWN.param=1 are v1-compatible!
+      actors: [
+        { kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 },
+        { kind: ACTOR.SPRING, gx: 5, gy: 7, param: 1 },
+        { kind: ACTOR.CROWN, gx: 12, gy: 3, param: 1 },
+      ],
+    };
+    expect(needsV2Encoding(v1OnlyWithV2Meta)).toBe(false);
+    const encV1 = encodeStage(v1OnlyWithV2Meta);
+    expect(encV1.ok).toBe(true);
+    if (encV1.ok) {
+      expect((encV1.rawBytes[0]! >>> 4) & 0x0f).toBe(SCHEMA_VERSION);
+      const dec = decodeStage(encV1.qrText);
+      expect(dec.ok).toBe(true);
+      if (dec.ok) {
+        expect(dec.stage.version).toBe(SCHEMA_VERSION);
+        expect('locked' in dec.stage).toBe(false);
+      }
+    }
+
+    // locked: false still emits v1 and omits locked
+    const unlockedFalse: StageData = { ...makeStarterStage(), locked: false };
+    expect(needsV2Encoding(unlockedFalse)).toBe(false);
+    const encUnlocked = encodeStage(unlockedFalse);
+    expect(encUnlocked.ok).toBe(true);
+    if (encUnlocked.ok) {
+      expect((encUnlocked.rawBytes[0]! >>> 4) & 0x0f).toBe(SCHEMA_VERSION);
+      expect((encUnlocked.rawBytes[2]! & 0x40) === 0).toBe(true);
+    }
+
+    // Every individual v2 trigger feature auto-selects wire v2
+    const v2Triggers: Array<{ label: string; stage: StageData }> = [
+      {
+        label: 'iconId >= 8',
+        stage: { ...makeStarterStage(), version: SCHEMA_VERSION_V2, iconId: 8 },
+      },
+      {
+        label: 'titleId >= 8',
+        stage: { ...makeStarterStage(), version: SCHEMA_VERSION_V2, titleId: 15 },
+      },
+      {
+        label: 'ACTOR.SWITCH (10)',
+        stage: {
+          ...makeStarterStage(),
+          version: SCHEMA_VERSION_V2,
+          actors: [...makeStarterStage().actors, { kind: ACTOR.SWITCH, gx: 3, gy: 7, param: 1 }],
+        },
+      },
+      {
+        label: 'ACTOR.GATE (11)',
+        stage: {
+          ...makeStarterStage(),
+          version: SCHEMA_VERSION_V2,
+          actors: [...makeStarterStage().actors, { kind: ACTOR.GATE, gx: 8, gy: 7, param: 12 }],
+        },
+      },
+      {
+        label: 'ACTOR.CRITTER (12)',
+        stage: {
+          ...makeStarterStage(),
+          version: SCHEMA_VERSION_V2,
+          actors: [...makeStarterStage().actors, { kind: ACTOR.CRITTER, gx: 6, gy: 7, param: 5 }],
+        },
+      },
+      {
+        label: 'RULE_TRIGGER.SWITCH (8)',
+        stage: {
+          ...makeStarterStage(),
+          version: SCHEMA_VERSION_V2,
+          rules: [
+            ...makeStarterStage().rules,
+            {
+              subject: RULE_SUBJECT.FROG,
+              trigger: RULE_TRIGGER.SWITCH,
+              action: RULE_ACTION.BOING,
+              enabled: true,
+            },
+          ],
+        },
+      },
+      {
+        label: 'RULE_TRIGGER.ALL_STARS (9)',
+        stage: {
+          ...makeStarterStage(),
+          version: SCHEMA_VERSION_V2,
+          rules: [
+            ...makeStarterStage().rules,
+            {
+              subject: RULE_SUBJECT.FROG,
+              trigger: RULE_TRIGGER.ALL_STARS,
+              action: RULE_ACTION.CONFETTI_WIN,
+              enabled: true,
+            },
+          ],
+        },
+      },
+      {
+        label: 'RULE_TRIGGER.CRITTER (10)',
+        stage: {
+          ...makeStarterStage(),
+          version: SCHEMA_VERSION_V2,
+          rules: [
+            ...makeStarterStage().rules,
+            {
+              subject: RULE_SUBJECT.FROG,
+              trigger: RULE_TRIGGER.CRITTER,
+              action: RULE_ACTION.BOING,
+              enabled: true,
+            },
+          ],
+        },
+      },
+      {
+        label: 'RULE_ACTION.FLIP_SWITCH (7)',
+        stage: {
+          ...makeStarterStage(),
+          version: SCHEMA_VERSION_V2,
+          rules: [
+            ...makeStarterStage().rules,
+            {
+              subject: RULE_SUBJECT.FROG,
+              trigger: RULE_TRIGGER.STAR,
+              action: RULE_ACTION.FLIP_SWITCH,
+              enabled: true,
+            },
+          ],
+        },
+      },
+      {
+        label: 'locked: true',
+        stage: { ...makeStarterStage(), version: SCHEMA_VERSION_V2, locked: true },
+      },
+    ];
+
+    for (const { label, stage } of v2Triggers) {
+      expect(needsV2Encoding(stage), `${label} needsV2Encoding`).toBe(true);
+      const enc = encodeStage(stage);
+      expect(enc.ok, `${label} encodeStage`).toBe(true);
+      if (!enc.ok) continue;
+      expect((enc.rawBytes[0]! >>> 4) & 0x0f, `${label} wireVersion`).toBe(SCHEMA_VERSION_V2);
+      const dec = decodeStage(enc.qrText);
+      expect(dec.ok, `${label} decodeStage`).toBe(true);
+      if (!dec.ok) continue;
+      expectStagesEqual(dec.stage, stage);
+    }
+
+    // Worst-case 144B / 220-char v2 stage (full v2 enums + locked: true) -> QR V8-M round-trip
+    const worstV1 = makeWorstCaseNoiseStage();
+    const worstV2: StageData = {
+      ...worstV1,
+      version: SCHEMA_VERSION_V2,
+      iconId: 15 as IconId,
+      titleId: 15 as TitleId,
+      locked: true,
+      actors: worstV1.actors.map((a, i) => ({ ...a, kind: (i % 13) as ActorKind })),
+      rules: worstV1.rules.map((r, i) => ({
+        ...r,
+        trigger: (i % 11) as RuleTrigger,
+        action: (i % 8) as RuleAction,
+      })),
+    };
+    const encWorstV2 = encodeStage(worstV2);
+    expect(encWorstV2.ok).toBe(true);
+    if (encWorstV2.ok) {
+      expect(encWorstV2.byteLength).toBe(144);
+      expect(encWorstV2.qrChars).toBe(220);
+      expect((encWorstV2.rawBytes[0]! >>> 4) & 0x0f).toBe(SCHEMA_VERSION_V2);
+      expect((encWorstV2.rawBytes[2]! & 0x40) !== 0).toBe(true); // flags bit 2 = locked
+      const matrix = encodeQrMatrix(encWorstV2.qrText);
+      expect(matrix.version).toBe(8);
+      const decWorstV2 = decodeStage(encWorstV2.qrText);
+      expect(decWorstV2.ok).toBe(true);
+      if (decWorstV2.ok) {
+        expectStagesEqual(decWorstV2.stage, worstV2);
+      }
+    }
   });
 });
 
@@ -471,9 +672,9 @@ describe('Frozen v0.1 Golden PB1: Backwards Compatibility Fixtures', () => {
   }
 });
 
-describe('Wave 3 8-Level Starter Pack QR & Camera Link Round-Trip Audit', () => {
-  it('encodes all 8 STARTER_PACK levels <= 160 QR chars (V<=7-M) and round-trips both Offline & Camera Link QR', () => {
-    expect(STARTER_PACK.length).toBe(8);
+describe('Wave 4B 12-Level Starter Pack QR & Camera Link Round-Trip Audit', () => {
+  it('encodes all 12 STARTER_PACK levels <= 160 QR chars (V<=7-M) and round-trips both Offline & Camera Link QR', () => {
+    expect(STARTER_PACK.length).toBe(12);
     const sampleBase = 'https://paperboing.example/play/';
 
     for (let i = 0; i < STARTER_PACK.length; i++) {
@@ -484,6 +685,9 @@ describe('Wave 3 8-Level Starter Pack QR & Camera Link Round-Trip Audit', () => 
 
       expect(enc.qrChars, `STARTER_PACK[${i}] <= 160 QR chars`).toBeLessThanOrEqual(
         LIMITS.STARTER_TARGET_CHARS,
+      );
+      expect((enc.rawBytes[0]! >>> 4) & 0x0f, `STARTER_PACK[${i}] wireVersion`).toBe(
+        i < 8 ? SCHEMA_VERSION : SCHEMA_VERSION_V2,
       );
 
       // 1. Pure Offline PB1: Alphanumeric QR V<=7-M -> RGBA -> decodeQrFromImageData
@@ -981,8 +1185,12 @@ describe('Codec Fuzz & Adversarial Payload Resilience (1,500+ cases, 0 throws)',
       code: 'TRUNCATED',
     });
 
-    // UNSUPPORTED_VERSION (version = 2)
-    expect(decodeStage(wrapRawWithCrc(new Uint8Array([0x20, 0, 0x20, 0, 0, 0x1f, 0])))).toEqual({
+    // UNSUPPORTED_VERSION (version = 0 and version = 3)
+    expect(decodeStage(wrapRawWithCrc(new Uint8Array([0x00, 0, 0x20, 0, 0, 0x1f, 0])))).toEqual({
+      ok: false,
+      code: 'UNSUPPORTED_VERSION',
+    });
+    expect(decodeStage(wrapRawWithCrc(new Uint8Array([0x30, 0, 0x20, 0, 0, 0x1f, 0])))).toEqual({
       ok: false,
       code: 'UNSUPPORTED_VERSION',
     });
@@ -1004,17 +1212,85 @@ describe('Codec Fuzz & Adversarial Payload Resilience (1,500+ cases, 0 throws)',
       decodeStage(wrapRawWithCrc(new Uint8Array([0x14, 0, 0x20, 0, 0, 31, 31, 31, 31, 31, 0]))),
     ).toEqual({ ok: false, code: 'INVALID_DATA' });
 
-    // INVALID_DATA: bad actor kind (10)
+    // v1 STRICT BOUNDS: rejects iconId>=8, titleId>=8, flags&0x0c (including bit 2 locked), kind>=10, trigger>=8, action>=7
+    expect(
+      decodeStage(wrapRawWithCrc(new Uint8Array([0x10, 0x80, 0x20, 0, 0, 31, 31, 31, 31, 31, 0]))),
+    ).toEqual({ ok: false, code: 'INVALID_DATA' });
+    expect(
+      decodeStage(wrapRawWithCrc(new Uint8Array([0x10, 0x08, 0x20, 0, 0, 31, 31, 31, 31, 31, 0]))),
+    ).toEqual({ ok: false, code: 'INVALID_DATA' });
+    expect(
+      decodeStage(wrapRawWithCrc(new Uint8Array([0x10, 0x00, 0x60, 0, 0, 31, 31, 31, 31, 31, 0]))),
+    ).toEqual({ ok: false, code: 'INVALID_DATA' });
     expect(
       decodeStage(
         wrapRawWithCrc(new Uint8Array([0x10, 0, 0x20, 0, 0, 31, 31, 31, 31, 31, 1, 0xa0, 0x00])),
       ),
     ).toEqual({ ok: false, code: 'INVALID_DATA' });
-
-    // INVALID_DATA: bad rule action (7)
+    expect(
+      decodeStage(
+        wrapRawWithCrc(new Uint8Array([0x10, 0, 0x21, 0, 0, 31, 31, 31, 31, 31, 0, 0x08, 0x08])),
+      ),
+    ).toEqual({ ok: false, code: 'INVALID_DATA' });
     expect(
       decodeStage(
         wrapRawWithCrc(new Uint8Array([0x10, 0, 0x21, 0, 0, 31, 31, 31, 31, 31, 0, 0x00, 0x78])),
+      ),
+    ).toEqual({ ok: false, code: 'INVALID_DATA' });
+
+    // v2 STRICT BOUNDS: accepts max v2 bounds + locked flag bit 2 (0x04 -> 0x60 with RLE)
+    const validV2Locked = decodeStage(
+      wrapRawWithCrc(
+        new Uint8Array([0x23, 0xff, 0x61, 0x12, 0x34, 31, 31, 31, 31, 31, 1, 0xcf, 0x57, 0x0a, 0x78]),
+      ),
+    );
+    expect(validV2Locked.ok).toBe(true);
+    if (validV2Locked.ok) {
+      expect(validV2Locked.stage.version).toBe(2);
+      expect(validV2Locked.stage.iconId).toBe(15);
+      expect(validV2Locked.stage.titleId).toBe(15);
+      expect(validV2Locked.stage.locked).toBe(true);
+      expect(validV2Locked.stage.actors[0]).toEqual({ kind: 12, param: 15, gx: 5, gy: 7 });
+      expect(validV2Locked.stage.rules[0]).toEqual({
+        subject: 0,
+        trigger: 10,
+        action: 7,
+        enabled: true,
+      });
+    }
+
+    // v2 unlocked omits locked property
+    const validV2Unlocked = decodeStage(
+      wrapRawWithCrc(new Uint8Array([0x20, 0x88, 0x20, 0, 0, 31, 31, 31, 31, 31, 0])),
+    );
+    expect(validV2Unlocked.ok).toBe(true);
+    if (validV2Unlocked.ok) {
+      expect(validV2Unlocked.stage.version).toBe(2);
+      expect('locked' in validV2Unlocked.stage).toBe(false);
+    }
+
+    // v2 rejects kind=13, trigger=11, action=8, flags&0x08, rule reserved bits
+    expect(
+      decodeStage(
+        wrapRawWithCrc(new Uint8Array([0x20, 0, 0x20, 0, 0, 31, 31, 31, 31, 31, 1, 0xd0, 0x00])),
+      ),
+    ).toEqual({ ok: false, code: 'INVALID_DATA' });
+    expect(
+      decodeStage(
+        wrapRawWithCrc(new Uint8Array([0x20, 0, 0x21, 0, 0, 31, 31, 31, 31, 31, 0, 0x0b, 0x08])),
+      ),
+    ).toEqual({ ok: false, code: 'INVALID_DATA' });
+    expect(
+      decodeStage(
+        wrapRawWithCrc(new Uint8Array([0x20, 0, 0x21, 0, 0, 31, 31, 31, 31, 31, 0, 0x00, 0x88])),
+      ),
+    ).toEqual({ ok: false, code: 'INVALID_DATA' });
+    expect(
+      decodeStage(wrapRawWithCrc(new Uint8Array([0x20, 0, 0xa0, 0, 0, 31, 31, 31, 31, 31, 0]))),
+    ).toEqual({ ok: false, code: 'INVALID_DATA' });
+    expect(
+      decodeStage(
+        wrapRawWithCrc(new Uint8Array([0x20, 0, 0x21, 0, 0, 31, 31, 31, 31, 31, 0, 0x00, 0x09])),
       ),
     ).toEqual({ ok: false, code: 'INVALID_DATA' });
 
@@ -1089,9 +1365,10 @@ describe('Codec Fuzz & Adversarial Payload Resilience (1,500+ cases, 0 throws)',
       for (let i = 0; i < bodyLen; i++) {
         body[i] = Math.floor(rng() * 256);
       }
-      // Bias version to 1 half the time so we reach RLE/nibble/actor/rule parsers
+      // Bias version across both v1 (0x10) and v2 (0x20) so we reach RLE/nibble/actor/rule parsers deeply
       if (bodyLen > 0 && rng() < 0.7) {
-        body[0] = 0x10 | (body[0]! & 0x0f);
+        const verNibble = rng() < 0.5 ? 0x10 : 0x20;
+        body[0] = verNibble | (body[0]! & 0x0f);
       }
       const res = decodeStage(wrapRawWithCrc(body));
       if (!res.ok) {

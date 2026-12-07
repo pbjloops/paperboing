@@ -8,7 +8,7 @@
  *   3. A4 9-Up (9x): 2-page A4 duplex sheet (3x3 Fronts + row-mirrored 3x3 Backs).
  * - Dual-QR Payload Bar: Pure Offline (PB1: Alphanumeric ECC M, default) vs Camera Link
  *   (URL-wrapped #PB1: Byte ECC M with inkjet density recommendation & auto-fallback).
- * - Compact Card Customizer (Single 1x): 8 closed-enum icon chips + title stepper.
+ * - Compact Card Customizer (Single 1x): 16 closed-enum icon chips (8x2) + 16-title stepper.
  * - Live byte/char gauge, 1-tap Save Card PNG, and 1-tap Print Card / Print A4.
  *
  * Scan Tab:
@@ -21,6 +21,7 @@ import { encodeStage } from '../core/codec';
 import { createSim } from '../core/physics';
 import { encodeQrMatrix } from '../core/qr';
 import {
+  ICON_IDS,
   LIMITS,
   cloneStage,
   type IconId,
@@ -62,8 +63,7 @@ export type PrintMode = 'single' | 'a4-fold' | 'a4-9up';
 export type A4PageSide = 'fronts' | 'backs';
 export type InkMode = 'color' | 'crayon';
 
-const ICON_IDS: readonly IconId[] = [0, 1, 2, 3, 4, 5, 6, 7];
-const TITLE_COUNT = 8;
+const TITLE_COUNT = 16;
 const CAMERA_MAX_CODEWORDS = Math.ceil(CAMERA_LINK_LIMITS.HARD_MAX_BITS / 8); // 216 (V10-M)
 
 export interface QrModalCallbacks {
@@ -113,6 +113,7 @@ export class QrModal {
   private stage: StageData | null = null;
   private sim: SimState | null = null;
   private deck: StageData[] = [];
+  private locked = false;
 
   private cameraHandle: CameraScanHandle | null = null;
   private cameraActive = false;
@@ -198,6 +199,16 @@ export class QrModal {
     this.lang = lang;
     if (this.isOpen()) {
       this.stopCamera();
+      this.renderModal();
+      this.syncPrintSheet();
+    }
+  }
+
+  public setLocked(locked: boolean): void {
+    const next = Boolean(locked);
+    if (this.locked === next) return;
+    this.locked = next;
+    if (this.isOpen()) {
       this.renderModal();
       this.syncPrintSheet();
     }
@@ -290,6 +301,7 @@ export class QrModal {
     const modal = document.createElement('div');
     modal.className = 'qr-modal';
     modal.dataset.testid = 'qr-modal';
+    modal.dataset.locked = String(this.locked);
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
 
@@ -541,9 +553,11 @@ export class QrModal {
   }
 
   private buildCustomizerRow(stage: StageData): HTMLDivElement {
+    const isLocked = this.locked || stage.locked === true;
     const tray = document.createElement('div');
-    tray.className = 'qr-customizer';
+    tray.className = isLocked ? 'qr-customizer is-locked' : 'qr-customizer';
     tray.dataset.testid = 'qr-customizer';
+    tray.dataset.locked = String(isLocked);
 
     const iconsGroup = document.createElement('div');
     iconsGroup.className = 'qr-customizer-icons';
@@ -556,12 +570,13 @@ export class QrModal {
       const active = stage.iconId === iconId;
       btn.className = `qr-icon-chip ${active ? 'is-selected' : ''}`;
       btn.dataset.testid = `card-icon-${iconId}`;
+      btn.disabled = isLocked;
       btn.setAttribute('aria-pressed', String(active));
       btn.setAttribute('aria-label', `${t(this.lang, 'cardIcon')} ${iconId + 1}`);
-      btn.style.background = CARD_ICON_BG[iconId];
+      btn.style.background = CARD_ICON_BG[iconId] ?? CARD_ICON_BG[0];
       btn.innerHTML = getCardIconSvg(iconId);
       btn.addEventListener('click', () => {
-        if (stage.iconId === iconId) return;
+        if (isLocked || stage.iconId === iconId) return;
         toySynth.play('cardFlip');
         this.callbacks.onStageMetaChange?.({ iconId });
         stage.iconId = iconId;
@@ -581,6 +596,7 @@ export class QrModal {
     titleGroup.setAttribute('aria-label', t(this.lang, 'cardTitle'));
 
     const stepTitle = (delta: number): void => {
+      if (isLocked) return;
       const nextId = (((stage.titleId + delta) % TITLE_COUNT) + TITLE_COUNT) % TITLE_COUNT as TitleId;
       toySynth.play('cardFlip');
       this.callbacks.onStageMetaChange?.({ titleId: nextId });
@@ -593,6 +609,7 @@ export class QrModal {
     prevBtn.type = 'button';
     prevBtn.className = 'qr-title-step-btn';
     prevBtn.dataset.testid = 'card-title-prev';
+    prevBtn.disabled = isLocked;
     prevBtn.setAttribute('aria-label', t(this.lang, 'cardTitle'));
     prevBtn.innerHTML = getUiIconSvg('chevronLeft');
     prevBtn.addEventListener('click', () => stepTitle(-1));
@@ -602,6 +619,7 @@ export class QrModal {
     cycleBtn.className = 'qr-title-cycle-btn';
     cycleBtn.dataset.testid = 'card-title-cycle';
     cycleBtn.dataset.titleId = String(stage.titleId);
+    cycleBtn.disabled = isLocked;
     cycleBtn.textContent = formatCardTitle(this.lang, stage.iconId, stage.titleId);
     cycleBtn.addEventListener('click', () => stepTitle(1));
 
@@ -609,6 +627,7 @@ export class QrModal {
     nextBtn.type = 'button';
     nextBtn.className = 'qr-title-step-btn';
     nextBtn.dataset.testid = 'card-title-next';
+    nextBtn.disabled = isLocked;
     nextBtn.setAttribute('aria-label', t(this.lang, 'cardTitle'));
     nextBtn.innerHTML = getUiIconSvg('chevronRight');
     nextBtn.addEventListener('click', () => stepTitle(1));
@@ -764,7 +783,7 @@ export class QrModal {
     if (resolved) {
       const matrix = encodeQrMatrix(resolved.payloadText);
       qrVersionText = `V${matrix.version}`;
-      qrPlate.innerHTML = renderQrSvg(matrix, { quietZone: 4, sizePx: 164 });
+      qrPlate.innerHTML = renderQrSvg(matrix, { quietZone: 4, sizePx: 152 });
     } else {
       qrPlate.innerHTML = `<div class="qr-overflow-icon">${getUiIconSvg('frogCurious')}</div>`;
     }
@@ -803,7 +822,10 @@ export class QrModal {
               : 'gauge-red';
       }
       gauge.classList.add(tier);
-      gauge.innerHTML = `<span class="gauge-dot"></span><span>${resolved.byteCount} / ${resolved.maxLimit} B</span><span class="gauge-ver">${qrVersionText}</span>`;
+      const lockBadge = stage.locked
+        ? `<span class="gauge-lock-ic" data-testid="qr-lock-badge" aria-hidden="true">${getUiIconSvg('lock')}</span>`
+        : '';
+      gauge.innerHTML = `<span class="gauge-dot"></span>${lockBadge}<span>${resolved.byteCount} / ${resolved.maxLimit} B</span><span class="gauge-ver">${qrVersionText}</span>`;
     } else {
       gauge.classList.add('gauge-red');
       gauge.innerHTML = `<span class="gauge-dot"></span><span>&gt; ${LIMITS.MAX_QR_CHARS} B</span>`;
@@ -1003,7 +1025,11 @@ export class QrModal {
           ? 'gauge-amber'
           : 'gauge-red';
       gauge.classList.add(tier);
-      gauge.innerHTML = `<span class="gauge-dot"></span><span>${maxBytes} / ${maxLimit} B</span><span class="gauge-ver">V${maxVer}</span>`;
+      const anyLocked = cards.some((c) => c.stage.locked === true);
+      const lockBadge = anyLocked
+        ? `<span class="gauge-lock-ic" data-testid="qr-lock-badge" aria-hidden="true">${getUiIconSvg('lock')}</span>`
+        : '';
+      gauge.innerHTML = `<span class="gauge-dot"></span>${lockBadge}<span>${maxBytes} / ${maxLimit} B</span><span class="gauge-ver">V${maxVer}</span>`;
     } else {
       gauge.classList.add('gauge-red');
       gauge.innerHTML = `<span class="gauge-dot"></span><span>&gt; ${LIMITS.MAX_QR_CHARS} B</span>`;

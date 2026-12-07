@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeStage, encodeStage } from '../src/core/codec';
+import { decodeStage, encodeStage, needsV2Encoding } from '../src/core/codec';
 import { createSim, stepSim } from '../src/core/physics';
 import { STARTER_STAGES, getStarterStage } from '../src/core/presets';
 import { encodeQrMatrix } from '../src/core/qr';
@@ -18,10 +18,12 @@ import {
   RULE_TRIGGER,
   RULE_TRIGGERS,
   SCHEMA_VERSION,
+  SCHEMA_VERSION_V2,
   THEME_IDS,
   TILE,
   TILE_COUNT,
   TILE_IDS,
+  getGateFootprint,
   tileIndex,
   type InputFrame,
   type SimState,
@@ -67,6 +69,11 @@ function snapshotSim(state: SimState): string {
     coinsCollected: state.coinsCollected,
     coinsTotal: state.coinsTotal,
     screenShake: state.screenShake,
+    switchOn: state.switchOn,
+    switchCooldownTicks: state.switchCooldownTicks,
+    allStarsFired: state.allStarsFired,
+    pressureHeld: state.pressureHeld,
+    switchTouchMask: Array.from(state.switchTouchMask),
     players: state.players,
     entities: state.entities,
     movers: state.movers,
@@ -79,10 +86,11 @@ function snapshotSim(state: SimState): string {
 }
 
 function assertStageInvariants(stage: StageData): void {
-  expect(stage.version).toBe(SCHEMA_VERSION);
+  const expectedVersion = needsV2Encoding(stage) ? SCHEMA_VERSION_V2 : SCHEMA_VERSION;
+  expect(stage.version).toBe(expectedVersion);
   expect(THEME_IDS).toContain(stage.themeId);
-  expect(Number.isInteger(stage.iconId) && stage.iconId >= 0 && stage.iconId <= 7).toBe(true);
-  expect(Number.isInteger(stage.titleId) && stage.titleId >= 0 && stage.titleId <= 7).toBe(true);
+  expect(Number.isInteger(stage.iconId) && stage.iconId >= 0 && stage.iconId <= 15).toBe(true);
+  expect(Number.isInteger(stage.titleId) && stage.titleId >= 0 && stage.titleId <= 15).toBe(true);
   expect(typeof stage.twoPlayer).toBe('boolean');
   expect(Number.isInteger(stage.seed) && stage.seed >= 0 && stage.seed <= 0xffff).toBe(true);
 
@@ -102,6 +110,9 @@ function assertStageInvariants(stage: StageData): void {
   let springCount = 0;
   let portalACount = 0;
   let portalBCount = 0;
+  let switchCount = 0;
+  let gateCount = 0;
+  let critterCount = 0;
 
   for (const actor of stage.actors) {
     expect(ACTOR_KINDS).toContain(actor.kind);
@@ -127,6 +138,19 @@ function assertStageInvariants(stage: StageData): void {
       portalACount += 1;
     } else if (actor.kind === ACTOR.PORTAL_B) {
       portalBCount += 1;
+    } else if (actor.kind === ACTOR.SWITCH) {
+      switchCount += 1;
+    } else if (actor.kind === ACTOR.GATE) {
+      gateCount += 1;
+      const footprint = getGateFootprint(actor.gx, actor.gy, actor.param);
+      expect(footprint.length).toBeGreaterThan(0);
+      for (const cell of footprint) {
+        expect(stage.tiles[tileIndex(cell.gx, cell.gy)]).toBe(TILE.EMPTY);
+      }
+    } else if (actor.kind === ACTOR.CRITTER) {
+      critterCount += 1;
+      // Generated critters always use ledge-turn mode (param & 2 === 0)
+      expect(actor.param & 2).toBe(0);
     }
   }
 
@@ -161,6 +185,27 @@ function assertStageInvariants(stage: StageData): void {
       (r) => r.enabled && r.trigger === RULE_TRIGGER.PORTAL && r.action === RULE_ACTION.TELEPORT,
     );
     expect(hasPortalRule).toBe(true);
+  }
+
+  if (switchCount > 0) {
+    const hasSwitchRule = stage.rules.some(
+      (r) => r.enabled && r.trigger === RULE_TRIGGER.SWITCH,
+    );
+    expect(hasSwitchRule).toBe(true);
+  }
+
+  if (critterCount > 0) {
+    const hasCritterRule = stage.rules.some(
+      (r) => r.enabled && r.trigger === RULE_TRIGGER.CRITTER,
+    );
+    expect(hasCritterRule).toBe(true);
+  }
+
+  if (gateCount > 0) {
+    const hasFlipRule = stage.rules.some(
+      (r) => r.enabled && r.action === RULE_ACTION.FLIP_SWITCH,
+    );
+    expect(hasFlipRule).toBe(true);
   }
 }
 
@@ -206,6 +251,10 @@ describe('Pure-Core Surprise Remix Generator (src/core/remix.ts)', () => {
     const seenThemes = new Set<number>();
     const seenTitles = new Set<number>();
     const seenQrPayloads = new Set<string>();
+    const seenVersions = new Set<number>();
+    let sawSwitchVault = false;
+    let sawCritterBounce = false;
+    let sawStarHunt = false;
     let maxQrChars = 0;
 
     for (let starterIdx = 0; starterIdx < STARTER_STAGES.length; starterIdx += 1) {
@@ -218,6 +267,15 @@ describe('Pure-Core Surprise Remix Generator (src/core/remix.ts)', () => {
         assertStageInvariants(remixed);
         expect(remixed.seed).toBe(seed);
         expect(remixed.twoPlayer).toBe(base.twoPlayer);
+        seenVersions.add(remixed.version);
+
+        const hasSwitch = remixed.actors.some((a) => a.kind === ACTOR.SWITCH);
+        const hasGate = remixed.actors.some((a) => a.kind === ACTOR.GATE);
+        const hasCritter = remixed.actors.some((a) => a.kind === ACTOR.CRITTER);
+        const hasAllStars = remixed.rules.some((r) => r.trigger === RULE_TRIGGER.ALL_STARS);
+        if (hasSwitch && hasGate) sawSwitchVault = true;
+        if (hasCritter) sawCritterBounce = true;
+        if (hasAllStars && hasGate) sawStarHunt = true;
 
         const encoded = encodeStage(remixed);
         expect(encoded.ok).toBe(true);
@@ -250,8 +308,13 @@ describe('Pure-Core Surprise Remix Generator (src/core/remix.ts)', () => {
 
     expect(maxQrChars).toBeLessThanOrEqual(LIMITS.STARTER_TARGET_CHARS);
     expect(seenThemes.size).toBe(THEME_IDS.length);
-    expect(seenTitles.size).toBeGreaterThanOrEqual(5);
+    expect(seenTitles.size).toBeGreaterThanOrEqual(8);
     expect(seenQrPayloads.size).toBe(180);
+    expect(seenVersions.has(SCHEMA_VERSION)).toBe(true);
+    expect(seenVersions.has(SCHEMA_VERSION_V2)).toBe(true);
+    expect(sawSwitchVault).toBe(true);
+    expect(sawCritterBounce).toBe(true);
+    expect(sawStarHunt).toBe(true);
   });
 
   it('passes 180-tick deterministic stepSim smoke test with 0 throws and 0 NaN across remixed stages', () => {

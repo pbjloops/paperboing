@@ -13,7 +13,7 @@
  * - Compact Wire Format v1 payload fitting `<= LIMITS.STARTER_TARGET_CHARS` (160 QR chars).
  */
 
-import { encodeStage } from './codec';
+import { encodeStage, needsV2Encoding } from './codec';
 import { getStarterStage } from './presets';
 import { nextRng, rngFloat } from './rng';
 import {
@@ -25,9 +25,11 @@ import {
   RULE_SUBJECT,
   RULE_TRIGGER,
   SCHEMA_VERSION,
+  SCHEMA_VERSION_V2,
   THEME_IDS,
   TILE,
   TILE_COUNT,
+  getGateFootprint,
   tileIndex,
   type ActorKind,
   type ActorSpawn,
@@ -205,16 +207,22 @@ function addDecorOnGrass(
     const gx = preferredXs[i]!;
     for (let gy = 1; gy < GRID_H - 1; gy += 1) {
       if (getTile(tiles, gx, gy) === TILE.EMPTY && getTile(tiles, gx, gy + 1) === TILE.GRASS) {
-        const occupied = actors.some(
-          (a) =>
+        const occupied = actors.some((a) => {
+          if (a.kind === ACTOR.GATE) {
+            return getGateFootprint(a.gx, a.gy, a.param).some((c) => c.gx === gx && c.gy === gy);
+          }
+          return (
             a.gx === gx &&
             a.gy === gy &&
             (a.kind === ACTOR.CROWN ||
               a.kind === ACTOR.SPRING ||
               a.kind === ACTOR.CHILI ||
               a.kind === ACTOR.PORTAL_A ||
-              a.kind === ACTOR.PORTAL_B),
-        );
+              a.kind === ACTOR.PORTAL_B ||
+              a.kind === ACTOR.SWITCH ||
+              a.kind === ACTOR.CRITTER)
+          );
+        });
         if (!occupied) {
           const kind = (placed + rng.int(0, 1)) % 2 === 0 ? ACTOR.FLOWER : ACTOR.SHROOM;
           pushActorUnique(actors, kind, gx, gy);
@@ -628,13 +636,140 @@ function buildBounceTower(twoPlayer: boolean, rng: RngCursor): ArchetypeOutput {
   return { titleId, iconId: titleId, tiles, actors, rules };
 }
 
+/** Archetype 6 (v2): Switch-Vault — toggle switch opens a 1x2 sealed vault door. */
+function buildSwitchVaultRemix(twoPlayer: boolean, rng: RngCursor): ArchetypeOutput {
+  const tiles = new Uint8Array(TILE_COUNT);
+  const actors: ActorSpawn[] = [];
+  const rules: Rule[] = [];
+
+  fillGrassIsland(tiles, 0, 15, 8);
+  const vaultX = rng.pick([10, 11]);
+  fillRect(tiles, vaultX, 5, 15, 5, TILE.GRASS);
+  fillRect(tiles, 2, 6, vaultX - 3, 6, TILE.BRIDGE);
+  if (rng.chance(0.45)) {
+    fillRect(tiles, 3, 4, 6, 4, TILE.BRIDGE);
+  }
+
+  pushActorUnique(actors, ACTOR.FROG1, 1, 7);
+  pushActorUnique(actors, ACTOR.FROG2, 0, 7);
+  pushActorUnique(actors, ACTOR.SWITCH, rng.pick([3, 4]), 5, 0);
+  pushActorUnique(actors, ACTOR.GATE, vaultX, 7, 4);
+  pushActorUnique(actors, ACTOR.STAR, vaultX - 3, 5);
+  pushActorUnique(actors, ACTOR.STAR, Math.min(14, vaultX + 2), 4);
+  if (rng.chance(0.7)) {
+    pushActorUnique(actors, ACTOR.STAR, vaultX + 1, 7);
+  }
+  pushActorUnique(actors, ACTOR.CROWN, 14, 7, rng.chance(0.5) ? 1 : 0);
+  const hasSpring = rng.chance(0.5) && pushActorUnique(actors, ACTOR.SPRING, vaultX - 2, 7, 0);
+
+  addDecorOnGrass(tiles, actors, rng, [2, 5, vaultX - 1, 12], 2);
+
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SWITCH, RULE_ACTION.FLIP_SWITCH);
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.STAR, RULE_ACTION.SPARK_POP);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer, rng), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.BUDDY, RULE_ACTION.BOING);
+  if (hasSpring) {
+    pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SPRING, RULE_ACTION.BOING);
+  }
+  maybeAddPlayfulTwistRule(rules, actors, twoPlayer, rng);
+
+  const iconId = rng.pick<IconId>([8, 11, 3]);
+  const titleId = rng.pick<TitleId>([8, 9, 10, 11, 12, 13, 14, 15]);
+  return { titleId, iconId, tiles, actors, rules };
+}
+
+/** Archetype 7 (v2): Critter-Bounce — angled springs & patrolling ledge-turn critters. */
+function buildCritterBounceRemix(twoPlayer: boolean, rng: RngCursor): ArchetypeOutput {
+  const tiles = new Uint8Array(TILE_COUNT);
+  const actors: ActorSpawn[] = [];
+  const rules: Rule[] = [];
+
+  fillGrassIsland(tiles, 0, 3, 8);
+  fillGrassIsland(tiles, 6, 15, 8);
+  fillRect(tiles, 10, 5, 15, 5, TILE.BRIDGE);
+  const crownY = rng.pick([2, 3]);
+  fillRect(tiles, 3, crownY, 8, crownY, TILE.BRIDGE);
+
+  pushActorUnique(actors, ACTOR.FROG1, 1, 7);
+  pushActorUnique(actors, ACTOR.FROG2, 0, 7);
+  pushActorUnique(actors, ACTOR.SPRING, 2, 7, 1);
+  pushActorUnique(actors, ACTOR.CRITTER, rng.pick([8, 9, 10]), 7, rng.pick([0, 1]));
+  if (rng.chance(0.45)) {
+    pushActorUnique(actors, ACTOR.CRITTER, 12, 7, 4);
+  }
+  pushActorUnique(actors, ACTOR.SPRING, 14, 4, 2);
+  pushActorUnique(actors, ACTOR.CROWN, rng.pick([5, 6]), crownY - 1, 0);
+  pushActorUnique(actors, ACTOR.STAR, 6, 4);
+  pushActorUnique(actors, ACTOR.STAR, 12, 4);
+  pushActorUnique(actors, ACTOR.STAR, 10, Math.max(0, crownY - 2));
+
+  addDecorOnGrass(tiles, actors, rng, [0, 7, 15], 2);
+
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SPRING, RULE_ACTION.BOING);
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.CRITTER, RULE_ACTION.BOING);
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.STAR, RULE_ACTION.SPARK_POP);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer, rng), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.BUDDY, RULE_ACTION.BOING);
+  maybeAddPlayfulTwistRule(rules, actors, twoPlayer, rng);
+
+  const iconId = rng.pick<IconId>([9, 5, 15]);
+  const titleId = rng.pick<TitleId>([9, 1, 5, 12, 14, 15]);
+  return { titleId, iconId, tiles, actors, rules };
+}
+
+/** Archetype 8 (v2): Star-Hunt — collect all left-side stars to deploy 3x1 canyon drawbridges. */
+function buildStarHuntRemix(twoPlayer: boolean, rng: RngCursor): ArchetypeOutput {
+  const tiles = new Uint8Array(TILE_COUNT);
+  const actors: ActorSpawn[] = [];
+  const rules: Rule[] = [];
+
+  fillGrassIsland(tiles, 0, 5, 8);
+  fillRect(tiles, 1, 6, 4, 6, TILE.BRIDGE);
+  fillRect(tiles, 0, 4, 3, 4, TILE.BRIDGE);
+  const crownY = rng.pick([5, 6]);
+  fillGrassIsland(tiles, 12, 15, crownY);
+
+  pushActorUnique(actors, ACTOR.FROG1, 1, 7);
+  pushActorUnique(actors, ACTOR.FROG2, 0, 7);
+  pushActorUnique(actors, ACTOR.STAR, 4, 7);
+  pushActorUnique(actors, ACTOR.STAR, 3, 5);
+  pushActorUnique(actors, ACTOR.STAR, 1, 3);
+  const hasSpring = rng.chance(0.55) && pushActorUnique(actors, ACTOR.SPRING, 5, 7, 0);
+  pushActorUnique(actors, ACTOR.GATE, 6, 6, 12);
+  pushActorUnique(actors, ACTOR.GATE, 9, crownY, 12);
+  pushActorUnique(actors, ACTOR.CROWN, rng.pick([13, 14]), crownY - 1, 0);
+
+  addDecorOnGrass(tiles, actors, rng, [2, 3, 12, 15], 2);
+
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.STAR, RULE_ACTION.SPARK_POP);
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.ALL_STARS, RULE_ACTION.FLIP_SWITCH);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer, rng), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.BUDDY, RULE_ACTION.BOING);
+  if (hasSpring) {
+    pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SPRING, RULE_ACTION.BOING);
+  }
+  maybeAddPlayfulTwistRule(rules, actors, twoPlayer, rng);
+
+  const iconId = rng.pick<IconId>([10, 4, 14]);
+  const titleId = rng.pick<TitleId>([10, 4, 8, 12, 13, 14]);
+  return { titleId, iconId, tiles, actors, rules };
+}
+
 function isStageWithinInvariants(stage: StageData): boolean {
   if (stage.actors.length > LIMITS.MAX_ACTORS || stage.rules.length > LIMITS.MAX_RULES) {
     return false;
   }
 
+  const expectedVersion = needsV2Encoding(stage) ? SCHEMA_VERSION_V2 : SCHEMA_VERSION;
+  if (stage.version !== expectedVersion) {
+    return false;
+  }
+
   let hasFrog1 = false;
   let hasCrown = false;
+  let hasSwitch = false;
+  let hasCritter = false;
+  let hasGate = false;
 
   for (let i = 0; i < stage.actors.length; i += 1) {
     const a = stage.actors[i];
@@ -651,6 +786,22 @@ function isStageWithinInvariants(stage: StageData): boolean {
       }
     } else if (a.kind === ACTOR.CROWN) {
       hasCrown = true;
+    } else if (a.kind === ACTOR.SWITCH) {
+      hasSwitch = true;
+    } else if (a.kind === ACTOR.CRITTER) {
+      hasCritter = true;
+    } else if (a.kind === ACTOR.GATE) {
+      hasGate = true;
+      const footprint = getGateFootprint(a.gx, a.gy, a.param);
+      if (footprint.length === 0) {
+        return false;
+      }
+      for (let c = 0; c < footprint.length; c += 1) {
+        const cell = footprint[c]!;
+        if (getTile(stage.tiles, cell.gx, cell.gy) !== TILE.EMPTY) {
+          return false;
+        }
+      }
     }
   }
 
@@ -662,6 +813,16 @@ function isStageWithinInvariants(stage: StageData): boolean {
     (r) => r.enabled && r.trigger === RULE_TRIGGER.CROWN && r.action === RULE_ACTION.CONFETTI_WIN,
   );
   if (!hasWinRule) {
+    return false;
+  }
+
+  if (hasSwitch && !stage.rules.some((r) => r.enabled && r.trigger === RULE_TRIGGER.SWITCH)) {
+    return false;
+  }
+  if (hasCritter && !stage.rules.some((r) => r.enabled && r.trigger === RULE_TRIGGER.CRITTER)) {
+    return false;
+  }
+  if (hasGate && !stage.rules.some((r) => r.enabled && r.action === RULE_ACTION.FLIP_SWITCH)) {
     return false;
   }
 
@@ -680,14 +841,19 @@ function simplifyStageForBudget(stage: StageData): StageData {
       r.trigger === RULE_TRIGGER.SPRING ||
       r.trigger === RULE_TRIGGER.PORTAL ||
       r.trigger === RULE_TRIGGER.CRATE ||
-      r.trigger === RULE_TRIGGER.STAR,
+      r.trigger === RULE_TRIGGER.STAR ||
+      r.trigger === RULE_TRIGGER.SWITCH ||
+      r.trigger === RULE_TRIGGER.ALL_STARS ||
+      r.trigger === RULE_TRIGGER.CRITTER,
   );
-  return {
+  const next: StageData = {
     ...stage,
     tiles: new Uint8Array(stage.tiles),
     actors: trimmedActors.slice(0, LIMITS.MAX_ACTORS),
     rules: essentialRules.slice(0, LIMITS.MAX_RULES),
   };
+  next.version = needsV2Encoding(next) ? SCHEMA_VERSION_V2 : SCHEMA_VERSION;
+  return next;
 }
 
 /**
@@ -716,7 +882,7 @@ export function remixStage(base: StageData, seed: number): StageData {
 
   const rng = createRngCursor(mixedSeed);
   const themeId = pickTheme(baseThemeId, rng);
-  const archetypeIndex = rng.int(0, 5);
+  const archetypeIndex = rng.int(0, 8);
 
   let built: ArchetypeOutput;
   switch (archetypeIndex) {
@@ -735,8 +901,17 @@ export function remixStage(base: StageData, seed: number): StageData {
     case 4:
       built = buildElevatorHop(twoPlayer, rng);
       break;
-    default:
+    case 5:
       built = buildBounceTower(twoPlayer, rng);
+      break;
+    case 6:
+      built = buildSwitchVaultRemix(twoPlayer, rng);
+      break;
+    case 7:
+      built = buildCritterBounceRemix(twoPlayer, rng);
+      break;
+    default:
+      built = buildStarHuntRemix(twoPlayer, rng);
       break;
   }
 
@@ -751,6 +926,7 @@ export function remixStage(base: StageData, seed: number): StageData {
     actors: built.actors,
     rules: built.rules,
   };
+  candidate.version = needsV2Encoding(candidate) ? SCHEMA_VERSION_V2 : SCHEMA_VERSION;
 
   if (isStageWithinInvariants(candidate)) {
     return candidate;
@@ -769,5 +945,6 @@ export function remixStage(base: StageData, seed: number): StageData {
   fallback.iconId = built.iconId;
   fallback.twoPlayer = twoPlayer;
   fallback.seed = normalizedSeed;
+  fallback.version = needsV2Encoding(fallback) ? SCHEMA_VERSION_V2 : SCHEMA_VERSION;
   return fallback;
 }

@@ -14,6 +14,7 @@
 
 import {
   ACTOR,
+  FIXED_DT,
   GRID_H,
   GRID_W,
   LIMITS,
@@ -22,6 +23,10 @@ import {
   RULE_TRIGGER,
   THEME,
   TILE,
+  getGateFootprint,
+  getSpringLaunchVelocity,
+  isGateBridge,
+  isGateSolid,
   tileIndex,
   type ActorKind,
   type CrumbleState,
@@ -38,7 +43,7 @@ import {
 
 export type StampTool =
   | { kind: 'tile'; tile: TileId }
-  | { kind: 'actor'; actor: ActorKind }
+  | { kind: 'actor'; actor: ActorKind; param?: number }
   | { kind: 'eraser' };
 
 export interface RenderOptions {
@@ -743,12 +748,13 @@ export class StageRenderer {
     // 4. Moving platforms & their subtle tracks
     this.drawMovers(ctx, vp.tileSize, sim.movers);
 
-    // 4b. Edit-mode subtle dashed golden Star -> Star-Locked Crown tethers (behind actors)
+    // 4b. Edit-mode subtle dashed tethers (Star -> Locked Crown, Switch -> Gate) behind actors
     if (opts.mode === 'edit') {
       this.drawEditStarTethers(ctx, vp.tileSize, stage, t);
+      this.drawEditSwitchTethers(ctx, vp.tileSize, stage, t);
     }
 
-    // 5. Stage Actors (Shroom, Flower, Spring, Portal, Star, Chili, Crown)
+    // 5. Stage Actors (Gate, Shroom, Flower, Switch, Spring, Portal, Star, Chili, Critter, Crown)
     this.drawEntities(
       ctx,
       vp.tileSize,
@@ -757,6 +763,8 @@ export class StageRenderer {
       opts.mode,
       sim.coinsCollected,
       sim.coinsTotal,
+      sim.switchOn,
+      sim.pressureHeld,
     );
 
     // 6. Dotted Parabolic Jump Trails (behind frogs)
@@ -977,10 +985,22 @@ export class StageRenderer {
     for (let gy = 0; gy < GRID_H; gy++) {
       const leftTile = this.getTile(stage, 0, gy);
       if (this.isEarthTile(leftTile) && leftBleed > 0) {
-        this.drawBleedBlock(ctx, -leftBleed, gy * tileSize, leftBleed + 2, tileSize, leftTile, pal);
+        const leftHasD = gy === GRID_H - 1 ? true : this.isEarthTile(this.getTile(stage, 0, gy + 1));
+        this.drawBleedBlock(
+          ctx,
+          -leftBleed,
+          gy * tileSize,
+          leftBleed + 2,
+          tileSize,
+          leftTile,
+          leftTile === TILE.GRASS && !leftHasD,
+          pal,
+        );
       }
       const rightTile = this.getTile(stage, GRID_W - 1, gy);
       if (this.isEarthTile(rightTile) && rightBleed > 0) {
+        const rightHasD =
+          gy === GRID_H - 1 ? true : this.isEarthTile(this.getTile(stage, GRID_W - 1, gy + 1));
         this.drawBleedBlock(
           ctx,
           GRID_W * tileSize - 2,
@@ -988,6 +1008,7 @@ export class StageRenderer {
           rightBleed + 2,
           tileSize,
           rightTile,
+          rightTile === TILE.GRASS && !rightHasD,
           pal,
         );
       }
@@ -1001,10 +1022,20 @@ export class StageRenderer {
     w: number,
     h: number,
     tile: TileId,
+    isFloatingLedge: boolean,
     pal: ThemePalette,
   ): void {
+    const soilH = isFloatingLedge ? h * 0.72 : h + 1;
     ctx.fillStyle = pal.soilMain;
-    ctx.fillRect(x, y, w, h + 1);
+    ctx.fillRect(x, y, w, soilH);
+    if (isFloatingLedge) {
+      ctx.strokeStyle = pal.soilRim;
+      ctx.lineWidth = Math.max(2, h * 0.055);
+      ctx.beginPath();
+      ctx.moveTo(x, y + soilH - 1);
+      ctx.lineTo(x + w, y + soilH - 1);
+      ctx.stroke();
+    }
     if (tile === TILE.GRASS) {
       const capH = h * 0.34;
       ctx.fillStyle = pal.grassMain;
@@ -1484,6 +1515,67 @@ export class StageRenderer {
     ctx.restore();
   }
 
+  private drawEditSwitchTethers(
+    ctx: CanvasRenderingContext2D,
+    s: number,
+    stage: StageData,
+    t: number,
+  ): void {
+    const switches = stage.actors.filter((a) => a.kind === ACTOR.SWITCH);
+    const gates = stage.actors.filter((a) => a.kind === ACTOR.GATE);
+    if (switches.length === 0 || gates.length === 0) return;
+
+    ctx.save();
+    for (const sw of switches) {
+      const sx = (sw.gx + 0.5) * s;
+      const sy = (sw.gy + 0.72) * s;
+      for (const gate of gates) {
+        const cells = getGateFootprint(gate.gx, gate.gy, gate.param);
+        if (cells.length === 0) continue;
+        let sumX = 0;
+        let sumY = 0;
+        for (const c of cells) {
+          sumX += c.gx + 0.5;
+          sumY += c.gy + 0.5;
+        }
+        const gx = (sumX / cells.length) * s;
+        const gy = (sumY / cells.length) * s;
+        const mx = (sx + gx) * 0.5;
+        const my = (sy + gy) * 0.5 - Math.min(s * 0.85, Math.hypot(gx - sx, gy - sy) * 0.16);
+
+        // Soft cream backing dash for legibility over every sky & terrain theme
+        ctx.strokeStyle = 'rgba(255, 251, 242, 0.58)';
+        ctx.lineWidth = Math.max(3.5, s * 0.095);
+        ctx.lineCap = 'round';
+        ctx.setLineDash([6, 6]);
+        ctx.lineDashOffset = -t * 16;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.quadraticCurveTo(mx, my, gx, gy);
+        ctx.stroke();
+
+        // Sky-teal animated tether dash flowing Switch -> Gate
+        ctx.strokeStyle = 'rgba(41, 182, 201, 0.88)';
+        ctx.lineWidth = Math.max(2, s * 0.055);
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.quadraticCurveTo(mx, my, gx, gy);
+        ctx.stroke();
+      }
+
+      // Crisp sky-teal anchor pip on the Switch
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#3FA9F5';
+      ctx.strokeStyle = '#1E5585';
+      ctx.lineWidth = Math.max(1.4, s * 0.035);
+      ctx.beginPath();
+      ctx.arc(sx, sy, s * 0.085, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   private drawEntities(
     ctx: CanvasRenderingContext2D,
     s: number,
@@ -1492,7 +1584,17 @@ export class StageRenderer {
     mode: 'play' | 'edit',
     coinsCollected: number,
     coinsTotal: number,
+    switchOn: boolean,
+    pressureHeld: boolean,
   ): void {
+    // Pass 1: Gates & Drawbridges underneath critters/switches/collectibles
+    for (const ent of entities) {
+      if (ent.kind === ACTOR.GATE && ent.active) {
+        this.drawGate(ctx, s, ent.gx, ent.gy, ent.param, switchOn, mode, t);
+      }
+    }
+
+    // Pass 2: All remaining stage actors
     for (const ent of entities) {
       const cx = (ent.x + 0.5) * s;
       const cy = (ent.y + 0.5) * s;
@@ -1504,8 +1606,22 @@ export class StageRenderer {
         case ACTOR.FLOWER:
           this.drawFlower(ctx, cx, (ent.y + 1) * s, s, t + ent.gx);
           break;
+        case ACTOR.SWITCH:
+          this.drawSwitch(
+            ctx,
+            cx,
+            (ent.y + 1) * s,
+            s,
+            ent.param,
+            switchOn,
+            pressureHeld,
+            ent.animTicks,
+            mode,
+            t,
+          );
+          break;
         case ACTOR.SPRING:
-          this.drawSpring(ctx, cx, (ent.y + 1) * s, s, ent.animTicks);
+          this.drawSpring(ctx, cx, (ent.y + 1) * s, s, ent.animTicks, ent.param);
           break;
         case ACTOR.PORTAL_A:
           this.drawPortal(ctx, cx, cy, s, '#2E8BE6', '#8AD8FF', t);
@@ -1526,6 +1642,22 @@ export class StageRenderer {
             s,
             ent.active ? 1 : 0.28,
           );
+          break;
+        case ACTOR.CRITTER:
+          if (ent.active) {
+            this.drawCritter(
+              ctx,
+              cx,
+              (ent.y + 1) * s,
+              s,
+              ent.param,
+              ent.vx,
+              ent.animTicks,
+              mode,
+              t,
+              ent.id,
+            );
+          }
           break;
         case ACTOR.CROWN:
           if (ent.active) {
@@ -1633,6 +1765,7 @@ export class StageRenderer {
     bottomY: number,
     s: number,
     animTicks: number,
+    param = 0,
   ): void {
     ctx.save();
     // 3-Phase elastic recoil (animTicks 18 -> 0):
@@ -1659,6 +1792,9 @@ export class StageRenderer {
       widthScale = 1.0 - (stretchY - 1.0) * 0.26;
     }
 
+    const mode = (param | 0) & 0x0f;
+    const tiltRad = mode === 1 ? (22 * Math.PI) / 180 : mode === 2 ? (-22 * Math.PI) / 180 : 0;
+
     const baseW = s * 0.78;
     const baseH = s * 0.16;
     const coilBottom = bottomY - baseH + 1;
@@ -1666,12 +1802,15 @@ export class StageRenderer {
     const capH = s * 0.22;
     const capY = coilBottom - coilH - capH + 2;
     const capW = s * 0.86 * widthScale;
-    const ink = '#3A4352';
+    const ink = '#2D3548';
 
-    // Slate base
-    ctx.fillStyle = ink;
-    this.roundedRectPath(ctx, cx - baseW * 0.5, bottomY - baseH, baseW, baseH, 5, 5, 4, 4);
-    ctx.fill();
+    // Tilted coil + red bumper (pivots cleanly at top of flat slate base)
+    ctx.save();
+    if (tiltRad !== 0) {
+      ctx.translate(cx, coilBottom);
+      ctx.rotate(tiltRad);
+      ctx.translate(-cx, -coilBottom);
+    }
 
     // Yellow zig-zag coil
     const zigW = s * 0.26 * widthScale;
@@ -1701,24 +1840,47 @@ export class StageRenderer {
     ctx.fillStyle = '#EE4D3A';
     ctx.strokeStyle = '#8C2318';
     ctx.lineWidth = Math.max(2, s * 0.055);
-    this.roundedRectPath(ctx, cx - capW * 0.5, capY, capW, capH, capH * 0.48, capH * 0.48, capH * 0.4, capH * 0.4);
+    this.roundedRectPath(
+      ctx,
+      cx - capW * 0.5,
+      capY,
+      capW,
+      capH,
+      capH * 0.48,
+      capH * 0.48,
+      capH * 0.4,
+      capH * 0.4,
+    );
     ctx.fill();
     ctx.stroke();
 
-    // Glossy white specular pill on bumper
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
-    this.roundedRectPath(
-      ctx,
-      cx - capW * 0.34,
-      capY + capH * 0.18,
-      capW * 0.44,
-      capH * 0.25,
-      capH * 0.12,
-      capH * 0.12,
-      capH * 0.12,
-      capH * 0.12,
-    );
-    ctx.fill();
+    if (tiltRad !== 0) {
+      // Crisp white launch-direction chevron centered on angled bumper
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = Math.max(2.2, s * 0.06);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - s * 0.11, capY + capH * 0.68);
+      ctx.lineTo(cx, capY + capH * 0.28);
+      ctx.lineTo(cx + s * 0.11, capY + capH * 0.68);
+      ctx.stroke();
+    } else {
+      // Glossy white specular pill on upright bumper
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
+      this.roundedRectPath(
+        ctx,
+        cx - capW * 0.34,
+        capY + capH * 0.18,
+        capW * 0.44,
+        capH * 0.25,
+        capH * 0.12,
+        capH * 0.12,
+        capH * 0.12,
+        capH * 0.12,
+      );
+      ctx.fill();
+    }
 
     // 3 crisp white radial bounce-pop lines during Phase 2 overshoot!
     if (showPopLines) {
@@ -1736,6 +1898,630 @@ export class StageRenderer {
         ctx.stroke();
       }
     }
+    ctx.restore();
+
+    // Flat slate base stays anchored on the ground
+    ctx.fillStyle = '#3A4352';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(2, s * 0.05);
+    this.roundedRectPath(ctx, cx - baseW * 0.5, bottomY - baseH, baseW, baseH, 5, 5, 4, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  private drawSwitch(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    bottomY: number,
+    s: number,
+    param: number,
+    switchOn: boolean,
+    pressureHeld: boolean,
+    animTicks: number,
+    mode: 'play' | 'edit',
+    t: number,
+  ): void {
+    ctx.save();
+    const isPressure = (param & 1) !== 0;
+    const isActive = mode === 'play' && (isPressure ? pressureHeld || switchOn : switchOn);
+    const lw = Math.max(2, s * 0.055);
+    const ink = '#2D3548';
+
+    if (isPressure) {
+      // Pressure-Hold Pad: wide flat cobalt pad (OFF) -> flush emerald pad w/ pulse ring (ON)
+      const baseW = s * 0.9;
+      const baseH = s * 0.16;
+      const baseY = bottomY - baseH;
+      const padW = s * 0.72;
+      const padH = isActive ? s * 0.1 : s * 0.2;
+      const padY = baseY - padH + s * 0.03;
+
+      if (isActive) {
+        const pulse = 0.5 + 0.5 * Math.sin(t * 7.5);
+        ctx.strokeStyle = `rgba(48, 197, 103, ${(0.42 + pulse * 0.35).toFixed(2)})`;
+        ctx.lineWidth = Math.max(2, s * 0.055);
+        ctx.beginPath();
+        ctx.ellipse(cx, padY + padH * 0.4, s * (0.44 + pulse * 0.07), s * 0.14, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Active/inactive pressure plate top
+      ctx.fillStyle = isActive ? '#30C567' : '#3FA9F5';
+      ctx.strokeStyle = isActive ? '#1B6B38' : '#1E5585';
+      ctx.lineWidth = lw;
+      this.roundedRectPath(ctx, cx - padW * 0.5, padY, padW, padH, s * 0.08, s * 0.08, 3, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      // Top highlight pill
+      ctx.fillStyle = isActive ? '#85F0AA' : '#9AD8FF';
+      this.roundedRectPath(
+        ctx,
+        cx - padW * 0.36,
+        padY + padH * 0.18,
+        padW * 0.55,
+        Math.max(2.2, padH * 0.24),
+        3,
+        3,
+        3,
+        3,
+      );
+      ctx.fill();
+
+      // Subtle downward chevron cue when unpressed (CVD-safe shape cue)
+      if (!isActive) {
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = Math.max(1.8, s * 0.048);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(cx - s * 0.09, padY + padH * 0.42);
+        ctx.lineTo(cx, padY + padH * 0.72);
+        ctx.lineTo(cx + s * 0.09, padY + padH * 0.42);
+        ctx.stroke();
+      }
+
+      // Slate tray base + side metallic rivets
+      ctx.fillStyle = '#4C5D73';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw;
+      this.roundedRectPath(ctx, cx - baseW * 0.5, baseY, baseW, baseH, 5, 5, 4, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#CBD8E6';
+      ctx.beginPath();
+      ctx.arc(cx - baseW * 0.38, baseY + baseH * 0.52, s * 0.036, 0, Math.PI * 2);
+      ctx.arc(cx + baseW * 0.38, baseY + baseH * 0.52, s * 0.036, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // Toggle Dome Switch: tall coral dome (OFF) -> half-depressed glowing emerald dome (ON)
+      const baseW = s * 0.82;
+      const baseH = s * 0.2;
+      const baseY = bottomY - baseH;
+      const domeRx = s * 0.29;
+      const domeRy = isActive ? s * 0.19 : s * 0.34;
+      const domeBaseY = baseY + s * 0.03;
+
+      if (isActive) {
+        const glowR = s * (0.56 + 0.05 * Math.sin(t * 5));
+        const glow = ctx.createRadialGradient(cx, domeBaseY - domeRy * 0.4, s * 0.06, cx, domeBaseY - domeRy * 0.4, glowR);
+        glow.addColorStop(0, 'rgba(48, 197, 103, 0.46)');
+        glow.addColorStop(1, 'rgba(48, 197, 103, 0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(cx, domeBaseY - domeRy * 0.4, glowR, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Click pulse ring on recent flip
+      if (animTicks > 0) {
+        const p = 1 - Math.min(1, animTicks / 14);
+        ctx.strokeStyle = isActive
+          ? `rgba(48, 197, 103, ${(0.75 * (1 - p)).toFixed(2)})`
+          : `rgba(238, 77, 58, ${(0.75 * (1 - p)).toFixed(2)})`;
+        ctx.lineWidth = Math.max(2, s * 0.055);
+        ctx.beginPath();
+        ctx.arc(cx, domeBaseY - domeRy * 0.5, s * (0.28 + p * 0.32), Math.PI, 0);
+        ctx.stroke();
+      }
+
+      // Dome body
+      ctx.fillStyle = isActive ? '#30C567' : '#EE4D3A';
+      ctx.strokeStyle = isActive ? '#1B6B38' : '#8C2318';
+      ctx.lineWidth = lw;
+      ctx.beginPath();
+      ctx.ellipse(cx, domeBaseY, domeRx, domeRy, 0, Math.PI, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Glossy specular highlight arc on dome
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.78)';
+      ctx.lineWidth = Math.max(2, s * 0.052);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.ellipse(cx, domeBaseY, domeRx * 0.68, domeRy * 0.72, 0, Math.PI * 1.15, Math.PI * 1.5);
+      ctx.stroke();
+
+      // Chunky beveled slate base
+      ctx.fillStyle = '#4C5D73';
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = lw;
+      this.roundedRectPath(ctx, cx - baseW * 0.5, baseY, baseW, baseH, 5, 5, 4, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      // Base top metallic highlight + rivets
+      ctx.fillStyle = '#7E93AD';
+      ctx.fillRect(cx - baseW * 0.38, baseY + 2, baseW * 0.76, Math.max(2, baseH * 0.24));
+      ctx.fillStyle = '#CBD8E6';
+      ctx.beginPath();
+      ctx.arc(cx - baseW * 0.36, baseY + baseH * 0.56, s * 0.036, 0, Math.PI * 2);
+      ctx.arc(cx + baseW * 0.36, baseY + baseH * 0.56, s * 0.036, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  private drawGate(
+    ctx: CanvasRenderingContext2D,
+    s: number,
+    gx: number,
+    gy: number,
+    param: number,
+    switchOn: boolean,
+    mode: 'play' | 'edit',
+    t: number,
+  ): void {
+    const cells = getGateFootprint(gx, gy, param);
+    if (cells.length === 0) return;
+
+    let minGx = cells[0]!.gx;
+    let maxGx = cells[0]!.gx;
+    let minGy = cells[0]!.gy;
+    let maxGy = cells[0]!.gy;
+    for (const c of cells) {
+      if (c.gx < minGx) minGx = c.gx;
+      if (c.gx > maxGx) maxGx = c.gx;
+      if (c.gy < minGy) minGy = c.gy;
+      if (c.gy > maxGy) maxGy = c.gy;
+    }
+
+    const x = minGx * s;
+    const y = minGy * s;
+    const w = (maxGx - minGx + 1) * s;
+    const h = (maxGy - minGy + 1) * s;
+    const bridge = isGateBridge(param);
+    const solid = isGateSolid(param, switchOn);
+    const lw = Math.max(2, s * 0.055);
+    const ink = '#2D3548';
+
+    ctx.save();
+    if (!bridge) {
+      // Vertical Gate Door (1x1 or 1x2)
+      const padX = s * 0.09;
+      const padY = s * 0.04;
+      const rx = x + padX;
+      const ry = y + padY;
+      const rw = w - padX * 2;
+      const rh = h - padY * 2;
+      const rad = s * 0.14;
+
+      if (mode === 'edit' || solid) {
+        // Solid steel-blue rounded frame
+        ctx.fillStyle = '#4A6B8A';
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = lw;
+        this.roundedRectPath(ctx, rx, ry, rw, rh, rad, rad, rad, rad);
+        ctx.fill();
+
+        // Top steel sheen
+        ctx.fillStyle = '#85A7C7';
+        this.roundedRectPath(ctx, rx + 3, ry + 2.5, rw - 6, Math.max(3, s * 0.09), 3, 3, 3, 3);
+        ctx.fill();
+
+        // Recessed dark-steel interior
+        const inset = s * 0.12;
+        const ix = rx + inset;
+        const iy = ry + inset;
+        const iw = Math.max(4, rw - inset * 2);
+        const ih = Math.max(4, rh - inset * 2);
+        ctx.fillStyle = '#344C66';
+        this.roundedRectPath(ctx, ix, iy, iw, ih, rad * 0.4, rad * 0.4, rad * 0.4, rad * 0.4);
+        ctx.fill();
+        ctx.stroke();
+
+        // 3 cream-silver vertical bars with bold ink outlines
+        const barW = Math.max(3, iw * 0.16);
+        for (let b = 0; b < 3; b++) {
+          const bx = ix + iw * (0.2 + b * 0.3) - barW * 0.5;
+          ctx.fillStyle = '#E6EEF6';
+          ctx.fillRect(bx, iy + 1, barW, ih - 2);
+          ctx.strokeStyle = ink;
+          ctx.lineWidth = Math.max(1.5, s * 0.036);
+          ctx.strokeRect(bx, iy + 1, barW, ih - 2);
+        }
+
+        // Mid cross-rail on tall 1x2 doors
+        if (maxGy > minGy) {
+          const railH = s * 0.18;
+          ctx.fillStyle = '#4A6B8A';
+          ctx.strokeStyle = ink;
+          ctx.lineWidth = lw;
+          this.roundedRectPath(ctx, rx + 2, y + h * 0.5 - railH * 0.5, rw - 4, railH, 4, 4, 4, 4);
+          ctx.fill();
+          ctx.stroke();
+        }
+
+        // Outer frame crisp stroke
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = lw;
+        this.roundedRectPath(ctx, rx, ry, rw, rh, rad, rad, rad, rad);
+        ctx.stroke();
+
+        // Center coral lock diamond gem (emerald-tinted when bit 0 inverted in Edit)
+        const gemCx = x + w * 0.5;
+        const gemCy = y + h * 0.5;
+        const gemR = s * 0.14;
+        ctx.fillStyle = (param & 1) !== 0 ? '#30C567' : '#EE4D3A';
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = lw;
+        ctx.beginPath();
+        ctx.moveTo(gemCx, gemCy - gemR);
+        ctx.lineTo(gemCx + gemR, gemCy);
+        ctx.lineTo(gemCx, gemCy + gemR);
+        ctx.lineTo(gemCx - gemR, gemCy);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(gemCx - gemR * 0.25, gemCy - gemR * 0.25, gemR * 0.24, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Open Door in Play mode: translucent sky-mint + emerald dashed outline + retracted socket caps
+        ctx.fillStyle = 'rgba(122, 232, 180, 0.18)';
+        this.roundedRectPath(ctx, rx, ry, rw, rh, rad, rad, rad, rad);
+        ctx.fill();
+
+        ctx.strokeStyle = '#30C567';
+        ctx.lineWidth = lw;
+        ctx.setLineDash([5, 4]);
+        this.roundedRectPath(ctx, rx, ry, rw, rh, rad, rad, rad, rad);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Retracted top & bottom socket caps
+        const capH = s * 0.14;
+        ctx.fillStyle = '#4A6B8A';
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = lw;
+        this.roundedRectPath(ctx, rx, ry, rw, capH, 4, 4, 3, 3);
+        ctx.fill();
+        ctx.stroke();
+        this.roundedRectPath(ctx, rx, ry + rh - capH, rw, capH, 3, 3, 4, 4);
+        ctx.fill();
+        ctx.stroke();
+      }
+    } else {
+      // Horizontal Drawbridge (2x1 or 3x1)
+      const deckY = y + s * 0.04;
+      const deckH = s * 0.42;
+      const deckX = x + s * 0.04;
+      const deckW = w - s * 0.08;
+      const rad = s * 0.12;
+      const hingeX = x + s * 0.18;
+      const hingeY = deckY + deckH * 0.5;
+      const hingeR = s * 0.17;
+
+      const drawOakDeck = (alpha: number, gemColor: string): void => {
+        ctx.save();
+        ctx.globalAlpha *= alpha;
+
+        // Chunky oak-gold deck body
+        ctx.fillStyle = '#E0A25E';
+        this.roundedRectPath(ctx, deckX, deckY, deckW, deckH, rad, rad, rad * 0.7, rad * 0.7);
+        ctx.fill();
+
+        // Warm golden top highlight strip
+        ctx.fillStyle = '#FCE09B';
+        this.roundedRectPath(
+          ctx,
+          deckX + s * 0.16,
+          deckY + s * 0.04,
+          Math.max(6, deckW - s * 0.24),
+          deckH * 0.28,
+          3,
+          3,
+          3,
+          3,
+        );
+        ctx.fill();
+
+        // Lower steel-blue trim girder
+        const girderH = deckH * 0.26;
+        ctx.fillStyle = '#4A6B8A';
+        ctx.fillRect(deckX + s * 0.08, deckY + deckH - girderH, deckW - s * 0.16, girderH);
+
+        // Tile plank seam dividers
+        ctx.strokeStyle = '#7A4B24';
+        ctx.lineWidth = Math.max(1.8, s * 0.045);
+        for (let col = minGx + 1; col <= maxGx; col++) {
+          const sx = col * s;
+          ctx.beginPath();
+          ctx.moveTo(sx, deckY + 2);
+          ctx.lineTo(sx, deckY + deckH - 2);
+          ctx.stroke();
+        }
+
+        // Bold outer deck ink outline (>= 2px for Crayon B&W)
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = lw;
+        this.roundedRectPath(ctx, deckX, deckY, deckW, deckH, rad, rad, rad * 0.7, rad * 0.7);
+        ctx.stroke();
+
+        // Left steel pivot hinge hub + status gem
+        ctx.fillStyle = '#4A6B8A';
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = lw;
+        ctx.beginPath();
+        ctx.arc(hingeX, hingeY, hingeR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = gemColor;
+        ctx.beginPath();
+        ctx.arc(hingeX, hingeY, hingeR * 0.48, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      };
+
+      if (mode === 'edit') {
+        // Dashed deploy footprint outline + 0.78 alpha oak deck so full span reads immediately
+        ctx.strokeStyle = 'rgba(74, 107, 138, 0.72)';
+        ctx.lineWidth = lw;
+        ctx.setLineDash([5, 4]);
+        this.roundedRectPath(ctx, x + 2, y + 2, w - 4, s - 4, s * 0.12, s * 0.12, s * 0.12, s * 0.12);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        drawOakDeck(0.78, '#30C567');
+      } else if (solid) {
+        drawOakDeck(1.0, '#30C567');
+      } else {
+        // Retracted Drawbridge in Play mode: translucent dashed ghost outline + solid left pivot hub
+        ctx.fillStyle = 'rgba(224, 162, 94, 0.16)';
+        this.roundedRectPath(ctx, deckX, deckY, deckW, deckH, rad, rad, rad * 0.7, rad * 0.7);
+        ctx.fill();
+
+        ctx.strokeStyle = '#4A6B8A';
+        ctx.lineWidth = lw;
+        ctx.setLineDash([5, 4]);
+        this.roundedRectPath(ctx, deckX, deckY, deckW, deckH, rad, rad, rad * 0.7, rad * 0.7);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Solid left pivot hinge hub with gently pulsing coral gem
+        ctx.fillStyle = '#4A6B8A';
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = lw;
+        ctx.beginPath();
+        ctx.arc(hingeX, hingeY, hingeR, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        const pulse = 0.72 + 0.28 * Math.sin(t * 4.5);
+        ctx.fillStyle = '#EE4D3A';
+        ctx.globalAlpha *= pulse;
+        ctx.beginPath();
+        ctx.arc(hingeX, hingeY, hingeR * 0.48, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawCritter(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    bottomY: number,
+    s: number,
+    param: number,
+    vx: number,
+    animTicks: number,
+    mode: 'play' | 'edit',
+    t: number,
+    id: number,
+  ): void {
+    ctx.save();
+    const isBrisk = (param & 1) !== 0;
+    const facing: -1 | 1 = vx < -0.01 ? -1 : vx > 0.01 ? 1 : (param & 4) !== 0 ? -1 : 1;
+
+    // Bottom-anchored elastic trampoline squash on animTicks (18 -> 0)
+    let scaleX = 1;
+    let scaleY = 1;
+    if (animTicks >= 13) {
+      const k = (animTicks - 13) / 5;
+      scaleX = 1.24 + k * 0.12;
+      scaleY = 0.66 - k * 0.08;
+    } else if (animTicks >= 7) {
+      const k = Math.sin(((animTicks - 7) / 6) * Math.PI);
+      scaleX = 1 - k * 0.14;
+      scaleY = 1 + k * 0.18;
+    } else if (animTicks > 0) {
+      const decay = animTicks / 7;
+      const wobble = Math.sin(decay * Math.PI * 2) * 0.12 * decay;
+      scaleX = 1 - wobble;
+      scaleY = 1 + wobble;
+    }
+
+    const isHappySquash = animTicks > 4;
+    const walkFreq = isBrisk ? 24 : 14;
+    const walk = mode === 'play' ? Math.sin(t * walkFreq + id * 1.3) : 0;
+    const bobY = mode === 'play' ? -Math.abs(walk) * s * 0.032 : 0;
+    const antBob = Math.sin(t * (isBrisk ? 11 : 7) + id) * s * 0.04;
+    const lw = Math.max(2, s * 0.055);
+    const ink = '#2D3548';
+
+    ctx.translate(cx, bottomY);
+    ctx.scale(facing * scaleX, scaleY);
+
+    // Subtle speed streaks behind brisk beetle while patrolling in Play mode
+    if (isBrisk && mode === 'play') {
+      ctx.strokeStyle = 'rgba(255, 224, 110, 0.8)';
+      ctx.lineWidth = Math.max(1.8, s * 0.048);
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 2; i++) {
+        const ly = -s * (0.24 + i * 0.18) + bobY;
+        const lx = -s * (0.44 + ((t * 10 + i * 0.4) % 0.22));
+        ctx.beginPath();
+        ctx.moveTo(lx, ly);
+        ctx.lineTo(lx - s * 0.2, ly);
+        ctx.stroke();
+      }
+    }
+
+    // 6 cute wiggling little legs
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(2.2, s * 0.058);
+    ctx.lineCap = 'round';
+    const legXs = [-0.26, -0.06, 0.14];
+    for (let i = 0; i < legXs.length; i++) {
+      const lx = legXs[i]! * s;
+      const step = (i % 2 === 0 ? walk : -walk) * s * 0.045;
+      ctx.beginPath();
+      ctx.moveTo(lx, -s * 0.13 + bobY);
+      ctx.lineTo(lx + step, -s * 0.01);
+      ctx.stroke();
+    }
+
+    // 2 bobbing antennae
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = Math.max(1.9, s * 0.048);
+    ctx.beginPath();
+    ctx.moveTo(s * 0.24, -s * 0.45 + bobY);
+    ctx.quadraticCurveTo(s * 0.34, -s * 0.64 + bobY + antBob, s * 0.43, -s * 0.62 + bobY + antBob);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(s * 0.17, -s * 0.48 + bobY);
+    ctx.quadraticCurveTo(s * 0.24, -s * 0.67 + bobY - antBob, s * 0.34, -s * 0.68 + bobY - antBob);
+    ctx.stroke();
+
+    ctx.fillStyle = isBrisk ? '#FFD23F' : '#EE4D3A';
+    ctx.beginPath();
+    ctx.arc(s * 0.43, -s * 0.62 + bobY + antBob, s * 0.045, 0, Math.PI * 2);
+    ctx.arc(s * 0.34, -s * 0.68 + bobY - antBob, s * 0.042, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Cream belly rim
+    ctx.fillStyle = '#FFF4DE';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.02, -s * 0.14 + bobY, s * 0.36, s * 0.09, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Domed ladybug / speed beetle shell
+    const shellBaseY = -s * 0.15 + bobY;
+    const shellRx = s * 0.38;
+    const shellRy = isBrisk ? s * 0.38 : s * 0.42;
+    ctx.fillStyle = isBrisk ? '#F59E2D' : '#EE4D3A';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.02, shellBaseY, shellRx, shellRy, 0, Math.PI, 0);
+    ctx.closePath();
+    ctx.fill();
+
+    // Shell highlight curve
+    ctx.strokeStyle = isBrisk ? '#FFD23F' : '#FF8E80';
+    ctx.lineWidth = Math.max(2.2, s * 0.055);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.04, shellBaseY, shellRx * 0.78, shellRy * 0.78, 0, Math.PI * 1.15, Math.PI * 1.56);
+    ctx.stroke();
+
+    // Shell pattern: 3 slate polka dots (Gentle) vs golden racing chevrons (Brisk)
+    if (isBrisk) {
+      ctx.strokeStyle = '#FFF6B8';
+      ctx.lineWidth = Math.max(2.4, s * 0.064);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.25, -s * 0.4 + bobY);
+      ctx.lineTo(-s * 0.13, -s * 0.31 + bobY);
+      ctx.lineTo(-s * 0.25, -s * 0.22 + bobY);
+      ctx.moveTo(-s * 0.1, -s * 0.42 + bobY);
+      ctx.lineTo(s * 0.03, -s * 0.31 + bobY);
+      ctx.lineTo(-s * 0.1, -s * 0.21 + bobY);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.arc(-s * 0.22, -s * 0.32 + bobY, s * 0.062, 0, Math.PI * 2);
+      ctx.arc(-s * 0.05, -s * 0.43 + bobY, s * 0.066, 0, Math.PI * 2);
+      ctx.arc(-s * 0.04, -s * 0.24 + bobY, s * 0.054, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Re-stroke shell rim crisply
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.ellipse(-s * 0.02, shellBaseY, shellRx, shellRy, 0, Math.PI, 0);
+    ctx.closePath();
+    ctx.stroke();
+
+    // Friendly slate head in front
+    ctx.fillStyle = '#3A4352';
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = lw;
+    ctx.beginPath();
+    ctx.ellipse(s * 0.24, -s * 0.29 + bobY, s * 0.16, s * 0.18, 0.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Glossy white eye (or happy ^ ^ eye during bounce squash!)
+    const eyeX = s * 0.29;
+    const eyeY = -s * 0.33 + bobY;
+    if (isHappySquash) {
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = Math.max(2, s * 0.055);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(eyeX, eyeY + s * 0.02, s * 0.065, Math.PI * 1.12, Math.PI * 1.88);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(eyeX, eyeY, s * 0.088, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = ink;
+      ctx.beginPath();
+      ctx.arc(eyeX + s * 0.024, eyeY + s * 0.005, s * 0.046, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(eyeX - s * 0.008, eyeY - s * 0.028, s * 0.022, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Tiny friendly smile
+    ctx.strokeStyle = '#FFF4DE';
+    ctx.lineWidth = Math.max(1.6, s * 0.042);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(s * 0.28, -s * 0.23 + bobY, s * 0.06, 0.12 * Math.PI, 0.82 * Math.PI);
+    ctx.stroke();
 
     ctx.restore();
   }
@@ -2809,6 +3595,12 @@ export class StageRenderer {
           return kind === ACTOR.CHILI;
         case RULE_TRIGGER.PORTAL:
           return kind === ACTOR.PORTAL_A || kind === ACTOR.PORTAL_B;
+        case RULE_TRIGGER.SWITCH:
+          return kind === ACTOR.SWITCH;
+        case RULE_TRIGGER.ALL_STARS:
+          return kind === ACTOR.STAR;
+        case RULE_TRIGGER.CRITTER:
+          return kind === ACTOR.CRITTER;
         default:
           return false;
       }
@@ -2970,13 +3762,13 @@ export class StageRenderer {
         if (hoverIsSpring && hoverCell && hoverCell.gx === a.gx && hoverCell.gy === a.gy) {
           continue;
         }
-        this.drawSpringArcPreview(ctx, s, stage, a.gx, a.gy, 0.45, t);
+        this.drawSpringArcPreview(ctx, s, stage, a.gx, a.gy, a.param, 0.45, t);
       }
     }
 
     // Live Dotted Spring-Arc Preview for hovered Spring ghost (alpha 0.72)
     if (hoverIsSpring && hoverCell) {
-      this.drawSpringArcPreview(ctx, s, stage, hoverCell.gx, hoverCell.gy, 0.72, t);
+      this.drawSpringArcPreview(ctx, s, stage, hoverCell.gx, hoverCell.gy, tool.param ?? 0, 0.72, t);
     }
 
     // Hover cell ghost preview
@@ -2991,12 +3783,25 @@ export class StageRenderer {
         ctx.fill();
         ctx.stroke();
       } else {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
-        ctx.strokeStyle = '#F5B623';
-        ctx.lineWidth = 2.5;
-        this.roundedRectPath(ctx, hx + 2, hy + 2, s - 4, s - 4, 8, 8, 8, 8);
-        ctx.fill();
-        ctx.stroke();
+        const hoverParam = tool.kind === 'actor' ? (tool.param ?? 0) : 0;
+        if (tool.kind === 'actor' && tool.actor === ACTOR.GATE) {
+          const cells = getGateFootprint(hoverCell.gx, hoverCell.gy, hoverParam);
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+          ctx.strokeStyle = '#F5B623';
+          ctx.lineWidth = 2.5;
+          for (const c of cells) {
+            this.roundedRectPath(ctx, c.gx * s + 2, c.gy * s + 2, s - 4, s - 4, 8, 8, 8, 8);
+            ctx.fill();
+            ctx.stroke();
+          }
+        } else {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+          ctx.strokeStyle = '#F5B623';
+          ctx.lineWidth = 2.5;
+          this.roundedRectPath(ctx, hx + 2, hy + 2, s - 4, s - 4, 8, 8, 8, 8);
+          ctx.fill();
+          ctx.stroke();
+        }
 
         ctx.globalAlpha = 0.65;
         if (tool.kind === 'tile') {
@@ -3032,18 +3837,26 @@ export class StageRenderer {
         } else {
           const cx = (hoverCell.gx + 0.5) * s;
           const cy = (hoverCell.gy + 0.5) * s;
-          if (tool.actor === ACTOR.SPRING) this.drawSpring(ctx, cx, (hoverCell.gy + 1) * s, s, 0);
-          else if (tool.actor === ACTOR.CROWN) {
+          if (tool.actor === ACTOR.SPRING) {
+            this.drawSpring(ctx, cx, (hoverCell.gy + 1) * s, s, 0, hoverParam);
+          } else if (tool.actor === ACTOR.CROWN) {
             const existingCrown = stage.actors.find((a) => a.kind === ACTOR.CROWN);
-            this.drawCrown(ctx, cx, cy, s, t, existingCrown?.param === 1);
-          }
-          else if (tool.actor === ACTOR.STAR) this.drawStar(ctx, cx, cy, s, t);
+            const starLocked =
+              tool.param !== undefined ? (tool.param & 1) !== 0 : existingCrown?.param === 1;
+            this.drawCrown(ctx, cx, cy, s, t, starLocked);
+          } else if (tool.actor === ACTOR.STAR) this.drawStar(ctx, cx, cy, s, t);
           else if (tool.actor === ACTOR.CHILI) this.drawChili(ctx, cx, cy, s, 1);
           else if (tool.actor === ACTOR.PORTAL_A) this.drawPortal(ctx, cx, cy, s, '#2E8BE6', '#8AD8FF', t);
           else if (tool.actor === ACTOR.PORTAL_B) this.drawPortal(ctx, cx, cy, s, '#EA5B44', '#FFB385', t);
           else if (tool.actor === ACTOR.SHROOM) this.drawShroom(ctx, cx, (hoverCell.gy + 1) * s, s);
           else if (tool.actor === ACTOR.FLOWER) this.drawFlower(ctx, cx, (hoverCell.gy + 1) * s, s, t);
-          else if (tool.actor === ACTOR.FROG1 || tool.actor === ACTOR.FROG2) {
+          else if (tool.actor === ACTOR.SWITCH) {
+            this.drawSwitch(ctx, cx, (hoverCell.gy + 1) * s, s, hoverParam, false, false, 0, 'edit', t);
+          } else if (tool.actor === ACTOR.GATE) {
+            this.drawGate(ctx, s, hoverCell.gx, hoverCell.gy, hoverParam, false, 'edit', t);
+          } else if (tool.actor === ACTOR.CRITTER) {
+            this.drawCritter(ctx, cx, (hoverCell.gy + 1) * s, s, hoverParam, 0, 0, 'edit', t, 0);
+          } else if (tool.actor === ACTOR.FROG1 || tool.actor === ACTOR.FROG2) {
             ctx.fillStyle = tool.actor === ACTOR.FROG1 ? '#39C05E' : '#29B6C9';
             ctx.beginPath();
             ctx.arc(cx, cy + s * 0.08, s * 0.34, 0, Math.PI * 2);
@@ -3068,8 +3881,9 @@ export class StageRenderer {
 
   /**
    * Edit-mode live dotted spring parabola preview:
-   * Traces core BOING physics (vx = dir * 9.2, vy = -12.6, g = 18.5) toward Crown (default +1),
-   * clipping cleanly at solid tiles or stage bounds.
+   * Integrates exact 60Hz kinematics via getSpringLaunchVelocity(param, 0, 1) for angled springs
+   * (1 ↗ / 2 ↖) and { vx: 0, vy: -12.6 } for upright (0 ↑) with GRAVITY=18.5 & AIR_DECEL=5.5,
+   * clipping cleanly at solid tiles, initially-solid gates, or stage bounds.
    */
   private drawSpringArcPreview(
     ctx: CanvasRenderingContext2D,
@@ -3077,52 +3891,88 @@ export class StageRenderer {
     stage: StageData,
     springGx: number,
     springGy: number,
+    springParam: number,
     alpha: number,
     t: number,
   ): void {
-    const crown = stage.actors.find((a) => a.kind === ACTOR.CROWN);
-    const dir = crown && crown.gx < springGx ? -1 : 1;
-    const x0 = springGx + 0.5;
-    const y0 = springGy + 0.45;
-    const vx = dir * 9.2;
-    const vy0 = -12.6;
-    const g = 18.5;
+    const mode = (springParam | 0) & 0x0f;
+    const launch =
+      mode === 1 || mode === 2
+        ? getSpringLaunchVelocity(mode, 0, 1)
+        : { vx: 0, vy: -12.6 };
 
-    const isSolid = (tile: TileId): boolean =>
-      tile === TILE.GRASS || tile === TILE.DIRT || tile === TILE.CRATE || tile === TILE.SPIKE;
-
-    // Fine-sample flight time until hitting solid tile or stage bounds
-    let maxTau = 1.55;
-    for (let tau = 0.02; tau <= maxTau; tau += 0.015) {
-      const px = x0 + vx * tau;
-      const py = y0 + vy0 * tau + 0.5 * g * tau * tau;
-      if (px < 0.05 || px > GRID_W - 0.05 || py > GRID_H - 0.05) {
-        maxTau = tau;
-        break;
-      }
-      if (tau > 0.06 && py >= 0 && py < GRID_H) {
-        const gx = Math.floor(px);
-        const gy = Math.floor(py);
-        if (isSolid(this.getTile(stage, gx, gy))) {
-          maxTau = tau;
-          break;
+    const gateSolidSet = new Set<number>();
+    for (const a of stage.actors) {
+      if (a.kind === ACTOR.GATE && isGateSolid(a.param, false)) {
+        for (const c of getGateFootprint(a.gx, a.gy, a.param)) {
+          gateSolidSet.add(tileIndex(c.gx, c.gy));
         }
       }
     }
 
+    const isBlocked = (gx: number, gy: number): boolean => {
+      if (gateSolidSet.has(tileIndex(gx, gy))) return true;
+      const tile = this.getTile(stage, gx, gy);
+      return tile === TILE.GRASS || tile === TILE.DIRT || tile === TILE.CRATE || tile === TILE.SPIKE;
+    };
+
+    const GRAVITY = 18.5;
+    const MAX_FALL_VY = 14.5;
+    const AIR_DECEL = 5.5;
+    const maxTicks = 96;
+
+    const traj: Array<{ x: number; y: number }> = [];
+    let px = springGx + 0.5;
+    let py = springGy + 0.45;
+    let vx = launch.vx;
+    let vy = launch.vy;
+    traj.push({ x: px, y: py });
+
+    for (let tick = 1; tick <= maxTicks; tick++) {
+      const decelStep = AIR_DECEL * FIXED_DT;
+      if (Math.abs(vx) <= decelStep) {
+        vx = 0;
+      } else {
+        vx -= Math.sign(vx) * decelStep;
+      }
+      vy = Math.min(vy + GRAVITY * FIXED_DT, MAX_FALL_VY);
+      px += vx * FIXED_DT;
+      py += vy * FIXED_DT;
+
+      if (px < 0.05 || px > GRID_W - 0.05 || py > GRID_H - 0.05) {
+        break;
+      }
+      if (tick > 4 && py >= 0 && py < GRID_H) {
+        if (isBlocked(Math.floor(px), Math.floor(py))) {
+          break;
+        }
+      }
+      traj.push({ x: px, y: py });
+      // Upright vertical spring stops cleanly at apex to avoid double-drawing descending dots
+      if (mode !== 1 && mode !== 2 && vy >= 0) {
+        break;
+      }
+    }
+
+    if (traj.length < 2) return;
+
     ctx.save();
-    const dotCount = 18;
-    const stepSec = 0.078;
+    const tickStride = 4.6;
     const phase = (t * 2.2) % 1;
+    const maxDots = 18;
 
-    for (let i = 0; i < dotCount; i++) {
-      const tau = (i + phase) * stepSec;
-      if (tau > maxTau) break;
-      const px = x0 + vx * tau;
-      const py = y0 + vy0 * tau + 0.5 * g * tau * tau;
-      if (py < -0.25) continue;
+    for (let i = 0; i < maxDots; i++) {
+      const fIdx = (i + phase) * tickStride;
+      const idx0 = Math.floor(fIdx);
+      if (idx0 >= traj.length - 1) break;
+      const frac = fIdx - idx0;
+      const p0 = traj[idx0]!;
+      const p1 = traj[idx0 + 1]!;
+      const dx = p0.x + (p1.x - p0.x) * frac;
+      const dy = p0.y + (p1.y - p0.y) * frac;
+      if (dy < -0.25) continue;
 
-      const progress = i / dotCount;
+      const progress = i / maxDots;
       const fade = Math.max(0.22, 1 - progress * 0.7);
       const radius = (2.6 + (1 - progress) * 1.4) * (s / 44);
       const isGold = i % 2 === 1;
@@ -3131,14 +3981,14 @@ export class StageRenderer {
       ctx.globalAlpha = alpha * fade * 0.28;
       ctx.fillStyle = '#24303F';
       ctx.beginPath();
-      ctx.arc(px * s, py * s + 0.8, radius + 0.8, 0, Math.PI * 2);
+      ctx.arc(dx * s, dy * s + 0.8, radius + 0.8, 0, Math.PI * 2);
       ctx.fill();
 
       // Alternating crisp white & warm gold dots
       ctx.globalAlpha = alpha * fade;
       ctx.fillStyle = isGold ? '#FFD644' : '#FFFFFF';
       ctx.beginPath();
-      ctx.arc(px * s, py * s, radius, 0, Math.PI * 2);
+      ctx.arc(dx * s, dy * s, radius, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();

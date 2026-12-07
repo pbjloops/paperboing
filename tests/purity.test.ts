@@ -167,6 +167,10 @@ describe('Pure-Core Static Audit (src/core/)', () => {
     }
 
     expect(violations).toEqual([]);
+
+    // Accessibility / iPad pinch-zoom hygiene: index.html must NEVER set user-scalable=no
+    const indexHtml = fs.readFileSync(INDEX_HTML, 'utf8');
+    expect(indexHtml.toLowerCase()).not.toContain('user-scalable=no');
   });
 });
 
@@ -233,6 +237,10 @@ describe('DSGVO / Jugendschutz / Offline-First Static Audit', () => {
     }
 
     expect(violations).toEqual([]);
+
+    // Accessibility / iPad pinch-zoom hygiene: index.html must NEVER set user-scalable=no
+    const indexHtml = fs.readFileSync(INDEX_HTML, 'utf8');
+    expect(indexHtml.toLowerCase()).not.toContain('user-scalable=no');
   });
 });
 
@@ -307,9 +315,9 @@ describe('Starter QR Budget & Real Image Scan Round-Trip Audit', () => {
     }
   });
 
-  it('keeps STARTER_PACK at 8 curated levels matching bounded limits and QR V<=7-M', () => {
+  it('keeps STARTER_PACK at 12 curated levels matching bounded limits and QR V<=7-M', () => {
     expect(STARTER_STAGES.length).toBe(3);
-    expect(STARTER_PACK.length).toBe(8);
+    expect(STARTER_PACK.length).toBe(12);
 
     for (let i = 0; i < STARTER_PACK.length; i++) {
       const stage = STARTER_PACK[i]!;
@@ -317,9 +325,9 @@ describe('Starter QR Budget & Real Image Scan Round-Trip Audit', () => {
       expect(stage.actors.length).toBeLessThanOrEqual(LIMITS.MAX_ACTORS);
       expect(stage.rules.length).toBeLessThanOrEqual(LIMITS.MAX_RULES);
       expect(stage.iconId).toBeGreaterThanOrEqual(0);
-      expect(stage.iconId).toBeLessThanOrEqual(7);
+      expect(stage.iconId).toBeLessThanOrEqual(15);
       expect(stage.titleId).toBeGreaterThanOrEqual(0);
-      expect(stage.titleId).toBeLessThanOrEqual(7);
+      expect(stage.titleId).toBeLessThanOrEqual(15);
 
       const encoded = encodeStage(stage);
       expect(encoded.ok, `STARTER_PACK[${i}] must encode cleanly`).toBe(true);

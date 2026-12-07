@@ -12,13 +12,21 @@ import {
   GRID_W,
   INPUT,
   LIMITS,
+  RULE_ACTION,
   RULE_TRIGGER,
   TILE,
   TILE_COUNT,
+  getGateFootprint,
+  getGateSpan,
+  getSpringLaunchVelocity,
+  isGateBridge,
+  isGateOpen,
+  isGateSolid,
   tileIndex,
   type ActorKind,
   type CrumbleState,
   type EntityState,
+  type GridCell,
   type InputFrame,
   type MoverState,
   type PlayerState,
@@ -28,6 +36,16 @@ import {
 } from './types';
 import { nextRng } from './rng';
 import { applyTriggers, type TriggerHit } from './rules_vm';
+
+export {
+  getGateSpan,
+  getGateFootprint,
+  isGateBridge,
+  isGateOpen,
+  isGateSolid,
+  getSpringLaunchVelocity,
+  type GridCell,
+};
 
 // Hitbox offsets inside a 1x1 player cell [x, x+1] x [y, y+1]
 const HB_W = 0.68;
@@ -60,6 +78,17 @@ const OOB_RESPAWN_TICKS = 20;
 const MOVER_SPEED = 1.8;
 const MOVER_AMP = 1.5;
 const TRAIL_MAX_AGE = 34;
+
+// Critter patrol kinematics & hitbox
+const CRITTER_GENTLE_SPEED = 1.6;
+const CRITTER_BRISK_SPEED = 3.0;
+const CRIT_LEFT = 0.14;
+const CRIT_RIGHT = 0.86;
+const CRIT_TOP = 0.28;
+const CRIT_BOTTOM = 1.0;
+
+// Switch anti-jitter debounce
+const SWITCH_DEBOUNCE_TICKS = 12;
 
 function clamp(v: number, lo: number, hi: number): number {
   if (v < lo) return lo;
@@ -108,8 +137,33 @@ function isSupportTile(tile: number): boolean {
   );
 }
 
+function buildStageGateSolidMap(stage: StageData, switchOn: boolean): Uint8Array {
+  const map = new Uint8Array(TILE_COUNT);
+  const actorLimit = Math.min(stage.actors.length, LIMITS.MAX_ACTORS);
+  for (let i = 0; i < actorLimit; i += 1) {
+    const actor = stage.actors[i];
+    if (!actor || actor.kind !== ACTOR.GATE) {
+      continue;
+    }
+    const param = (actor.param | 0) & 0x0f;
+    if (!isGateSolid(param, switchOn)) {
+      continue;
+    }
+    const gx = Number.isFinite(actor.gx) ? Math.max(0, Math.min(GRID_W - 1, Math.round(actor.gx))) : 0;
+    const gy = Number.isFinite(actor.gy) ? Math.max(0, Math.min(GRID_H - 1, Math.round(actor.gy))) : 0;
+    const cells = getGateFootprint(gx, gy, param);
+    for (let c = 0; c < cells.length; c += 1) {
+      const cell = cells[c];
+      if (cell) {
+        map[tileIndex(cell.gx, cell.gy)] = 1;
+      }
+    }
+  }
+  return map;
+}
+
 /**
- * Finds a safe non-solid spawn cell near (preferX, preferY).
+ * Finds a safe non-solid spawn cell near (preferX, preferY), avoiding solid tiles and solid gates.
  * Scans outward in increasing radius, preferring open air above supportive ground,
  * and falls back to (1, 6) if the entire stage is solid.
  */
@@ -117,11 +171,19 @@ export function findSafeSpawn(
   stage: StageData,
   preferX: number,
   preferY: number,
+  switchOn = false,
 ): { x: number; y: number } {
   const px = Number.isFinite(preferX) ? Math.max(0, Math.min(GRID_W - 1, Math.round(preferX))) : 1;
   const py = Number.isFinite(preferY) ? Math.max(0, Math.min(GRID_H - 1, Math.round(preferY))) : 6;
+  const gateSolidMap = buildStageGateSolidMap(stage, switchOn);
 
-  if (!isSpawnBlockedTile(getTileSafe(stage, px, py))) {
+  const isCellBlocked = (gx: number, gy: number): boolean =>
+    isSpawnBlockedTile(getTileSafe(stage, gx, gy)) || gateSolidMap[tileIndex(gx, gy)] === 1;
+
+  const isCellSupport = (gx: number, gy: number): boolean =>
+    isSupportTile(getTileSafe(stage, gx, gy)) || gateSolidMap[tileIndex(gx, gy)] === 1;
+
+  if (!isCellBlocked(px, py)) {
     return { x: px, y: py };
   }
 
@@ -143,11 +205,10 @@ export function findSafeSpawn(
         if (gx < 0 || gx >= GRID_W) {
           continue;
         }
-        const tile = getTileSafe(stage, gx, gy);
-        if (isSpawnBlockedTile(tile)) {
+        if (isCellBlocked(gx, gy)) {
           continue;
         }
-        if (gy + 1 < GRID_H && isSupportTile(getTileSafe(stage, gx, gy + 1))) {
+        if (gy + 1 < GRID_H && isCellSupport(gx, gy + 1)) {
           return { x: gx, y: gy };
         }
         if (!fallbackOpen) {
@@ -166,9 +227,12 @@ function makePlayer(
   preferX: number,
   preferY: number,
 ): PlayerState {
-  const safe = findSafeSpawn(stage, preferX, preferY);
+  const safe = findSafeSpawn(stage, preferX, preferY, false);
   const belowTile = safe.y + 1 < GRID_H ? getTileSafe(stage, safe.x, safe.y + 1) : TILE.EMPTY;
-  const grounded = isSupportTile(belowTile);
+  const gateSolidMap = buildStageGateSolidMap(stage, false);
+  const grounded =
+    isSupportTile(belowTile) ||
+    (safe.y + 1 < GRID_H && gateSolidMap[tileIndex(safe.x, safe.y + 1)] === 1);
 
   return {
     id,
@@ -241,6 +305,14 @@ export function createSim(stage: StageData): SimState {
       coinsTotal += 1;
     }
 
+    const param = (actor.param | 0) & 0x0f;
+    let initVx = 0;
+    if (actor.kind === ACTOR.CRITTER) {
+      const speed = (param & 1) !== 0 ? CRITTER_BRISK_SPEED : CRITTER_GENTLE_SPEED;
+      const dir = (param & 4) !== 0 ? -1 : 1;
+      initVx = dir * speed;
+    }
+
     entities.push({
       id: nextEntityId,
       kind: actor.kind,
@@ -248,12 +320,12 @@ export function createSim(stage: StageData): SimState {
       gy,
       x: gx,
       y: gy,
-      vx: 0,
+      vx: initVx,
       vy: 0,
       active: true,
       animTicks: 0,
       cooldownTicks: 0,
-      param: (actor.param | 0) & 0x0f,
+      param,
     });
     nextEntityId += 1;
   }
@@ -309,6 +381,11 @@ export function createSim(stage: StageData): SimState {
     coinsCollected: 0,
     coinsTotal,
     screenShake: 0,
+    switchOn: false,
+    switchCooldownTicks: 0,
+    allStarsFired: false,
+    pressureHeld: false,
+    switchTouchMask: new Uint8Array(LIMITS.MAX_ENTITIES),
     players,
     entities,
     movers,
@@ -332,11 +409,41 @@ function buildCrumbleMap(crumbles: readonly CrumbleState[]): Uint8Array {
   return map;
 }
 
-function isSolidTile(stage: StageData, crumbleMap: Uint8Array, gx: number, gy: number): boolean {
+function buildGateSolidMap(entities: readonly EntityState[], switchOn: boolean): Uint8Array {
+  const map = new Uint8Array(TILE_COUNT);
+  for (let i = 0; i < entities.length; i += 1) {
+    const ent = entities[i];
+    if (!ent || !ent.active || ent.kind !== ACTOR.GATE) {
+      continue;
+    }
+    if (!isGateSolid(ent.param, switchOn)) {
+      continue;
+    }
+    const cells = getGateFootprint(ent.gx, ent.gy, ent.param);
+    for (let c = 0; c < cells.length; c += 1) {
+      const cell = cells[c];
+      if (cell) {
+        map[tileIndex(cell.gx, cell.gy)] = 1;
+      }
+    }
+  }
+  return map;
+}
+
+function isSolidTile(
+  stage: StageData,
+  crumbleMap: Uint8Array,
+  gateSolidMap: Uint8Array,
+  gx: number,
+  gy: number,
+): boolean {
   if (gx < 0 || gx >= GRID_W || gy < 0 || gy >= GRID_H) {
     return false;
   }
   const idx = tileIndex(gx, gy);
+  if (gateSolidMap[idx] === 1) {
+    return true;
+  }
   const tile = idx < stage.tiles.length ? (stage.tiles[idx] ?? TILE.EMPTY) : TILE.EMPTY;
   if (tile === TILE.GRASS || tile === TILE.DIRT || tile === TILE.SPIKE) {
     return true;
@@ -345,6 +452,291 @@ function isSolidTile(stage: StageData, crumbleMap: Uint8Array, gx: number, gy: n
     return (crumbleMap[idx] ?? 0) !== 2;
   }
   return false;
+}
+
+function isPlayerBoxClear(
+  stage: StageData,
+  crumbleMap: Uint8Array,
+  gateSolidMap: Uint8Array,
+  px: number,
+  py: number,
+): boolean {
+  const xL = px + HB_LEFT;
+  const xR = px + HB_RIGHT;
+  const yT = py + HB_TOP;
+  const yB = py + HB_BOTTOM;
+  if (xL < -0.001 || xR > GRID_W + 0.001 || yT < -1.5 || yB > GRID_H + 0.001) {
+    return false;
+  }
+  const minGx = Math.floor(xL + 0.03);
+  const maxGx = Math.floor(xR - 0.03);
+  const minGy = Math.floor(yT + 0.03);
+  const maxGy = Math.floor(yB - 0.03);
+  for (let gy = minGy; gy <= maxGy; gy += 1) {
+    if (gy < 0 || gy >= GRID_H) continue;
+    for (let gx = minGx; gx <= maxGx; gx += 1) {
+      if (gx < 0 || gx >= GRID_W) continue;
+      if (isSolidTile(stage, crumbleMap, gateSolidMap, gx, gy)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * 4-Tier Deterministic Anti-Crush Pop-Out when a solid Gate overlaps a player hitbox:
+ * 1) Pop UP onto top of overlapping gate (drawbridge materializing under falling frog)
+ * 2) Pop laterally to closer clear side (1x2 door closing on frog)
+ * 3) Local open-cell spiral search radius 1..3
+ * 4) Safe spawn fallback + bubble FX
+ */
+function resolveGateAntiCrush(
+  state: SimState,
+  stage: StageData,
+  crumbleMap: Uint8Array,
+  gateSolidMap: Uint8Array,
+  player: PlayerState,
+): void {
+  const minGx = Math.floor(player.x + HB_LEFT + 0.03);
+  const maxGx = Math.floor(player.x + HB_RIGHT - 0.03);
+  const minGy = Math.floor(player.y + HB_TOP + 0.03);
+  const maxGy = Math.floor(player.y + HB_BOTTOM - 0.03);
+
+  let overlapsGate = false;
+  let minGateGx = GRID_W;
+  let maxGateGx = -1;
+  let minGateGy = GRID_H;
+
+  for (let gy = minGy; gy <= maxGy; gy += 1) {
+    if (gy < 0 || gy >= GRID_H) continue;
+    for (let gx = minGx; gx <= maxGx; gx += 1) {
+      if (gx < 0 || gx >= GRID_W) continue;
+      if (gateSolidMap[tileIndex(gx, gy)] === 1) {
+        overlapsGate = true;
+        if (gx < minGateGx) minGateGx = gx;
+        if (gx > maxGateGx) maxGateGx = gx;
+        if (gy < minGateGy) minGateGy = gy;
+      }
+    }
+  }
+
+  if (!overlapsGate) {
+    return;
+  }
+
+  // Tier 1: Pop UP onto top of overlapping gate
+  const upY = minGateGy - HB_BOTTOM;
+  if (isPlayerBoxClear(stage, crumbleMap, gateSolidMap, player.x, upY)) {
+    player.y = upY;
+    player.grounded = true;
+    player.vy = Math.min(player.vy, 0);
+    return;
+  }
+
+  // Tier 2: Pop laterally to closer clear side
+  const leftX = minGateGx - HB_RIGHT;
+  const rightX = maxGateGx + 1 - HB_LEFT;
+  const candidates =
+    Math.abs(player.x - leftX) <= Math.abs(player.x - rightX)
+      ? [leftX, rightX]
+      : [rightX, leftX];
+  for (let i = 0; i < candidates.length; i += 1) {
+    const cx = candidates[i]!;
+    if (isPlayerBoxClear(stage, crumbleMap, gateSolidMap, cx, player.y)) {
+      player.x = cx;
+      player.vx = 0;
+      return;
+    }
+  }
+
+  // Tier 3: Deterministic local open-cell spiral search radius 1..3
+  const centerGx = clampGridX(player.x + 0.5);
+  const centerGy = clampGridY(player.y + 0.5);
+  for (let r = 1; r <= 3; r += 1) {
+    for (let dy = -r; dy <= r; dy += 1) {
+      const gy = centerGy + dy;
+      if (gy < 0 || gy >= GRID_H) continue;
+      for (let dx = -r; dx <= r; dx += 1) {
+        if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+        const gx = centerGx + dx;
+        if (gx < 0 || gx >= GRID_W) continue;
+        if (isPlayerBoxClear(stage, crumbleMap, gateSolidMap, gx, gy)) {
+          player.x = gx;
+          player.y = gy;
+          player.vx = 0;
+          player.vy = 0;
+          player.grounded = false;
+          return;
+        }
+      }
+    }
+  }
+
+  // Tier 4: Fallback to safe spawn + bubble FX
+  const safe = findSafeSpawn(stage, player.spawnX, player.spawnY, state.switchOn);
+  player.x = safe.x;
+  player.y = safe.y;
+  player.vx = 0;
+  player.vy = 0;
+  player.grounded = false;
+  state.events.push({ type: 'fx', kind: 'bubble', x: player.x + 0.5, y: player.y + 0.5 });
+}
+
+function stepCritters(
+  state: SimState,
+  stage: StageData,
+  crumbleMap: Uint8Array,
+  gateSolidMap: Uint8Array,
+): void {
+  for (let i = 0; i < state.entities.length; i += 1) {
+    const ent = state.entities[i];
+    if (!ent || !ent.active || ent.kind !== ACTOR.CRITTER) {
+      continue;
+    }
+
+    const speed = (ent.param & 1) !== 0 ? CRITTER_BRISK_SPEED : CRITTER_GENTLE_SPEED;
+    const initDir: -1 | 1 = (ent.param & 4) !== 0 ? -1 : 1;
+    const dir: -1 | 1 = ent.vx < 0 ? -1 : ent.vx > 0 ? 1 : initDir;
+    const ledgeTurn = (ent.param & 2) === 0;
+    ent.vx = dir * speed;
+
+    // Gravity & floor landing
+    const prevBottom = ent.y + CRIT_BOTTOM;
+    ent.vy = Math.min(ent.vy + GRAVITY * FIXED_DT, MAX_FALL_VY);
+    ent.y += ent.vy * FIXED_DT;
+
+    let grounded = false;
+    const minGxY = clampGridX(ent.x + CRIT_LEFT + 0.02);
+    const maxGxY = clampGridX(ent.x + CRIT_RIGHT - 0.02);
+    if (ent.vy >= 0) {
+      const bottomGy = Math.floor(ent.y + CRIT_BOTTOM);
+      if (bottomGy >= 0 && bottomGy < GRID_H) {
+        for (let gx = minGxY; gx <= maxGxY; gx += 1) {
+          const tile = getTileSafe(stage, gx, bottomGy);
+          const solid = isSolidTile(stage, crumbleMap, gateSolidMap, gx, bottomGy);
+          const oneWayBridge = tile === TILE.BRIDGE && prevBottom <= bottomGy + 0.18;
+          if (solid || oneWayBridge) {
+            ent.y = bottomGy - CRIT_BOTTOM;
+            ent.vy = 0;
+            grounded = true;
+            break;
+          }
+        }
+      }
+    }
+
+    // Wall-only critter OOB fall -> respawn cleanly at anchor (ent.gx, ent.gy)
+    if (ent.y > GRID_H + 1.5) {
+      ent.x = ent.gx;
+      ent.y = ent.gy;
+      ent.vx = initDir * speed;
+      ent.vy = 0;
+      ent.animTicks = 12;
+      continue;
+    }
+
+    // NaN / Infinity guard
+    if (
+      !Number.isFinite(ent.x) ||
+      !Number.isFinite(ent.y) ||
+      !Number.isFinite(ent.vx) ||
+      !Number.isFinite(ent.vy)
+    ) {
+      ent.x = ent.gx;
+      ent.y = ent.gy;
+      ent.vx = initDir * speed;
+      ent.vy = 0;
+      continue;
+    }
+
+    // Horizontal advance with bounds, wall/closed-gate/spike turn, and ledge-turn probe
+    const nextX = ent.x + ent.vx * FIXED_DT;
+    let turnAround = false;
+
+    if (dir > 0 && nextX + CRIT_RIGHT >= GRID_W) {
+      ent.x = GRID_W - CRIT_RIGHT;
+      turnAround = true;
+    } else if (dir < 0 && nextX + CRIT_LEFT <= 0) {
+      ent.x = -CRIT_LEFT;
+      turnAround = true;
+    }
+
+    if (!turnAround) {
+      const yTop = ent.y + CRIT_TOP + 0.04;
+      const yBot = ent.y + CRIT_BOTTOM - 0.04;
+      if (yBot > 0 && yTop < GRID_H) {
+        const minGyX = clampGridY(yTop);
+        const maxGyX = clampGridY(yBot);
+        const leadGx = dir > 0 ? Math.floor(nextX + CRIT_RIGHT) : Math.floor(nextX + CRIT_LEFT);
+        if (leadGx >= 0 && leadGx < GRID_W) {
+          for (let gy = minGyX; gy <= maxGyX; gy += 1) {
+            if (isSolidTile(stage, crumbleMap, gateSolidMap, leadGx, gy)) {
+              if (dir > 0 && ent.x + CRIT_RIGHT <= leadGx + 0.05) {
+                ent.x = leadGx - CRIT_RIGHT;
+              } else if (dir < 0 && ent.x + CRIT_LEFT >= leadGx + 0.95) {
+                ent.x = leadGx + 1 - CRIT_LEFT;
+              }
+              turnAround = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    if (!turnAround && ledgeTurn && grounded) {
+      const probeX = dir > 0 ? nextX + CRIT_RIGHT : nextX + CRIT_LEFT;
+      const probeGx = Math.floor(probeX);
+      const belowGy = Math.floor(ent.y + CRIT_BOTTOM + 0.08);
+      let safeSupport = false;
+      if (probeGx >= 0 && probeGx < GRID_W && belowGy >= 0 && belowGy < GRID_H) {
+        const belowTile = getTileSafe(stage, probeGx, belowGy);
+        if (belowTile !== TILE.SPIKE) {
+          safeSupport =
+            isSolidTile(stage, crumbleMap, gateSolidMap, probeGx, belowGy) ||
+            belowTile === TILE.BRIDGE;
+        }
+      }
+      if (!safeSupport) {
+        turnAround = true;
+      }
+    }
+
+    if (turnAround) {
+      ent.vx = -dir * speed;
+    } else {
+      ent.x = clamp(nextX, -CRIT_LEFT, GRID_W - CRIT_RIGHT);
+    }
+  }
+}
+
+function hasEnabledSwitchFlipRule(stage: StageData): boolean {
+  const ruleCount = Math.min(stage.rules.length, LIMITS.MAX_RULES);
+  for (let i = 0; i < ruleCount; i += 1) {
+    const r = stage.rules[i];
+    if (r && r.enabled && r.trigger === RULE_TRIGGER.SWITCH && r.action === RULE_ACTION.FLIP_SWITCH) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findReleasedPressurePlate(state: SimState): EntityState | undefined {
+  let fallback: EntityState | undefined;
+  for (let eIdx = 0; eIdx < state.entities.length; eIdx += 1) {
+    const ent = state.entities[eIdx];
+    if (!ent || !ent.active || ent.kind !== ACTOR.SWITCH || (ent.param & 1) === 0) {
+      continue;
+    }
+    if (!fallback) {
+      fallback = ent;
+    }
+    if (eIdx < LIMITS.MAX_ENTITIES && (state.switchTouchMask[eIdx] ?? 0) !== 0) {
+      return ent;
+    }
+  }
+  return fallback;
 }
 
 function actorToTrigger(kind: ActorKind): RuleTrigger | null {
@@ -387,7 +779,12 @@ function pushUniqueTileHit(
   hits.push({ playerId, trigger, gx, gy });
 }
 
-function stepWonCelebration(state: SimState, stage: StageData, crumbleMap: Uint8Array): void {
+function stepWonCelebration(
+  state: SimState,
+  stage: StageData,
+  crumbleMap: Uint8Array,
+  gateSolidMap: Uint8Array,
+): void {
   state.winTicks += 1;
   for (let i = 0; i < state.players.length; i += 1) {
     const p = state.players[i];
@@ -405,7 +802,7 @@ function stepWonCelebration(state: SimState, stage: StageData, crumbleMap: Uint8
     if (p.vy >= 0 && footGy >= 0 && footGy < GRID_H) {
       for (let gx = minGx; gx <= maxGx; gx += 1) {
         const tile = getTileSafe(stage, gx, footGy);
-        const solid = isSolidTile(stage, crumbleMap, gx, footGy);
+        const solid = isSolidTile(stage, crumbleMap, gateSolidMap, gx, footGy);
         const bridge = tile === TILE.BRIDGE && prevBottom <= footGy + 0.18;
         if (solid || bridge) {
           if (p.y + HB_BOTTOM >= footGy) {
@@ -439,6 +836,9 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
   if (state.screenShake > 0) {
     state.screenShake = Math.max(0, state.screenShake - 1);
   }
+  if (state.switchCooldownTicks > 0) {
+    state.switchCooldownTicks = Math.max(0, state.switchCooldownTicks - 1);
+  }
 
   for (let i = 0; i < state.ruleCooldowns.length; i += 1) {
     const v = state.ruleCooldowns[i] ?? 0;
@@ -453,16 +853,16 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
     }
   }
 
-  // Advance entity animations & chili respawns
+  // Advance entity animations & cooldowns (chili respawns + switch anti-jitter)
   for (let i = 0; i < state.entities.length; i += 1) {
     const ent = state.entities[i];
     if (!ent) continue;
     if (ent.animTicks > 0) {
       ent.animTicks -= 1;
     }
-    if (!ent.active && ent.cooldownTicks > 0) {
+    if (ent.cooldownTicks > 0) {
       ent.cooldownTicks -= 1;
-      if (ent.cooldownTicks === 0) {
+      if (!ent.active && ent.cooldownTicks === 0) {
         ent.active = true;
         ent.animTicks = 12;
       }
@@ -491,9 +891,10 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
   }
 
   const crumbleMap = buildCrumbleMap(state.crumbles);
+  const gateSolidMap = buildGateSolidMap(state.entities, state.switchOn);
 
   if (state.status === 'won') {
-    stepWonCelebration(state, stage, crumbleMap);
+    stepWonCelebration(state, stage, crumbleMap, gateSolidMap);
     return state;
   }
 
@@ -514,7 +915,12 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
     }
   }
 
+  // Advance patrolling critters
+  stepCritters(state, stage, crumbleMap, gateSolidMap);
+
   const hits: TriggerHit[] = [];
+  const nextSwitchTouchMask = new Uint8Array(LIMITS.MAX_ENTITIES);
+  let anyPressureNow = false;
 
   // Step each player
   for (let pIdx = 0; pIdx < state.players.length; pIdx += 1) {
@@ -589,6 +995,9 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
         }
       }
     }
+
+    // Pre-move Anti-Crush Pop-Out if a solid gate overlaps the player
+    resolveGateAntiCrush(state, stage, crumbleMap, gateSolidMap, player);
 
     // Horizontal acceleration / deceleration
     const dir = (right ? 1 : 0) - (left ? 1 : 0);
@@ -701,7 +1110,7 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
         const rightGx = Math.floor(player.x + HB_RIGHT);
         if (rightGx >= 0 && rightGx < GRID_W) {
           for (let gy = minGyX; gy <= maxGyX; gy += 1) {
-            if (isSolidTile(stage, crumbleMap, rightGx, gy)) {
+            if (isSolidTile(stage, crumbleMap, gateSolidMap, rightGx, gy)) {
               player.x = rightGx - HB_RIGHT;
               if (player.vx > 0) player.vx = 0;
               break;
@@ -712,7 +1121,7 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
         const leftGx = Math.floor(player.x + HB_LEFT);
         if (leftGx >= 0 && leftGx < GRID_W) {
           for (let gy = minGyX; gy <= maxGyX; gy += 1) {
-            if (isSolidTile(stage, crumbleMap, leftGx, gy)) {
+            if (isSolidTile(stage, crumbleMap, gateSolidMap, leftGx, gy)) {
               player.x = leftGx + 1 - HB_LEFT;
               if (player.vx < 0) player.vx = 0;
               break;
@@ -736,7 +1145,7 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
       if (bottomGy >= 0 && bottomGy < GRID_H) {
         for (let gx = minGxY; gx <= maxGxY; gx += 1) {
           const tile = getTileSafe(stage, gx, bottomGy);
-          const solid = isSolidTile(stage, crumbleMap, gx, bottomGy);
+          const solid = isSolidTile(stage, crumbleMap, gateSolidMap, gx, bottomGy);
           const oneWayBridge = tile === TILE.BRIDGE && prevBottom <= bottomGy + 0.18;
           if (solid || oneWayBridge) {
             player.y = bottomGy - HB_BOTTOM;
@@ -764,7 +1173,7 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
       const topGy = Math.floor(player.y + HB_TOP);
       if (topGy >= 0 && topGy < GRID_H) {
         for (let gx = minGxY; gx <= maxGxY; gx += 1) {
-          if (isSolidTile(stage, crumbleMap, gx, topGy)) {
+          if (isSolidTile(stage, crumbleMap, gateSolidMap, gx, topGy)) {
             player.y = topGy + 1 - HB_TOP;
             player.vy = 0;
             break;
@@ -786,7 +1195,7 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
       !Number.isFinite(player.vx) ||
       !Number.isFinite(player.vy)
     ) {
-      const safe = findSafeSpawn(stage, player.spawnX, player.spawnY);
+      const safe = findSafeSpawn(stage, player.spawnX, player.spawnY, state.switchOn);
       player.x = safe.x;
       player.y = safe.y;
       player.vx = 0;
@@ -806,9 +1215,9 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
       state.events.push({ type: 'sfx', sound: 'step' });
     }
 
-    // OOB fall -> joyful instant bubble respawn (<= 24 ticks, zero softlock!)
+    // OOB fall -> joyful instant bubble respawn (<= 24 ticks, zero softlock, preserves stars & switchOn!)
     if (player.y > GRID_H + 1.5) {
-      const safe = findSafeSpawn(stage, player.spawnX, player.spawnY);
+      const safe = findSafeSpawn(stage, player.spawnX, player.spawnY, state.switchOn);
       player.spawnX = safe.x;
       player.spawnY = safe.y;
       player.x = safe.x;
@@ -872,7 +1281,7 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
       }
     }
 
-    // Detect touched Entities (Spring, Crown, Star, Chili, Portals)
+    // Detect touched Entities (Spring, Crown, Star, Chili, Portals, Switch, Critter)
     const pLeft = player.x + HB_LEFT;
     const pRight = player.x + HB_RIGHT;
     const pTop = player.y + HB_TOP;
@@ -881,6 +1290,68 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
     for (let eIdx = 0; eIdx < state.entities.length; eIdx += 1) {
       const ent = state.entities[eIdx];
       if (!ent || !ent.active) continue;
+
+      if (ent.kind === ACTOR.SWITCH) {
+        const eLeft = ent.x + 0.1;
+        const eRight = ent.x + 0.9;
+        const eTop = ent.y + 0.35;
+        const eBottom = ent.y + 1.0;
+        if (pRight > eLeft && pLeft < eRight && pBottom > eTop && pTop < eBottom) {
+          const bit = 1 << player.id;
+          if (eIdx < LIMITS.MAX_ENTITIES) {
+            nextSwitchTouchMask[eIdx] = (nextSwitchTouchMask[eIdx] ?? 0) | bit;
+          }
+          const isPressure = (ent.param & 1) !== 0;
+          if (isPressure) {
+            anyPressureNow = true;
+          }
+          if (!isPressure || state.players.length === 1) {
+            // Toggle switch (1P/2P) OR 1P Pressure-Hold auto-latch: rising-edge + debounce
+            const wasTouching =
+              eIdx < LIMITS.MAX_ENTITIES && ((state.switchTouchMask[eIdx] ?? 0) & bit) !== 0;
+            if (!wasTouching && ent.cooldownTicks === 0) {
+              hits.push({
+                playerId: player.id,
+                trigger: RULE_TRIGGER.SWITCH,
+                gx: ent.gx,
+                gy: ent.gy,
+                entityId: ent.id,
+              });
+              ent.cooldownTicks = SWITCH_DEBOUNCE_TICKS;
+              ent.animTicks = 14;
+            }
+          } else if (!state.pressureHeld) {
+            // 2P Pressure-Hold engagement (retries automatically if rule cooldown active)
+            hits.push({
+              playerId: player.id,
+              trigger: RULE_TRIGGER.SWITCH,
+              gx: ent.gx,
+              gy: ent.gy,
+              entityId: ent.id,
+            });
+            ent.animTicks = 14;
+          }
+        }
+        continue;
+      }
+
+      if (ent.kind === ACTOR.CRITTER) {
+        const eLeft = ent.x + 0.1;
+        const eRight = ent.x + 0.9;
+        const eTop = ent.y + 0.28;
+        const eBottom = ent.y + 1.0;
+        if (pRight > eLeft && pLeft < eRight && pBottom > eTop && pTop < eBottom) {
+          hits.push({
+            playerId: player.id,
+            trigger: RULE_TRIGGER.CRITTER,
+            gx: clampGridX(ent.x + 0.5),
+            gy: clampGridY(ent.y + 0.5),
+            entityId: ent.id,
+          });
+        }
+        continue;
+      }
+
       const trigger = actorToTrigger(ent.kind);
       if (trigger === null) continue;
 
@@ -942,8 +1413,54 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
     }
   }
 
-  // Single-pass bounded Rule VM execution
+  const prevSwitchOn = state.switchOn;
+  const wasPressureHeld = state.pressureHeld;
+  const hasSwitchFlipRule = hasEnabledSwitchFlipRule(stage);
+
+  // Single-pass bounded Rule VM execution (including same-tick ALL_STARS evaluation)
   applyTriggers(state, stage, hits);
+
+  // Update pressure-plate hold/release state
+  if (state.players.length >= 2) {
+    if (anyPressureNow) {
+      if (!wasPressureHeld) {
+        state.pressureHeld = state.switchOn || !hasSwitchFlipRule;
+      }
+    } else if (wasPressureHeld) {
+      state.pressureHeld = false;
+      if (state.switchOn && hasSwitchFlipRule) {
+        state.switchOn = false;
+        state.switchCooldownTicks = 4;
+        const plate = findReleasedPressurePlate(state);
+        state.events.push(
+          { type: 'sfx', sound: 'switchClick', pitch: 0.88 },
+          {
+            type: 'fx',
+            kind: 'ring',
+            x: plate ? plate.gx + 0.5 : 0.5,
+            y: plate ? plate.gy + 0.5 : 0.5,
+            color: 0,
+          },
+        );
+      }
+    }
+  } else {
+    // 1P visual depression only (switchOn auto-latches via toggle rule, never auto-releases)
+    state.pressureHeld = anyPressureNow;
+  }
+
+  // Commit switch touch mask for next tick rising-edge debounce
+  state.switchTouchMask.set(nextSwitchTouchMask);
+
+  // Immediate post-flip Anti-Crush Pop-Out whenever switchOn toggled/released this tick
+  if (state.switchOn !== prevSwitchOn) {
+    const updatedGateMap = buildGateSolidMap(state.entities, state.switchOn);
+    for (let pIdx = 0; pIdx < state.players.length; pIdx += 1) {
+      const player = state.players[pIdx];
+      if (!player || player.respawnTicks > 0) continue;
+      resolveGateAntiCrush(state, stage, crumbleMap, updatedGateMap, player);
+    }
+  }
 
   return state;
 }

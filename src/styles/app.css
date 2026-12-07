@@ -114,9 +114,9 @@ body {
   justify-content: center;
   padding:
     max(10px, env(safe-area-inset-top))
-    max(14px, env(safe-area-inset-right))
+    max(10px, env(safe-area-inset-right))
     max(10px, env(safe-area-inset-bottom))
-    max(14px, env(safe-area-inset-left));
+    max(10px, env(safe-area-inset-left));
   /* Pure CSS pale-oak desk planks + subtle sunlight sheen */
   background-color: var(--oak-base);
   background-image:
@@ -138,12 +138,12 @@ body {
 }
 
 .studio-board {
-  width: min(1000px, calc(100vw - 24px));
+  width: min(1060px, calc(100vw - 20px));
   height: min(744px, calc(100dvh - 20px));
   background: var(--cream-board);
   border: 2px solid var(--cream-rim);
   border-radius: 28px;
-  padding: 12px 14px;
+  padding: 12px 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -156,9 +156,18 @@ body {
 }
 
 @media (max-width: 1120px) {
+  .studio-desk {
+    padding:
+      max(10px, env(safe-area-inset-top))
+      max(8px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom))
+      max(8px, env(safe-area-inset-left));
+  }
+
   .studio-board {
-    width: min(1000px, calc(100vw - 24px));
+    width: min(1008px, calc(100vw - 16px));
     height: min(744px, calc(100dvh - 20px));
+    padding: 12px 10px;
     border-radius: 26px;
   }
 }
@@ -782,7 +791,7 @@ body {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   overflow-x: auto;
   scrollbar-width: none;
   touch-action: pan-x;
@@ -801,11 +810,12 @@ body {
   background: var(--rack-border);
   border-radius: 2px;
   flex-shrink: 0;
-  margin: 0 2px;
+  margin: 0 1px;
 }
 
 .stamp-tool-btn {
   appearance: none;
+  position: relative;
   width: 48px;
   height: 48px;
   flex-shrink: 0;
@@ -821,9 +831,45 @@ body {
   transition: transform 0.08s ease, border-color 0.1s ease, box-shadow 0.08s ease;
 }
 
-.stamp-tool-btn svg {
+.stamp-tool-btn > svg {
   width: 100%;
   height: 100%;
+  display: block;
+}
+
+.stamp-badge {
+  position: absolute;
+  bottom: 2px;
+  right: 2px;
+  min-width: 15px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 5px;
+  background: rgba(255, 251, 242, 0.95);
+  border: 1px solid #d4c5ab;
+  color: #2d3548;
+  font-size: 9px;
+  font-weight: 900;
+  line-height: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.stamp-badge-lock {
+  background: #fff4d6;
+  border-color: var(--gold);
+  color: #a66208;
+  padding: 1px;
+  min-width: 16px;
+  width: 16px;
+  height: 16px;
+}
+
+.stamp-badge-lock svg {
+  width: 11px;
+  height: 11px;
   display: block;
 }
 
@@ -862,6 +908,26 @@ body {
   height: 48px;
   padding: 0;
   border-radius: 12px;
+}
+
+@media (max-width: 1120px) {
+  .stamp-bar {
+    padding: 4px 4px;
+    gap: 4px;
+  }
+
+  .stamp-palette {
+    gap: 2px;
+  }
+
+  .stamp-divider {
+    margin: 0;
+  }
+
+  .stamp-utils {
+    padding-left: 4px;
+    gap: 2px;
+  }
 }
 
 /* =========================================================================
@@ -1377,6 +1443,9 @@ body {
 .rule-picker {
   position: fixed;
   z-index: 60;
+  max-width: calc(100vw - 20px);
+  max-height: calc(100dvh - 20px);
+  overflow-y: auto;
   background: var(--cream-board);
   border: 2.5px solid var(--gold);
   border-radius: 20px;
@@ -1399,7 +1468,7 @@ body {
 }
 
 .rule-picker-grid.cols-4 {
-  grid-template-columns: repeat(4, minmax(72px, 1fr));
+  grid-template-columns: repeat(4, minmax(84px, 1fr));
 }
 
 .rule-picker-opt {
@@ -1448,6 +1517,9 @@ body {
   font-weight: 800;
   color: var(--ink);
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* =========================================================================
@@ -1463,19 +1535,19 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 12px 16px;
 }
 
 .qr-modal {
-  width: min(680px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
+  width: min(700px, calc(100vw - 32px));
+  max-height: calc(100dvh - 24px);
   background: var(--cream-board);
   border: 2.5px solid var(--cream-rim);
   border-radius: 26px;
-  padding: 12px 18px 14px;
+  padding: 10px 18px 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   box-shadow: 0 24px 56px rgba(36, 48, 63, 0.28);
   overflow: hidden;
 }
@@ -1507,7 +1579,8 @@ body {
 .qr-modal-body {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
+  padding-bottom: 4px;
   min-height: 0;
   overflow-y: auto;
   touch-action: pan-y;
@@ -1515,25 +1588,25 @@ body {
   -webkit-overflow-scrolling: touch;
 }
 
-/* Two-Sided Trading Card Preview (55:85 proportion, fits <=614px budget) */
+/* Two-Sided Trading Card Preview (55:85 proportion, fits <=612px zero-scroll budget) */
 .qr-card-pair {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 18px;
-  padding: 10px;
+  padding: 8px 10px;
   background: var(--rack-bg);
   border: 1.5px solid var(--rack-border);
   border-radius: 20px;
 }
 
 .trading-card {
-  width: 196px;
-  height: 300px;
+  width: 180px;
+  height: 274px;
   background: var(--cream-board);
   border: 2px solid #e6dbc8;
-  border-radius: 18px;
-  padding: 9px;
+  border-radius: 16px;
+  padding: 7px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1545,7 +1618,7 @@ body {
 
 .card-stage-thumb-wrap {
   width: 100%;
-  height: 178px;
+  height: 158px;
   border-radius: 12px;
   overflow: hidden;
   border: 1.5px solid #dce6ef;
@@ -1560,6 +1633,7 @@ body {
 }
 
 .card-front-title {
+  height: 24px;
   font-size: 13px;
   font-weight: 800;
   color: var(--ink);
@@ -1596,7 +1670,7 @@ body {
 
 .card-rule-preview {
   width: 100%;
-  height: 40px;
+  height: 36px;
   background: var(--rack-bg);
   border-radius: 11px;
   display: flex;
@@ -1606,8 +1680,8 @@ body {
 }
 
 .card-mini-icon {
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   display: inline-flex;
 }
 
@@ -1623,8 +1697,8 @@ body {
 }
 
 .card-frog-pill {
-  width: 72px;
-  height: 28px;
+  width: 68px;
+  height: 26px;
   border-radius: 999px;
   background: #e2f7e9;
   display: inline-flex;
@@ -1634,17 +1708,17 @@ body {
 }
 
 .card-frog-pill svg {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
 }
 
 /* Pure #FFFFFF inset plate + crisp #000000 QR SVG */
 .card-qr-plate {
-  width: 172px;
-  height: 172px;
+  width: 158px;
+  height: 158px;
   background: #ffffff;
   border-radius: 10px;
-  padding: 4px;
+  padding: 3px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1652,8 +1726,8 @@ body {
 }
 
 .card-qr-plate svg {
-  width: 164px;
-  height: 164px;
+  width: 152px;
+  height: 152px;
   display: block;
   shape-rendering: crispEdges;
   image-rendering: pixelated;
@@ -1669,7 +1743,7 @@ body {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  height: 30px;
+  height: 26px;
   color: var(--ink-muted);
 }
 
@@ -1714,6 +1788,21 @@ body {
 .gauge-ver {
   opacity: 0.72;
   font-size: 12px;
+}
+
+.gauge-lock-ic {
+  width: 15px;
+  height: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.gauge-lock-ic svg {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 .gauge-green {
@@ -1851,7 +1940,7 @@ body {
 
 /* Compact 3-icon 100% · Cut · Fold Legend above Print Footer */
 .qr-print-tips {
-  height: 22px;
+  height: 20px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2011,9 +2100,9 @@ body {
   transform: translateY(1px);
 }
 
-/* Compact Single-Row Card Customizer (8 Icon Chips + Title Stepper) */
+/* Compact 16-Icon Card Customizer (8x2 Icon Chips + Title Stepper) */
 .qr-customizer {
-  height: 50px;
+  height: auto;
   padding: 5px 8px;
   background: var(--rack-bg);
   border: 1.5px solid var(--rack-border);
@@ -2023,10 +2112,14 @@ body {
   gap: 8px;
 }
 
+.qr-customizer.is-locked {
+  opacity: 0.68;
+}
+
 .qr-customizer-icons {
-  display: flex;
-  align-items: center;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: repeat(8, 38px);
+  gap: 3px;
   flex-shrink: 0;
 }
 
@@ -2045,8 +2138,16 @@ body {
   transition: transform 0.08s ease, border-color 0.1s ease, box-shadow 0.1s ease;
 }
 
-.qr-icon-chip:hover {
+.qr-icon-chip:hover:not(:disabled) {
   transform: translateY(-1px);
+}
+
+.qr-icon-chip:disabled,
+.qr-title-step-btn:disabled,
+.qr-title-cycle-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+  transform: none;
 }
 
 .qr-icon-chip.is-selected {
@@ -2064,7 +2165,7 @@ body {
 
 .qr-customizer-div {
   width: 2px;
-  height: 28px;
+  height: 60px;
   background: var(--rack-border);
   border-radius: 2px;
   flex-shrink: 0;
@@ -2080,10 +2181,10 @@ body {
 
 .qr-title-step-btn {
   appearance: none;
-  width: 38px;
-  height: 38px;
+  width: 40px;
+  height: 44px;
   flex-shrink: 0;
-  padding: 7px;
+  padding: 8px;
   border-radius: 10px;
   border: 1.5px solid var(--rack-border);
   background: var(--card-white);
@@ -2096,7 +2197,7 @@ body {
   transition: transform 0.08s ease;
 }
 
-.qr-title-step-btn:hover {
+.qr-title-step-btn:hover:not(:disabled) {
   transform: translateY(-1px);
 }
 
@@ -2110,7 +2211,7 @@ body {
   appearance: none;
   flex: 1;
   min-width: 0;
-  height: 38px;
+  height: 44px;
   padding: 0 8px;
   border-radius: 10px;
   border: 1.5px solid var(--rack-border);
@@ -2406,7 +2507,7 @@ body {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
-  padding: 4px;
+  padding: 3px;
   background: var(--rack-bg);
   border: 1.5px solid var(--rack-border);
   border-radius: 15px;
@@ -2865,6 +2966,7 @@ body {
 .cardbox-body {
   flex: 1;
   min-height: 220px;
+  overflow-x: hidden;
   overflow-y: auto;
   touch-action: pan-y;
   overscroll-behavior: contain;
@@ -2985,6 +3087,26 @@ body {
   display: inline-flex;
   align-items: center;
   box-shadow: 0 2px 5px rgba(36, 48, 63, 0.22);
+}
+
+.cardbox-lock-chip {
+  width: 22px;
+  height: 22px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--amber-face);
+  border: 1.5px solid #ffffff;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 5px rgba(36, 48, 63, 0.22);
+}
+
+.cardbox-lock-chip svg {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 .cardbox-2p-chip {

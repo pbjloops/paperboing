@@ -13,6 +13,9 @@ import {
   RULE_SUBJECT,
   RULE_TRIGGER,
   TILE,
+  getGateFootprint,
+  getSpringLaunchVelocity,
+  isGateSolid,
   tileIndex,
   type CrumbleState,
   type EntityState,
@@ -40,8 +43,33 @@ const CRUMBLE_SHAKE_TICKS = 21; // 0.35s at 60Hz
 const RESPAWN_ANIM_TICKS = 20;
 const RULE_GLOW_TICKS = 24;
 
+const SWITCH_COOLDOWN_TICKS = 8;
+
+function isGateSolidAt(state: SimState, gx: number, gy: number): boolean {
+  for (let i = 0; i < state.entities.length; i += 1) {
+    const ent = state.entities[i];
+    if (!ent || !ent.active || ent.kind !== ACTOR.GATE) {
+      continue;
+    }
+    if (!isGateSolid(ent.param, state.switchOn)) {
+      continue;
+    }
+    const cells = getGateFootprint(ent.gx, ent.gy, ent.param);
+    for (let c = 0; c < cells.length; c += 1) {
+      const cell = cells[c];
+      if (cell && cell.gx === gx && cell.gy === gy) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function isTileBlockingAt(state: SimState, stage: StageData, gx: number, gy: number): boolean {
   if (gx < 0 || gx >= GRID_W || gy < 0 || gy >= GRID_H) {
+    return true;
+  }
+  if (isGateSolidAt(state, gx, gy)) {
     return true;
   }
   const tile = stage.tiles[tileIndex(gx, gy)] ?? TILE.EMPTY;
@@ -152,20 +180,31 @@ function executeAction(
 
   switch (action) {
     case RULE_ACTION.BOING: {
-      player.vy = BOING_VY;
+      if (hit.trigger === RULE_TRIGGER.SPRING && touchedEntity && touchedEntity.kind === ACTOR.SPRING) {
+        const launch = getSpringLaunchVelocity(touchedEntity.param, player.vx, player.facing);
+        player.vx = launch.vx;
+        player.vy = launch.vy;
+        const mode = (touchedEntity.param | 0) & 0x0f;
+        if (mode === 1) {
+          player.facing = 1;
+        } else if (mode === 2) {
+          player.facing = -1;
+        }
+      } else {
+        player.vy = BOING_VY;
+        // Preserve/nudge forward horizontal arc for joyful parabolic launches
+        if (Math.abs(player.vx) > 0.25) {
+          const dir = player.vx >= 0 ? 1 : -1;
+          if (Math.abs(player.vx) < BOING_FORWARD_VX) {
+            player.vx = dir * BOING_FORWARD_VX;
+          }
+        } else if (hit.trigger === RULE_TRIGGER.SPRING) {
+          // Gentle facing nudge if player landed on spring from a brief pause
+          player.vx = player.facing * 2.2;
+        }
+      }
       player.grounded = false;
       player.coyoteTicks = 0;
-
-      // Preserve/nudge forward horizontal arc for joyful parabolic launches
-      if (Math.abs(player.vx) > 0.25) {
-        const dir = player.vx >= 0 ? 1 : -1;
-        if (Math.abs(player.vx) < BOING_FORWARD_VX) {
-          player.vx = dir * BOING_FORWARD_VX;
-        }
-      } else if (hit.trigger === RULE_TRIGGER.SPRING) {
-        // Gentle facing nudge if player landed on spring from a brief pause
-        player.vx = player.facing * 2.2;
-      }
 
       player.squashX = 0.74;
       player.squashY = 1.34;
@@ -265,8 +304,34 @@ function executeAction(
       if (paired) {
         let destX = paired.gx;
         let destY = paired.gy;
-        if (isTileBlockingAt(state, stage, destX, destY) && destY > 0 && !isTileBlockingAt(state, stage, destX, destY - 1)) {
-          destY -= 1;
+        if (isTileBlockingAt(state, stage, destX, destY)) {
+          if (destY > 0 && !isTileBlockingAt(state, stage, destX, destY - 1)) {
+            destY -= 1;
+          } else {
+            let found = false;
+            for (let r = 1; r <= 3 && !found; r += 1) {
+              for (let dy = -r; dy <= r && !found; dy += 1) {
+                for (let dx = -r; dx <= r && !found; dx += 1) {
+                  if (Math.abs(dx) !== r && Math.abs(dy) !== r) {
+                    continue;
+                  }
+                  const cx = paired.gx + dx;
+                  const cy = paired.gy + dy;
+                  if (
+                    cx >= 0 &&
+                    cx < GRID_W &&
+                    cy >= 0 &&
+                    cy < GRID_H &&
+                    !isTileBlockingAt(state, stage, cx, cy)
+                  ) {
+                    destX = cx;
+                    destY = cy;
+                    found = true;
+                  }
+                }
+              }
+            }
+          }
         }
         player.x = destX;
         player.y = destY;
@@ -379,6 +444,44 @@ function executeAction(
       return true;
     }
 
+    case RULE_ACTION.FLIP_SWITCH: {
+      if (hit.trigger !== RULE_TRIGGER.ALL_STARS && state.switchCooldownTicks > 0) {
+        return false;
+      }
+
+      const is2pPressure =
+        touchedEntity !== undefined &&
+        touchedEntity.kind === ACTOR.SWITCH &&
+        (touchedEntity.param & 1) === 1 &&
+        state.players.length >= 2;
+
+      if (is2pPressure) {
+        if (state.switchOn) {
+          return false;
+        }
+        state.switchOn = true;
+      } else {
+        state.switchOn = !state.switchOn;
+      }
+
+      state.switchCooldownTicks = SWITCH_COOLDOWN_TICKS;
+      if (touchedEntity && touchedEntity.kind === ACTOR.SWITCH) {
+        touchedEntity.animTicks = 16;
+      }
+
+      state.events.push(
+        { type: 'sfx', sound: 'switchClick', pitch: state.switchOn ? 1.12 : 0.88 },
+        {
+          type: 'fx',
+          kind: 'ring',
+          x: hit.gx + 0.5,
+          y: hit.gy + 0.5,
+          color: state.switchOn ? 2 : 0,
+        },
+      );
+      return true;
+    }
+
     default: {
       return false;
     }
@@ -393,13 +496,14 @@ export function applyTriggers(
   stage: StageData,
   hits: readonly TriggerHit[],
 ): void {
-  if (state.status === 'won' || hits.length === 0) {
+  if (state.status === 'won') {
     return;
   }
 
   const ruleCount = Math.min(stage.rules.length, LIMITS.MAX_RULES);
   let firesThisTick = 0;
   let wonThisTick = false;
+  let lastStarCollectorId: 0 | 1 | undefined;
 
   for (let h = 0; h < hits.length; h += 1) {
     if (firesThisTick >= LIMITS.MAX_RULE_FIRES_PER_TICK || wonThisTick) {
@@ -455,10 +559,27 @@ export function applyTriggers(
         }
       }
 
+      const prevCoins = state.coinsCollected;
       const fired = executeAction(state, stage, player, hit, rule.action);
       if (!fired) {
         continue;
       }
+      if (state.coinsCollected > prevCoins) {
+        lastStarCollectorId = hit.playerId;
+      }
+
+      if (hit.trigger === RULE_TRIGGER.CRITTER) {
+        const critter = findEntityById(state, hit.entityId);
+        if (critter && critter.kind === ACTOR.CRITTER) {
+          critter.animTicks = 18;
+        }
+        state.events.push({
+          type: 'sfx',
+          sound: 'critterBoop',
+          ...(player.id === 1 ? { pitch: 1.16 } : {}),
+        });
+      }
+
       if (rule.action === RULE_ACTION.CONFETTI_WIN) {
         wonThisTick = true;
       }
@@ -484,6 +605,54 @@ export function applyTriggers(
       // If this action respawned the player (e.g. SHAKE_POP), stop further rules on this hit
       if (player.respawnTicks > 0) {
         break;
+      }
+    }
+  }
+
+  // Same-tick bounded evaluation of RULE_TRIGGER.ALL_STARS (once-only latch, 0-star no-op)
+  if (
+    !wonThisTick &&
+    !state.allStarsFired &&
+    state.coinsTotal > 0 &&
+    state.coinsCollected >= state.coinsTotal
+  ) {
+    state.allStarsFired = true;
+    const collector =
+      (lastStarCollectorId !== undefined ? state.players[lastStarCollectorId] : undefined) ??
+      state.players[0];
+
+    if (collector) {
+      const allStarsHit: TriggerHit = {
+        playerId: collector.id,
+        trigger: RULE_TRIGGER.ALL_STARS,
+        gx: Math.max(0, Math.min(GRID_W - 1, Math.floor(collector.x + 0.5))),
+        gy: Math.max(0, Math.min(GRID_H - 1, Math.floor(collector.y + 0.5))),
+      };
+
+      for (let ruleIdx = 0; ruleIdx < ruleCount; ruleIdx += 1) {
+        if (firesThisTick >= LIMITS.MAX_RULE_FIRES_PER_TICK || wonThisTick) {
+          break;
+        }
+        const rule = stage.rules[ruleIdx];
+        if (!rule || !rule.enabled || rule.trigger !== RULE_TRIGGER.ALL_STARS) {
+          continue;
+        }
+        const fired = executeAction(state, stage, collector, allStarsHit, rule.action);
+        if (!fired) {
+          continue;
+        }
+        if (rule.action === RULE_ACTION.CONFETTI_WIN) {
+          wonThisTick = true;
+        }
+        state.ruleCooldowns[ruleIdx * 2 + collector.id] = LIMITS.RULE_COOLDOWN_TICKS;
+        state.activeRuleGlow[ruleIdx] = RULE_GLOW_TICKS;
+        state.events.push({
+          type: 'ruleFired',
+          ruleIndex: ruleIdx,
+          playerId: collector.id,
+          action: rule.action,
+        });
+        firesThisTick += 1;
       }
     }
   }

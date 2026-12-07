@@ -12,6 +12,7 @@ import {
   RULE_SUBJECT,
   RULE_TRIGGER,
   SCHEMA_VERSION,
+  SCHEMA_VERSION_V2,
   THEME,
   TILE,
   TILE_COUNT,
@@ -580,6 +581,250 @@ function buildMyCard(): StageData {
   };
 }
 
+function buildSwitchVault(): StageData {
+  const tiles = makeGrid();
+  // Solid floor x:0..15, y:8..9
+  fillRect(tiles, 0, 8, 15, 8, TILE.GRASS);
+  fillRect(tiles, 0, 9, 15, 9, TILE.DIRT);
+  // Switch balcony x:2..7, y:6 (2 tiles above ground, 1 normal jump)
+  fillRect(tiles, 2, 6, 7, 6, TILE.BRIDGE);
+  // Vault roof x:10..15, y:5 (seals 2-tile-tall vault x:11..15, y:6..7)
+  fillRect(tiles, 10, 5, 15, 5, TILE.GRASS);
+
+  return {
+    version: SCHEMA_VERSION_V2,
+    themeId: THEME.SUNSET,
+    iconId: 8,
+    titleId: 8,
+    twoPlayer: false,
+    seed: 909,
+    tiles,
+    actors: [
+      { kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 },
+      { kind: ACTOR.FROG2, gx: 0, gy: 7, param: 0 },
+      { kind: ACTOR.SWITCH, gx: 4, gy: 5, param: 0 },
+      { kind: ACTOR.GATE, gx: 10, gy: 7, param: 4 },
+      { kind: ACTOR.STAR, gx: 6, gy: 5, param: 0 },
+      { kind: ACTOR.STAR, gx: 13, gy: 4, param: 0 },
+      { kind: ACTOR.STAR, gx: 12, gy: 7, param: 0 },
+      { kind: ACTOR.CROWN, gx: 14, gy: 7, param: 1 },
+      { kind: ACTOR.FLOWER, gx: 8, gy: 7, param: 0 },
+    ],
+    rules: [
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.SWITCH,
+        action: RULE_ACTION.FLIP_SWITCH,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.STAR,
+        action: RULE_ACTION.SPARK_POP,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.CROWN,
+        action: RULE_ACTION.CONFETTI_WIN,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.BUDDY,
+        action: RULE_ACTION.BOING,
+        enabled: true,
+      },
+    ],
+  };
+}
+
+function buildCritterBoing(): StageData {
+  const tiles = makeGrid();
+  // Start island x:0..3, y:8..9
+  fillRect(tiles, 0, 8, 3, 8, TILE.GRASS);
+  fillRect(tiles, 0, 9, 3, 9, TILE.DIRT);
+  // Critter runway x:6..15, y:8..9 (2-tile gap x:4..5)
+  fillRect(tiles, 6, 8, 15, 8, TILE.GRASS);
+  fillRect(tiles, 6, 9, 15, 9, TILE.DIRT);
+  // Mid balcony x:11..15, y:5 (3 tiles above runway, requires Critter BOING)
+  fillRect(tiles, 11, 5, 15, 5, TILE.BRIDGE);
+  // Crown balcony x:4..9, y:3 (caught by Left-arc spring)
+  fillRect(tiles, 4, 3, 9, 3, TILE.BRIDGE);
+
+  return {
+    version: SCHEMA_VERSION_V2,
+    themeId: THEME.MEADOW,
+    iconId: 9,
+    titleId: 9,
+    twoPlayer: false,
+    seed: 1010,
+    tiles,
+    actors: [
+      { kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 },
+      { kind: ACTOR.FROG2, gx: 0, gy: 7, param: 0 },
+      { kind: ACTOR.SPRING, gx: 2, gy: 7, param: 1 },
+      { kind: ACTOR.STAR, gx: 6, gy: 4, param: 0 },
+      { kind: ACTOR.CRITTER, gx: 9, gy: 7, param: 0 },
+      { kind: ACTOR.STAR, gx: 12, gy: 4, param: 0 },
+      { kind: ACTOR.SPRING, gx: 14, gy: 4, param: 2 },
+      { kind: ACTOR.STAR, gx: 10, gy: 1, param: 0 },
+      { kind: ACTOR.CROWN, gx: 6, gy: 2, param: 0 },
+      { kind: ACTOR.FLOWER, gx: 7, gy: 7, param: 0 },
+    ],
+    rules: [
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.SPRING,
+        action: RULE_ACTION.BOING,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.CRITTER,
+        action: RULE_ACTION.BOING,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.STAR,
+        action: RULE_ACTION.SPARK_POP,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.CROWN,
+        action: RULE_ACTION.CONFETTI_WIN,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.BUDDY,
+        action: RULE_ACTION.BOING,
+        enabled: true,
+      },
+    ],
+  };
+}
+
+function buildStarBridge(): StageData {
+  const tiles = makeGrid();
+  // Left star garden x:0..4, y:8..9
+  fillRect(tiles, 0, 8, 4, 8, TILE.GRASS);
+  fillRect(tiles, 0, 9, 4, 9, TILE.DIRT);
+  // Mid star terrace x:0..4, y:6
+  fillRect(tiles, 0, 6, 4, 6, TILE.BRIDGE);
+  // Top star perch x:0..3, y:4
+  fillRect(tiles, 0, 4, 3, 4, TILE.BRIDGE);
+  // Floating Crown island x:13..15, y:4 (9-tile chasm x:4..12)
+  fillRect(tiles, 13, 4, 15, 4, TILE.BRIDGE);
+
+  return {
+    version: SCHEMA_VERSION_V2,
+    themeId: THEME.NIGHT,
+    iconId: 10,
+    titleId: 10,
+    twoPlayer: false,
+    seed: 1111,
+    tiles,
+    actors: [
+      { kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 },
+      { kind: ACTOR.FROG2, gx: 0, gy: 7, param: 0 },
+      { kind: ACTOR.STAR, gx: 4, gy: 7, param: 0 },
+      { kind: ACTOR.STAR, gx: 2, gy: 5, param: 0 },
+      { kind: ACTOR.STAR, gx: 1, gy: 3, param: 0 },
+      { kind: ACTOR.GATE, gx: 5, gy: 5, param: 12 },
+      { kind: ACTOR.GATE, gx: 9, gy: 4, param: 12 },
+      { kind: ACTOR.CROWN, gx: 14, gy: 3, param: 0 },
+      { kind: ACTOR.FLOWER, gx: 2, gy: 7, param: 0 },
+    ],
+    rules: [
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.STAR,
+        action: RULE_ACTION.SPARK_POP,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.ALL_STARS,
+        action: RULE_ACTION.FLIP_SWITCH,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.CROWN,
+        action: RULE_ACTION.CONFETTI_WIN,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.BUDDY,
+        action: RULE_ACTION.BOING,
+        enabled: true,
+      },
+    ],
+  };
+}
+
+function buildHoldTheBridge(): StageData {
+  const tiles = makeGrid();
+  // Left co-op island x:0..4, y:8..9
+  fillRect(tiles, 0, 8, 4, 8, TILE.GRASS);
+  fillRect(tiles, 0, 9, 4, 9, TILE.DIRT);
+  // Right Crown island x:13..15, y:6..9 (8-tile chasm x:5..12)
+  fillRect(tiles, 13, 6, 15, 6, TILE.GRASS);
+  fillRect(tiles, 13, 7, 15, 9, TILE.DIRT);
+
+  return {
+    version: SCHEMA_VERSION_V2,
+    themeId: THEME.CANDY,
+    iconId: 11,
+    titleId: 11,
+    twoPlayer: true,
+    seed: 1212,
+    tiles,
+    actors: [
+      { kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 },
+      { kind: ACTOR.FROG2, gx: 2, gy: 7, param: 0 },
+      { kind: ACTOR.SWITCH, gx: 3, gy: 7, param: 1 },
+      { kind: ACTOR.GATE, gx: 5, gy: 8, param: 12 },
+      { kind: ACTOR.GATE, gx: 9, gy: 7, param: 12 },
+      { kind: ACTOR.STAR, gx: 6, gy: 6, param: 0 },
+      { kind: ACTOR.STAR, gx: 10, gy: 5, param: 0 },
+      { kind: ACTOR.STAR, gx: 13, gy: 5, param: 0 },
+      { kind: ACTOR.CROWN, gx: 14, gy: 5, param: 0 },
+      { kind: ACTOR.SHROOM, gx: 0, gy: 7, param: 0 },
+    ],
+    rules: [
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.SWITCH,
+        action: RULE_ACTION.FLIP_SWITCH,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.STAR,
+        action: RULE_ACTION.SPARK_POP,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.CROWN,
+        action: RULE_ACTION.CONFETTI_WIN,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.BUDDY,
+        action: RULE_ACTION.BOING,
+        enabled: true,
+      },
+    ],
+  };
+}
+
 export const STARTER_STAGES: readonly StageData[] = [
   buildSpringCrown(),
   buildChiliDash(),
@@ -593,6 +838,10 @@ export const STARTER_PACK: readonly StageData[] = [
   buildCrateBounce(),
   buildTwinLeap(),
   buildMyCard(),
+  buildSwitchVault(),
+  buildCritterBoing(),
+  buildStarBridge(),
+  buildHoldTheBridge(),
 ];
 
 /**
@@ -611,7 +860,7 @@ export function getStarterStage(index: number): StageData {
 }
 
 /**
- * Returns a fresh cloned copy of any stage from the 8-level Starter Pack, safely wrapped by index.
+ * Returns a fresh cloned copy of any stage from the 12-level Starter Pack, safely wrapped by index.
  */
 export function getStarterPackStage(index: number): StageData {
   const count = STARTER_PACK.length;

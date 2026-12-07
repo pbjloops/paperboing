@@ -12,6 +12,8 @@ export const TICK_HZ = 60;
 export const FIXED_DT = 1 / TICK_HZ;
 
 export const SCHEMA_VERSION = 1 as const;
+export const SCHEMA_VERSION_V2 = 2 as const;
+export type StageVersion = typeof SCHEMA_VERSION | typeof SCHEMA_VERSION_V2;
 export const QR_PREFIX = 'PB1:' as const;
 
 export const LIMITS = {
@@ -58,10 +60,13 @@ export const ACTOR = {
   PORTAL_B: 7,
   SHROOM: 8,
   FLOWER: 9,
+  SWITCH: 10,
+  GATE: 11,
+  CRITTER: 12,
 } as const;
 
 export type ActorKind = (typeof ACTOR)[keyof typeof ACTOR];
-export const ACTOR_KINDS: readonly ActorKind[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+export const ACTOR_KINDS: readonly ActorKind[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
 export const THEME = {
   MEADOW: 0,
@@ -73,8 +78,14 @@ export const THEME = {
 export type ThemeId = (typeof THEME)[keyof typeof THEME];
 export const THEME_IDS: readonly ThemeId[] = [0, 1, 2, 3];
 
-export type IconId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
-export type TitleId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+export type IconId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15;
+export const ICON_IDS: readonly IconId[] = [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+];
+export type TitleId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15;
+export const TITLE_IDS: readonly TitleId[] = [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+];
 
 // ---------------------------------------------------------------------------
 // 3-Slot Picture Rule Vocabulary: [Subject] + [Trigger] -> [Action]
@@ -97,10 +108,13 @@ export const RULE_TRIGGER = {
   PORTAL: 5,
   SPIKE: 6,
   BUDDY: 7,
+  SWITCH: 8,
+  ALL_STARS: 9,
+  CRITTER: 10,
 } as const;
 
 export type RuleTrigger = (typeof RULE_TRIGGER)[keyof typeof RULE_TRIGGER];
-export const RULE_TRIGGERS: readonly RuleTrigger[] = [0, 1, 2, 3, 4, 5, 6, 7];
+export const RULE_TRIGGERS: readonly RuleTrigger[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
 export const RULE_ACTION = {
   BOING: 0,
@@ -110,10 +124,11 @@ export const RULE_ACTION = {
   CRUMBLE_DROP: 4,
   SPARK_POP: 5,
   SHAKE_POP: 6,
+  FLIP_SWITCH: 7,
 } as const;
 
 export type RuleAction = (typeof RULE_ACTION)[keyof typeof RULE_ACTION];
-export const RULE_ACTIONS: readonly RuleAction[] = [0, 1, 2, 3, 4, 5, 6];
+export const RULE_ACTIONS: readonly RuleAction[] = [0, 1, 2, 3, 4, 5, 6, 7];
 
 export interface ActorSpawn {
   kind: ActorKind;
@@ -130,11 +145,12 @@ export interface Rule {
 }
 
 export interface StageData {
-  version: typeof SCHEMA_VERSION;
+  version: StageVersion;
   themeId: ThemeId;
   iconId: IconId;
   titleId: TitleId;
   twoPlayer: boolean;
+  locked?: boolean;
   seed: number; // uint16: 0..65535
   tiles: Uint8Array; // length TILE_COUNT (160), row-major (gy * GRID_W + gx)
   actors: ActorSpawn[]; // <= LIMITS.MAX_ACTORS
@@ -230,7 +246,9 @@ export type SfxId =
   | 'stamp'
   | 'uiPop'
   | 'scanOk'
-  | 'scanErr';
+  | 'scanErr'
+  | 'switchClick'
+  | 'critterBoop';
 
 export type FxKind =
   | 'spark'
@@ -259,6 +277,11 @@ export interface SimState {
   coinsCollected: number;
   coinsTotal: number;
   screenShake: number;
+  switchOn: boolean;
+  switchCooldownTicks: number;
+  allStarsFired: boolean;
+  pressureHeld: boolean;
+  switchTouchMask: Uint8Array; // length LIMITS.MAX_ENTITIES (64), bit (1 << playerId)
   players: PlayerState[];
   entities: EntityState[];
   movers: MoverState[];
@@ -326,12 +349,85 @@ export type EncodeStageFn = (stage: StageData) => EncodeResult;
 export type DecodeStageFn = (qrText: string) => DecodeResult;
 export type EncodeQrMatrixFn = (text: string) => QrMatrix;
 
+export interface GridCell {
+  gx: number;
+  gy: number;
+}
+
 export function tileIndex(gx: number, gy: number): number {
   return gy * GRID_W + gx;
 }
 
+export function getGateSpan(param: number): 0 | 1 | 2 | 3 {
+  return (((param | 0) >>> 2) & 3) as 0 | 1 | 2 | 3;
+}
+
+export function isGateBridge(param: number): boolean {
+  return getGateSpan(param) >= 2;
+}
+
+export function isGateOpen(param: number, switchOn: boolean): boolean {
+  return ((param | 0) & 1) !== 0 ? !switchOn : switchOn;
+}
+
+export function isGateSolid(param: number, switchOn: boolean): boolean {
+  const open = isGateOpen(param, switchOn);
+  return isGateBridge(param) ? open : !open;
+}
+
+export function getGateFootprint(gx: number, gy: number, param: number): GridCell[] {
+  const x = Math.trunc(gx);
+  const y = Math.trunc(gy);
+  const span = getGateSpan(param);
+  let cells: GridCell[];
+  if (span === 0) {
+    cells = [{ gx: x, gy: y }];
+  } else if (span === 1) {
+    cells = [
+      { gx: x, gy: y },
+      { gx: x, gy: y - 1 },
+    ];
+  } else if (span === 2) {
+    cells = [
+      { gx: x, gy: y },
+      { gx: x + 1, gy: y },
+    ];
+  } else {
+    cells = [
+      { gx: x, gy: y },
+      { gx: x + 1, gy: y },
+      { gx: x + 2, gy: y },
+    ];
+  }
+  return cells.filter((c) => c.gx >= 0 && c.gx < GRID_W && c.gy >= 0 && c.gy < GRID_H);
+}
+
+export function getSpringLaunchVelocity(
+  param: number,
+  playerVx: number,
+  facing: -1 | 1,
+): { vx: number; vy: number } {
+  const mode = (param | 0) & 0x0f;
+  if (mode === 1) {
+    return { vx: 8.4, vy: -10.8 };
+  }
+  if (mode === 2) {
+    return { vx: -8.4, vy: -10.8 };
+  }
+  let vx = playerVx;
+  if (Math.abs(playerVx) > 0.25) {
+    const dir = playerVx >= 0 ? 1 : -1;
+    if (Math.abs(playerVx) < 9.2) {
+      vx = dir * 9.2;
+    }
+  } else {
+    vx = facing * 2.2;
+  }
+  return { vx, vy: -12.6 };
+}
+
 export function cloneStage(stage: StageData): StageData {
-  return {
+  const copy: StageData = {
     version: stage.version,
     themeId: stage.themeId,
     iconId: stage.iconId,
@@ -342,4 +438,8 @@ export function cloneStage(stage: StageData): StageData {
     actors: stage.actors.map((a) => ({ ...a })),
     rules: stage.rules.map((r) => ({ ...r })),
   };
+  if (stage.locked === true) {
+    copy.locked = true;
+  }
+  return copy;
 }

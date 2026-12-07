@@ -4,6 +4,7 @@ import {
   LIMITS,
   QR_PREFIX,
   SCHEMA_VERSION,
+  SCHEMA_VERSION_V2,
   TILE_COUNT,
   type ActorKind,
   type ActorSpawn,
@@ -15,6 +16,7 @@ import {
   type RuleSubject,
   type RuleTrigger,
   type StageData,
+  type StageVersion,
   type ThemeId,
   type TitleId,
 } from './types';
@@ -27,14 +29,19 @@ for (let i = 0; i < BASE45_ALPHABET.length; i++) {
 }
 
 const MAX_THEME_ID = 3;
-const MAX_ICON_ID = 7;
-const MAX_TITLE_ID = 7;
+const MAX_ICON_ID_V1 = 7;
+const MAX_ICON_ID_V2 = 15;
+const MAX_TITLE_ID_V1 = 7;
+const MAX_TITLE_ID_V2 = 15;
 const MAX_TILE_ID = 7;
-const MAX_ACTOR_KIND = 9;
+const MAX_ACTOR_KIND_V1 = 9;
+const MAX_ACTOR_KIND_V2 = 12;
 const MAX_ACTOR_PARAM = 15;
 const MAX_RULE_SUBJECT = 1;
-const MAX_RULE_TRIGGER = 7;
-const MAX_RULE_ACTION = 6;
+const MAX_RULE_TRIGGER_V1 = 7;
+const MAX_RULE_TRIGGER_V2 = 10;
+const MAX_RULE_ACTION_V1 = 6;
+const MAX_RULE_ACTION_V2 = 7;
 const MAX_SEED = 0xffff;
 
 const MIN_FRAME_BYTES = 7; // 5-byte header + 2-byte CRC16
@@ -178,20 +185,51 @@ function encodeTilesNibble(tiles: Uint8Array): Uint8Array {
 }
 
 /**
- * Encodes a PaperBoing StageData into Wire Format v1 + CRC16-CCITT + Base45 with `PB1:` prefix.
+ * Returns true iff `stage` uses any v2 feature (`locked: true`, `iconId/titleId > 7`,
+ * `actor.kind > 9`, `rule.trigger > 7`, or `rule.action > 6`).
+ */
+export function needsV2Encoding(stage: StageData): boolean {
+  if (stage.locked === true) {
+    return true;
+  }
+  if (stage.iconId > MAX_ICON_ID_V1 || stage.titleId > MAX_TITLE_ID_V1) {
+    return true;
+  }
+  for (let i = 0; i < stage.actors.length; i++) {
+    const actor = stage.actors[i];
+    if (actor && actor.kind > MAX_ACTOR_KIND_V1) {
+      return true;
+    }
+  }
+  for (let i = 0; i < stage.rules.length; i++) {
+    const rule = stage.rules[i];
+    if (rule && (rule.trigger > MAX_RULE_TRIGGER_V1 || rule.action > MAX_RULE_ACTION_V1)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Encodes a PaperBoing StageData into Smart Wire Format v1/v2 + CRC16-CCITT + Base45 with `PB1:` prefix.
+ * Emits wire v1 whenever only v1 features are used (keeping v0.1 cards 100% byte-identical),
+ * and automatically emits wire v2 when any v2 feature or `locked: true` is present.
  * Enforces strict range validation and the 144-byte / 220-char QR V8-M Alphanumeric ceiling.
  */
 export function encodeStage(stage: StageData): EncodeResult {
   if (!stage || typeof stage !== 'object') {
     return { ok: false, code: 'INVALID_DATA' };
   }
-  if (stage.version !== SCHEMA_VERSION) {
+  if (stage.version !== SCHEMA_VERSION && stage.version !== SCHEMA_VERSION_V2) {
     return { ok: false, code: 'UNSUPPORTED_VERSION' };
+  }
+  if (stage.locked !== undefined && typeof stage.locked !== 'boolean') {
+    return { ok: false, code: 'INVALID_DATA' };
   }
   if (
     !isIntInRange(stage.themeId, 0, MAX_THEME_ID) ||
-    !isIntInRange(stage.iconId, 0, MAX_ICON_ID) ||
-    !isIntInRange(stage.titleId, 0, MAX_TITLE_ID) ||
+    !isIntInRange(stage.iconId, 0, MAX_ICON_ID_V2) ||
+    !isIntInRange(stage.titleId, 0, MAX_TITLE_ID_V2) ||
     typeof stage.twoPlayer !== 'boolean' ||
     !isIntInRange(stage.seed, 0, MAX_SEED)
   ) {
@@ -216,7 +254,7 @@ export function encodeStage(stage: StageData): EncodeResult {
     const actor = stage.actors[i]!;
     if (
       !actor ||
-      !isIntInRange(actor.kind, 0, MAX_ACTOR_KIND) ||
+      !isIntInRange(actor.kind, 0, MAX_ACTOR_KIND_V2) ||
       !isIntInRange(actor.param, 0, MAX_ACTOR_PARAM) ||
       !isIntInRange(actor.gx, 0, GRID_W - 1) ||
       !isIntInRange(actor.gy, 0, GRID_H - 1)
@@ -230,13 +268,15 @@ export function encodeStage(stage: StageData): EncodeResult {
     if (
       !rule ||
       !isIntInRange(rule.subject, 0, MAX_RULE_SUBJECT) ||
-      !isIntInRange(rule.trigger, 0, MAX_RULE_TRIGGER) ||
-      !isIntInRange(rule.action, 0, MAX_RULE_ACTION) ||
+      !isIntInRange(rule.trigger, 0, MAX_RULE_TRIGGER_V2) ||
+      !isIntInRange(rule.action, 0, MAX_RULE_ACTION_V2) ||
       typeof rule.enabled !== 'boolean'
     ) {
       return { ok: false, code: 'INVALID_DATA' };
     }
   }
+
+  const wireVersion: StageVersion = needsV2Encoding(stage) ? SCHEMA_VERSION_V2 : SCHEMA_VERSION;
 
   const rleTiles = encodeTilesRle(stage.tiles);
   const useRle = rleTiles.length < TILE_COUNT / 2;
@@ -254,8 +294,8 @@ export function encodeStage(stage: StageData): EncodeResult {
   let offset = 0;
 
   // Header (5 bytes, big-endian)
-  const flags = (stage.twoPlayer ? 1 : 0) | (useRle ? 2 : 0);
-  rawBytes[offset++] = ((SCHEMA_VERSION & 0x0f) << 4) | (stage.themeId & 0x0f);
+  const flags = (stage.twoPlayer ? 1 : 0) | (useRle ? 2 : 0) | (stage.locked === true ? 4 : 0);
+  rawBytes[offset++] = ((wireVersion & 0x0f) << 4) | (stage.themeId & 0x0f);
   rawBytes[offset++] = ((stage.iconId & 0x0f) << 4) | (stage.titleId & 0x0f);
   rawBytes[offset++] = ((flags & 0x0f) << 4) | (stage.rules.length & 0x0f);
   rawBytes[offset++] = (stage.seed >>> 8) & 0xff;
@@ -337,13 +377,21 @@ export function decodeStage(qrText: string): DecodeResult {
   }
 
   const version = (raw[0]! >>> 4) & 0x0f;
-  if (version !== SCHEMA_VERSION) {
+  if (version !== SCHEMA_VERSION && version !== SCHEMA_VERSION_V2) {
     return { ok: false, code: 'UNSUPPORTED_VERSION' };
   }
 
   if (raw.length > LIMITS.MAX_RAW_BYTES || trimmed.length > LIMITS.MAX_QR_CHARS) {
     return { ok: false, code: 'TOO_LARGE' };
   }
+
+  const isV2 = version === SCHEMA_VERSION_V2;
+  const maxIconId = isV2 ? MAX_ICON_ID_V2 : MAX_ICON_ID_V1;
+  const maxTitleId = isV2 ? MAX_TITLE_ID_V2 : MAX_TITLE_ID_V1;
+  const maxActorKind = isV2 ? MAX_ACTOR_KIND_V2 : MAX_ACTOR_KIND_V1;
+  const maxRuleTrigger = isV2 ? MAX_RULE_TRIGGER_V2 : MAX_RULE_TRIGGER_V1;
+  const maxRuleAction = isV2 ? MAX_RULE_ACTION_V2 : MAX_RULE_ACTION_V1;
+  const reservedFlagsMask = isV2 ? 0x08 : 0x0c;
 
   const themeId = raw[0]! & 0x0f;
   const iconId = (raw[1]! >>> 4) & 0x0f;
@@ -354,9 +402,9 @@ export function decodeStage(qrText: string): DecodeResult {
 
   if (
     themeId > MAX_THEME_ID ||
-    iconId > MAX_ICON_ID ||
-    titleId > MAX_TITLE_ID ||
-    (flags & 0x0c) !== 0 ||
+    iconId > maxIconId ||
+    titleId > maxTitleId ||
+    (flags & reservedFlagsMask) !== 0 ||
     ruleCount > LIMITS.MAX_RULES
   ) {
     return { ok: false, code: 'INVALID_DATA' };
@@ -364,6 +412,7 @@ export function decodeStage(qrText: string): DecodeResult {
 
   const twoPlayer = (flags & 1) !== 0;
   const tileRle = (flags & 2) !== 0;
+  const locked = isV2 && (flags & 4) !== 0;
 
   let offset = 5;
   const tiles = new Uint8Array(TILE_COUNT);
@@ -419,7 +468,7 @@ export function decodeStage(qrText: string): DecodeResult {
     const param = b0 & 0x0f;
     const gx = (b1 >>> 4) & 0x0f;
     const gy = b1 & 0x0f;
-    if (kind > MAX_ACTOR_KIND || gx >= GRID_W || gy >= GRID_H) {
+    if (kind > maxActorKind || gx >= GRID_W || gy >= GRID_H) {
       return { ok: false, code: 'INVALID_DATA' };
     }
     actors.push({
@@ -445,8 +494,8 @@ export function decodeStage(qrText: string): DecodeResult {
     const reserved = b1 & 0x07;
     if (
       subject > MAX_RULE_SUBJECT ||
-      trigger > MAX_RULE_TRIGGER ||
-      action > MAX_RULE_ACTION ||
+      trigger > maxRuleTrigger ||
+      action > maxRuleAction ||
       reserved !== 0
     ) {
       return { ok: false, code: 'INVALID_DATA' };
@@ -464,7 +513,7 @@ export function decodeStage(qrText: string): DecodeResult {
   }
 
   const stage: StageData = {
-    version: SCHEMA_VERSION,
+    version: version as StageVersion,
     themeId: themeId as ThemeId,
     iconId: iconId as IconId,
     titleId: titleId as TitleId,
@@ -474,6 +523,9 @@ export function decodeStage(qrText: string): DecodeResult {
     actors,
     rules,
   };
+  if (locked) {
+    stage.locked = true;
+  }
 
   return {
     ok: true,

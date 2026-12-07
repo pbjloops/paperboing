@@ -48,6 +48,10 @@ export type StringKey =
   | 'starter_5'
   | 'starter_6'
   | 'starter_7'
+  | 'starter_8'
+  | 'starter_9'
+  | 'starter_10'
+  | 'starter_11'
   | 'subject_0'
   | 'subject_1'
   | 'trigger_0'
@@ -58,6 +62,9 @@ export type StringKey =
   | 'trigger_5'
   | 'trigger_6'
   | 'trigger_7'
+  | 'trigger_8'
+  | 'trigger_9'
+  | 'trigger_10'
   | 'action_0'
   | 'action_1'
   | 'action_2'
@@ -65,6 +72,7 @@ export type StringKey =
   | 'action_4'
   | 'action_5'
   | 'action_6'
+  | 'action_7'
   | 'tile_0'
   | 'tile_1'
   | 'tile_2'
@@ -83,6 +91,9 @@ export type StringKey =
   | 'actor_7'
   | 'actor_8'
   | 'actor_9'
+  | 'actor_10'
+  | 'actor_11'
+  | 'actor_12'
   | 'cardBox'
   | 'saveCard'
   | 'saveToBox'
@@ -126,6 +137,7 @@ export type StringKey =
   | 'tapForSound'
   | 'stampMover'
   | 'stampPortal'
+  | 'stampDecor'
   | 'playLocked'
   | 'holdToUnlock'
   | 'inkColor'
@@ -143,6 +155,14 @@ export type StringKey =
   | 'cardAdj_5'
   | 'cardAdj_6'
   | 'cardAdj_7'
+  | 'cardAdj_8'
+  | 'cardAdj_9'
+  | 'cardAdj_10'
+  | 'cardAdj_11'
+  | 'cardAdj_12'
+  | 'cardAdj_13'
+  | 'cardAdj_14'
+  | 'cardAdj_15'
   | 'cardNoun_0'
   | 'cardNoun_1'
   | 'cardNoun_2'
@@ -150,7 +170,15 @@ export type StringKey =
   | 'cardNoun_4'
   | 'cardNoun_5'
   | 'cardNoun_6'
-  | 'cardNoun_7';
+  | 'cardNoun_7'
+  | 'cardNoun_8'
+  | 'cardNoun_9'
+  | 'cardNoun_10'
+  | 'cardNoun_11'
+  | 'cardNoun_12'
+  | 'cardNoun_13'
+  | 'cardNoun_14'
+  | 'cardNoun_15';
 
 export const STRINGS: Record<Lang, Record<StringKey, string>> = {
   en: {
@@ -199,6 +227,10 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     starter_5: 'Crate Bounce',
     starter_6: 'Twin Leap',
     starter_7: 'My Card',
+    starter_8: 'Switch Vault',
+    starter_9: 'Critter Boing',
+    starter_10: 'Star Bridge',
+    starter_11: 'Hold the Bridge',
     subject_0: 'Frog',
     subject_1: 'Both',
     trigger_0: 'Spring',
@@ -209,6 +241,9 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     trigger_5: 'Portal',
     trigger_6: 'Spike',
     trigger_7: 'Buddy',
+    trigger_8: 'Switch',
+    trigger_9: 'All Stars',
+    trigger_10: 'Critter',
     action_0: 'Boing!',
     action_1: 'Win!',
     action_2: 'Zoom!',
@@ -216,6 +251,7 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     action_4: 'Crumble',
     action_5: 'Sparkle',
     action_6: 'Pop!',
+    action_7: 'Flip!',
     tile_0: 'Empty',
     tile_1: 'Grass',
     tile_2: 'Soil',
@@ -234,6 +270,9 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     actor_7: 'Portal B',
     actor_8: 'Mushroom',
     actor_9: 'Flower',
+    actor_10: 'Switch',
+    actor_11: 'Gate',
+    actor_12: 'Critter',
     cardBox: 'Card Box',
     saveCard: 'Save Stage',
     saveToBox: 'Save to Box',
@@ -277,6 +316,7 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     tapForSound: 'Tap for Sound',
     stampMover: 'Mover ↔↕',
     stampPortal: 'Portal A/B',
+    stampDecor: 'Decor',
     playLocked: 'Play Lock On',
     holdToUnlock: 'Hold 2s to Unlock',
     inkColor: 'Color',
@@ -294,6 +334,14 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     cardAdj_5: 'Mega',
     cardAdj_6: 'Twin',
     cardAdj_7: 'Cozy',
+    cardAdj_8: 'Secret',
+    cardAdj_9: 'Zippy',
+    cardAdj_10: 'Golden',
+    cardAdj_11: 'Sunny',
+    cardAdj_12: 'Candy',
+    cardAdj_13: 'Super',
+    cardAdj_14: 'Cosmic',
+    cardAdj_15: 'Lucky',
     cardNoun_0: 'Frog',
     cardNoun_1: 'Chili',
     cardNoun_2: 'Portal',
@@ -302,6 +350,14 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     cardNoun_5: 'Spring',
     cardNoun_6: 'Buddies',
     cardNoun_7: 'Shroom',
+    cardNoun_8: 'Switch',
+    cardNoun_9: 'Beetle',
+    cardNoun_10: 'Bridge',
+    cardNoun_11: 'Gate',
+    cardNoun_12: 'Flower',
+    cardNoun_13: 'Crate',
+    cardNoun_14: 'Cloud',
+    cardNoun_15: 'Rocket',
   },
   de: {
     appName: 'PaperBoing',
@@ -349,6 +405,10 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     starter_5: 'Kisten-Boing',
     starter_6: 'Duo-Sprung',
     starter_7: 'Meine Karte',
+    starter_8: 'Schalter-Tresor',
+    starter_9: 'Käfer-Boing',
+    starter_10: 'Sternen-Brücke',
+    starter_11: 'Halte die Brücke',
     subject_0: 'Frosch',
     subject_1: 'Beide',
     trigger_0: 'Feder',
@@ -359,6 +419,9 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     trigger_5: 'Portal',
     trigger_6: 'Zacken',
     trigger_7: 'Freund',
+    trigger_8: 'Schalter',
+    trigger_9: 'Alle Sterne',
+    trigger_10: 'Käfer',
     action_0: 'Boing!',
     action_1: 'Sieg!',
     action_2: 'Turbo!',
@@ -366,6 +429,7 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     action_4: 'Brösel',
     action_5: 'Funkel',
     action_6: 'Plopp!',
+    action_7: 'Schalten!',
     tile_0: 'Leer',
     tile_1: 'Gras',
     tile_2: 'Erde',
@@ -384,6 +448,9 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     actor_7: 'Portal B',
     actor_8: 'Pilz',
     actor_9: 'Blume',
+    actor_10: 'Schalter',
+    actor_11: 'Tor',
+    actor_12: 'Käfer',
     cardBox: 'Kartenbox',
     saveCard: 'Speichern',
     saveToBox: 'In Box',
@@ -427,6 +494,7 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     tapForSound: 'Tippen für Ton',
     stampMover: 'Lift ↔↕',
     stampPortal: 'Portal A/B',
+    stampDecor: 'Deko',
     playLocked: 'Spiel-Sperre an',
     holdToUnlock: '2s halten zum Entsperren',
     inkColor: 'Farbe',
@@ -444,6 +512,14 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     cardAdj_5: 'Mega',
     cardAdj_6: 'Duo',
     cardAdj_7: 'Wunder',
+    cardAdj_8: 'Geheim',
+    cardAdj_9: 'Flitz',
+    cardAdj_10: 'Gold',
+    cardAdj_11: 'Sonnen',
+    cardAdj_12: 'Bonbon',
+    cardAdj_13: 'Super',
+    cardAdj_14: 'Kosmo',
+    cardAdj_15: 'Glücks',
     cardNoun_0: 'Frosch',
     cardNoun_1: 'Chili',
     cardNoun_2: 'Portal',
@@ -452,6 +528,14 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     cardNoun_5: 'Feder',
     cardNoun_6: 'Team',
     cardNoun_7: 'Pilz',
+    cardNoun_8: 'Schalter',
+    cardNoun_9: 'Käfer',
+    cardNoun_10: 'Brücke',
+    cardNoun_11: 'Tor',
+    cardNoun_12: 'Blume',
+    cardNoun_13: 'Kiste',
+    cardNoun_14: 'Wolke',
+    cardNoun_15: 'Rakete',
   },
 };
 
@@ -461,9 +545,9 @@ export function t(lang: Lang, key: StringKey): string {
 }
 
 export function formatCardTitle(lang: Lang, iconId: IconId, titleId: TitleId): string {
-  const ic = (iconId | 0) & 7;
-  const ti = (titleId | 0) & 7;
-  if (ic === ti) {
+  const ic = (iconId | 0) & 15;
+  const ti = (titleId | 0) & 15;
+  if (ic === ti && ti < 12) {
     return t(lang, `starter_${ti}` as StringKey);
   }
   const adj = t(lang, `cardAdj_${ti}` as StringKey);

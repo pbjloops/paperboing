@@ -5,7 +5,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { decodeStage, encodeStage } from '../../src/core/codec';
 import { STARTER_PACK } from '../../src/core/presets';
 import { encodeQrMatrix } from '../../src/core/qr';
-import { LIMITS, type SimState, type StageData } from '../../src/core/types';
+import { cloneStage, LIMITS, type SimState, type StageData } from '../../src/core/types';
 import { encodeCameraUrl, escapeBase45ForFragment } from '../../src/qr/urlCodec';
 
 interface PaperBoingDebugHook {
@@ -579,7 +579,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     await expect(page.getByTestId('undo-btn')).toBeVisible();
     await expect(page.getByTestId('reset-btn')).toBeVisible();
 
-    // Ensure stamp-bar never overlaps top-bar, stage-canvas, or rule-rack, and all 17 stamps fit cleanly
+    // Ensure stamp-bar never overlaps top-bar, stage-canvas, or rule-rack, and all 19 buttons fit cleanly
     const stampBox = await mustBoundingBox(page.getByTestId('stamp-bar'), 'stamp-bar');
     const topBox = await mustBoundingBox(page.getByTestId('top-bar'), 'top-bar');
     const canvasBox = await mustBoundingBox(page.getByTestId('stage-canvas'), 'stage-canvas');
@@ -591,7 +591,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
       const el = document.querySelector<HTMLElement>('.stamp-palette');
       return el ? el.scrollWidth - el.clientWidth : 999;
     });
-    expect(paletteOverflow, 'All 17 desktop stamps must fit without horizontal clipping at >=1024px').toBeLessThanOrEqual(
+    expect(paletteOverflow, 'All 16 desktop stamps must fit without horizontal clipping at >=1024px').toBeLessThanOrEqual(
       2,
     );
 
@@ -1623,7 +1623,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
 
     const customizedSnap = await getDebugSnapshot(page);
     expect(customizedSnap.iconId).toBe(3);
-    expect(customizedSnap.titleId).toBe((starter0.titleId + 1) % 8);
+    expect(customizedSnap.titleId).toBe((starter0.titleId + 1) % 16);
     expect(customizedSnap.qrText).not.toBe(starter0.qrText);
 
     const afterCustomizeQrSvg = await page.getByTestId('qr-svg-container').innerHTML();
@@ -1716,7 +1716,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     guard.assertClean();
   });
 
-  test('10. Wave 3: 8-Level Starter Pack Shelf inside CardBoxModal, Multi-Select Print A4 & 2P Twin Leap Play', async ({
+  test('10. Wave 3/4B: 12-Level Starter Pack Shelf inside CardBoxModal, Multi-Select Print A4 & 2P Twin Leap Play', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
@@ -1729,12 +1729,15 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     // Open Card Box -> switch to Starter Pack tab
     await page.getByTestId('card-box-btn').click();
     await expect(page.getByTestId('card-box-modal')).toBeVisible();
+    await expect(
+      page.locator('[data-testid="cardbox-tab-starters"] .cardbox-tab-pill'),
+    ).toHaveText('12');
     await page.getByTestId('cardbox-tab-starters').click();
     await expect(page.getByTestId('starter-pack-grid')).toBeVisible();
     await waitFrames(page, 4);
 
-    // Verify all 8 starter pack items render with zero horizontal overflow
-    for (let i = 0; i < 8; i++) {
+    // Verify all 12 starter pack items render with zero horizontal overflow
+    for (let i = 0; i < 12; i++) {
       await expect(page.getByTestId(`starter-pack-item-${i}`)).toBeAttached();
     }
     const shelfOverflow = await page.evaluate(() => {
@@ -1745,9 +1748,13 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
       2,
     );
 
-    // Capture Starter Pack shelf screenshot
+    // Capture 12-level Starter Pack shelf screenshots
     await page.screenshot({
       path: path.join(ARTIFACTS_DIR, 'e2e-cardbox-shelf.png'),
+      fullPage: false,
+    });
+    await page.screenshot({
+      path: path.join(W4A_SCREENSHOT_DIR, 'w4b-cardbox-12starters-1280x720.png'),
       fullPage: false,
     });
 
@@ -2087,7 +2094,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     }
   });
 
-  test('14. Wave 4A: Smart Stamps (14 x 48px, 0px scroll at 1024x768), GRASS/DIRT, MOVER, PORTAL, Star-Lock Crown & Safe Edit-Reset', async ({
+  test('14. Wave 4A/4B: Smart Stamps (16 x 48px, 19 total, 0px scroll at 1024x768), GRASS/DIRT, MOVER, PORTAL, Star-Lock Crown & Safe Edit-Reset', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1024, height: 768 });
@@ -2097,22 +2104,36 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     await expect(page.getByTestId('studio-board')).toBeVisible();
     await waitFrames(page, 4);
 
+    // Verify 0 net new top-bar buttons (<= 13)
+    const topBarBtns = page.locator('[data-testid="top-bar"] button');
+    expect(await topBarBtns.count(), 'Top bar must have <= 13 buttons').toBeLessThanOrEqual(13);
+
     // Enter Edit mode
     await page.getByTestId('stamp-btn').click();
     await expect(page.getByTestId('stamp-bar')).toBeVisible();
     await waitFrames(page, 3);
 
-    // Verify exact 14 palette stamps + 3 utils = 17 buttons, every button >= 48x48px, 0px scroll at 1024x768
+    // Verify exact 16 palette stamps + 3 utils = 19 buttons, every button >= 48x48px, 0px scroll & 0 overlap at 1024x768
     const paletteBtns = page.locator('.stamp-palette button');
-    expect(await paletteBtns.count(), 'Exact 14 palette stamps').toBe(14);
+    expect(await paletteBtns.count(), 'Exact 16 palette stamps').toBe(16);
     const allStampBarBtns = page.locator('[data-testid="stamp-bar"] button');
-    expect(await allStampBarBtns.count(), '14 stamps + 3 utils = 17 buttons').toBe(17);
+    expect(await allStampBarBtns.count(), '16 stamps + 3 utils = 19 buttons').toBe(19);
 
     const totalBtns = await allStampBarBtns.count();
+    const stampBoxes: Box[] = [];
     for (let i = 0; i < totalBtns; i++) {
       const box = await mustBoundingBox(allStampBarBtns.nth(i), `stamp-bar-btn-${i}`);
       expect(box.width, `stamp-bar-btn-${i} width >= 48px`).toBeGreaterThanOrEqual(47.9);
       expect(box.height, `stamp-bar-btn-${i} height >= 48px`).toBeGreaterThanOrEqual(47.9);
+      stampBoxes.push(box);
+    }
+    for (let i = 0; i < stampBoxes.length; i++) {
+      for (let j = i + 1; j < stampBoxes.length; j++) {
+        expect(
+          boxesOverlap(stampBoxes[i]!, stampBoxes[j]!),
+          `stamp-bar buttons ${i} and ${j} must not overlap at 1024x768`,
+        ).toBe(false);
+      }
     }
 
     const paletteScroll = await page.evaluate(() => {
@@ -2418,6 +2439,529 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
       afterWarp.players[0]!.y - afterWarp.players[1]!.y,
     );
     expect(distAfter, 'Buddy Warp must teleport P1 close to P2').toBeLessThan(2.0);
+
+    guard.assertClean();
+  });
+
+  test('18. Wave 4B: v2.0 Showcase Levels from CardBox (#9 Switch Vault, #10 Critter Boing, #11 Star Bridge, #12 Hold the Bridge)', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const guard = attachCleanSessionGuard(page);
+
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+
+    const loadStarterFromBox = async (idx: number) => {
+      await page.getByTestId('card-box-btn').click();
+      await expect(page.getByTestId('card-box-modal')).toBeVisible();
+      await page.getByTestId('cardbox-tab-starters').click();
+      await page.getByTestId(`starter-pack-play-${idx}`).click();
+      await expect(page.getByTestId('card-box-modal')).toBeHidden();
+      await waitFrames(page, 5);
+    };
+
+    // 1. #9 Switch Vault (index 8): Switch + 1x2 Gate + Star-Locked Crown
+    await loadStarterFromBox(8);
+    const vaultMeta = await page.evaluate(() => {
+      const st = window.__PAPERBOING__!.getStage();
+      const sim = window.__PAPERBOING__!.getState();
+      return {
+        version: st.version,
+        titleId: st.titleId,
+        switchOn: sim.switchOn,
+        hasSwitch: st.actors.some((a) => a.kind === 10),
+        hasGate: st.actors.some((a) => a.kind === 11),
+      };
+    });
+    expect(vaultMeta.version).toBe(2);
+    expect(vaultMeta.titleId).toBe(8);
+    expect(vaultMeta.switchOn).toBe(false);
+    expect(vaultMeta.hasSwitch).toBe(true);
+    expect(vaultMeta.hasGate).toBe(true);
+    await assertLayoutGate(page, 'W4B-SwitchVault-1280x720');
+
+    await page.screenshot({
+      path: path.join(W4A_SCREENSHOT_DIR, 'w4b-play-switch-vault-1280x720.png'),
+      fullPage: false,
+    });
+
+    // Jump up onto the Switch balcony (2,6..7,6) and trigger SWITCH(4,5) -> switchOn becomes true!
+    await page.getByTestId('stage-canvas').click({ position: { x: 40, y: 40 } });
+    await page.keyboard.down('ArrowRight');
+    await page.keyboard.down('Space');
+    try {
+      await expect
+        .poll(async () => page.evaluate(() => window.__PAPERBOING__!.getState().switchOn), {
+          timeout: 4500,
+          intervals: [80],
+        })
+        .toBe(true);
+    } finally {
+      await page.keyboard.up('Space');
+      await page.keyboard.up('ArrowRight');
+    }
+
+    // 2. #10 Critter Boing (index 9): Angled Springs (1/2) + patrolling Critter -> BOING
+    await loadStarterFromBox(9);
+    const critterMeta = await page.evaluate(() => {
+      const st = window.__PAPERBOING__!.getStage();
+      return {
+        version: st.version,
+        titleId: st.titleId,
+        hasAngledSpring: st.actors.some((a) => a.kind === 2 && (a.param === 1 || a.param === 2)),
+        hasCritter: st.actors.some((a) => a.kind === 12),
+      };
+    });
+    expect(critterMeta.version).toBe(2);
+    expect(critterMeta.titleId).toBe(9);
+    expect(critterMeta.hasAngledSpring).toBe(true);
+    expect(critterMeta.hasCritter).toBe(true);
+
+    await page.screenshot({
+      path: path.join(W4A_SCREENSHOT_DIR, 'w4b-play-critter-boing-1280x720.png'),
+      fullPage: false,
+    });
+
+    // Also capture 1180x820 Play screenshot on #10 Critter Boing
+    await page.setViewportSize({ width: 1180, height: 820 });
+    await waitFrames(page, 4);
+    await assertLayoutGate(page, 'W4B-CritterBoing-1180x820');
+    await page.screenshot({
+      path: path.join(W4A_SCREENSHOT_DIR, 'w4b-play-1180x820.png'),
+      fullPage: false,
+    });
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await waitFrames(page, 4);
+
+    // Hold ArrowRight to hit angled Spring ↗ and fly across the gap onto Critter runway
+    await page.getByTestId('stage-canvas').click({ position: { x: 40, y: 40 } });
+    await page.keyboard.down('ArrowRight');
+    try {
+      await expect
+        .poll(async () => page.evaluate(() => window.__PAPERBOING__!.getState().players[0]!.x), {
+          timeout: 3500,
+          intervals: [80],
+        })
+        .toBeGreaterThan(6.5);
+    } finally {
+      await page.keyboard.up('ArrowRight');
+    }
+
+    // 3. #11 Star Bridge (index 10): ALL_STARS (trigger 9) -> FLIP_SWITCH (action 7) drawbridges
+    await loadStarterFromBox(10);
+    const bridgeMeta = await page.evaluate(() => {
+      const st = window.__PAPERBOING__!.getStage();
+      const sim = window.__PAPERBOING__!.getState();
+      return {
+        version: st.version,
+        titleId: st.titleId,
+        allStarsFired: sim.allStarsFired,
+        switchOn: sim.switchOn,
+        hasAllStarsRule: st.rules.some((r) => r.trigger === 9 && r.action === 7),
+        hasBridgeGate: st.actors.some((a) => a.kind === 11 && a.param >= 8),
+      };
+    });
+    expect(bridgeMeta.version).toBe(2);
+    expect(bridgeMeta.titleId).toBe(10);
+    expect(bridgeMeta.allStarsFired).toBe(false);
+    expect(bridgeMeta.switchOn).toBe(false);
+    expect(bridgeMeta.hasAllStarsRule).toBe(true);
+    expect(bridgeMeta.hasBridgeGate).toBe(true);
+
+    // 4. #12 Hold the Bridge (index 11): 2P Pressure-Hold switch + 1P solo auto-latch toggle
+    await loadStarterFromBox(11);
+    const holdMeta = await page.evaluate(() => {
+      const st = window.__PAPERBOING__!.getStage();
+      return {
+        version: st.version,
+        titleId: st.titleId,
+        twoPlayer: st.twoPlayer,
+        hasPressureSwitch: st.actors.some((a) => a.kind === 10 && (a.param & 1) === 1),
+      };
+    });
+    expect(holdMeta.version).toBe(2);
+    expect(holdMeta.titleId).toBe(11);
+    expect(holdMeta.twoPlayer).toBe(true);
+    expect(holdMeta.hasPressureSwitch).toBe(true);
+
+    // Walk P1 right onto the Pressure-Hold switch in 2P mode -> switchOn engages!
+    await page.getByTestId('stage-canvas').click({ position: { x: 40, y: 40 } });
+    await page.keyboard.down('KeyD');
+    try {
+      await expect
+        .poll(async () => page.evaluate(() => window.__PAPERBOING__!.getState().switchOn), {
+          timeout: 3500,
+          intervals: [80],
+        })
+        .toBe(true);
+    } finally {
+      await page.keyboard.up('KeyD');
+    }
+
+    // Toggle to 1P via coop-btn -> solo mode auto-latches Pressure-Hold switch on touch
+    await page.getByTestId('coop-btn').click();
+    await waitFrames(page, 4);
+    expect((await getDebugSnapshot(page)).twoPlayer).toBe(false);
+    await page.keyboard.down('ArrowRight');
+    try {
+      await expect
+        .poll(async () => page.evaluate(() => window.__PAPERBOING__!.getState().switchOn), {
+          timeout: 3500,
+          intervals: [80],
+        })
+        .toBe(true);
+    } finally {
+      await page.keyboard.up('ArrowRight');
+    }
+
+    guard.assertClean();
+  });
+
+  test('19. Wave 4B: 16-Stamp Edit Bar Tap-to-Cycle, Auto-Rule Helpers, Single-Tap Undo & 3-Viewport 0-Overlap', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const guard = attachCleanSessionGuard(page);
+
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+
+    // Enter Edit mode
+    await page.getByTestId('stamp-btn').click();
+    await expect(page.getByTestId('stamp-bar')).toBeVisible();
+    await waitFrames(page, 3);
+
+    const assertStampBarClean = async (vw: number, vh: number) => {
+      await page.setViewportSize({ width: vw, height: vh });
+      await waitFrames(page, 4);
+      const topBtns = await page.locator('[data-testid="top-bar"] button').count();
+      expect(topBtns, `${vw}x${vh} top-bar <= 13 buttons`).toBeLessThanOrEqual(13);
+      const allBtns = page.locator('[data-testid="stamp-bar"] button');
+      expect(await allBtns.count(), `${vw}x${vh} 19 stamp-bar buttons`).toBe(19);
+      const boxes: Box[] = [];
+      for (let i = 0; i < 19; i++) {
+        const b = await mustBoundingBox(allBtns.nth(i), `${vw}x${vh}:stamp-${i}`);
+        expect(b.width).toBeGreaterThanOrEqual(47.9);
+        expect(b.height).toBeGreaterThanOrEqual(47.9);
+        assertBoxInViewport(b, vw, vh, `${vw}x${vh}:stamp-${i}`);
+        boxes.push(b);
+      }
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          expect(boxesOverlap(boxes[i]!, boxes[j]!), `${vw}x${vh} stamp ${i}/${j} overlap`).toBe(
+            false,
+          );
+        }
+      }
+      const overflow = await page.evaluate(() => {
+        const el = document.querySelector<HTMLElement>('.stamp-palette');
+        return el ? el.scrollWidth - el.clientWidth : 999;
+      });
+      expect(overflow, `${vw}x${vh} stamp-palette 0px horizontal scroll`).toBeLessThanOrEqual(1);
+    };
+
+    // Check 1180x820 and 1024x768 (with Edit screenshot at 1024x768), then return to 1280x720
+    await assertStampBarClean(1180, 820);
+    await assertStampBarClean(1024, 768);
+    await page.screenshot({
+      path: path.join(W4A_SCREENSHOT_DIR, 'w4b-edit-1024x768.png'),
+      fullPage: false,
+    });
+    await assertStampBarClean(1280, 720);
+
+    const canvasEl = page.getByTestId('stage-canvas');
+    const canvasBox = await mustBoundingBox(canvasEl, 'w4b-edit-canvas');
+    const tileSize = Math.min(canvasBox.width / 16, canvasBox.height / 10);
+    const offsetX = Math.floor((canvasBox.width - tileSize * 16) / 2);
+    const offsetY = Math.floor((canvasBox.height - tileSize * 10) / 2);
+    const clickCell = async (gx: number, gy: number) => {
+      await canvasEl.click({
+        position: {
+          x: Math.round(offsetX + (gx + 0.5) * tileSize),
+          y: Math.round(offsetY + (gy + 0.5) * tileSize),
+        },
+      });
+      await waitFrames(page, 2);
+    };
+
+    // 1. SPRING palette tap-to-cycle (0 -> 1 -> 2 -> 0) & canvas tap-to-cycle
+    const springBtn = page.getByTestId('stamp-actor-2');
+    await springBtn.click(); // selects without advancing (0)
+    await expect(springBtn).toHaveAttribute('data-stamp-param', '0');
+    await springBtn.click(); // re-tap advances -> 1 (↗)
+    await expect(springBtn).toHaveAttribute('data-stamp-param', '1');
+    await springBtn.click(); // -> 2 (↖)
+    await expect(springBtn).toHaveAttribute('data-stamp-param', '2');
+    await springBtn.click(); // -> 0 (↑)
+    await expect(springBtn).toHaveAttribute('data-stamp-param', '0');
+
+    await clickCell(4, 7);
+    await clickCell(4, 7); // canvas tap cycles 0 -> 1
+    const placedSpringParam = await page.evaluate(
+      () => window.__PAPERBOING__!.getStage().actors.find((a) => a.kind === 2 && a.gx === 4 && a.gy === 7)?.param,
+    );
+    expect(placedSpringParam).toBe(1);
+
+    // 2. SWITCH palette tap-to-cycle (0 <-> 1) + Auto-Rule helper (SWITCH -> FLIP_SWITCH) + Single-tap Undo
+    const beforeSwitch = await getDebugSnapshot(page);
+    const switchBtn = page.getByTestId('stamp-actor-10');
+    await switchBtn.click(); // selects (0)
+    await expect(switchBtn).toHaveAttribute('data-stamp-param', '0');
+    await switchBtn.click(); // -> 1
+    await expect(switchBtn).toHaveAttribute('data-stamp-param', '1');
+    await switchBtn.click(); // -> 0
+    await expect(switchBtn).toHaveAttribute('data-stamp-param', '0');
+
+    await clickCell(5, 7); // places Switch + auto-adds FROG + SWITCH -> FLIP_SWITCH!
+    const afterSwitch = await getDebugSnapshot(page);
+    expect(afterSwitch.rules.some((r) => r.trigger === 8 && r.action === 7)).toBe(true);
+    // Single-tap Undo removes BOTH the placed Switch AND its auto-rule!
+    await page.getByTestId('undo-btn').click();
+    await waitFrames(page, 2);
+    const afterSwitchUndo = await getDebugSnapshot(page);
+    expect(afterSwitchUndo.qrText).toBe(beforeSwitch.qrText);
+    expect(afterSwitchUndo.rules.some((r) => r.trigger === 8 && r.action === 7)).toBe(false);
+
+    // Re-place Switch and tap canvas cell to cycle 0 -> 1
+    await clickCell(5, 7);
+    await clickCell(5, 7);
+    const placedSwitchParam = await page.evaluate(
+      () => window.__PAPERBOING__!.getStage().actors.find((a) => a.kind === 10 && a.gx === 5 && a.gy === 7)?.param,
+    );
+    expect(placedSwitchParam).toBe(1);
+
+    // 3. GATE palette tap-to-cycle (0 -> 4 -> 8 -> 12 -> 0) & canvas tap-to-cycle
+    const gateBtn = page.getByTestId('stamp-actor-11');
+    await gateBtn.click(); // selects (0)
+    await expect(gateBtn).toHaveAttribute('data-stamp-param', '0');
+    await gateBtn.click(); // -> 4 (1x2)
+    await expect(gateBtn).toHaveAttribute('data-stamp-param', '4');
+    await gateBtn.click(); // -> 8 (2x1)
+    await expect(gateBtn).toHaveAttribute('data-stamp-param', '8');
+    await gateBtn.click(); // -> 12 (3x1)
+    await expect(gateBtn).toHaveAttribute('data-stamp-param', '12');
+    await gateBtn.click(); // -> 0 (1x1)
+    await expect(gateBtn).toHaveAttribute('data-stamp-param', '0');
+
+    await clickCell(7, 7);
+    await clickCell(7, 7); // cycles placed Gate 0 -> 4 (1x2)
+    const placedGateParam = await page.evaluate(
+      () => window.__PAPERBOING__!.getStage().actors.find((a) => a.kind === 11 && a.gx === 7 && a.gy === 7)?.param,
+    );
+    expect(placedGateParam).toBe(4);
+
+    // 4. CRITTER palette tap-to-cycle (0 <-> 1) + Auto-Rule helper (CRITTER -> BOING) + canvas tap-to-cycle
+    const critterBtn = page.getByTestId('stamp-actor-12');
+    await critterBtn.click(); // selects (0)
+    await expect(critterBtn).toHaveAttribute('data-stamp-param', '0');
+    await critterBtn.click(); // -> 1
+    await expect(critterBtn).toHaveAttribute('data-stamp-param', '1');
+    await critterBtn.click(); // -> 0
+    await expect(critterBtn).toHaveAttribute('data-stamp-param', '0');
+
+    await clickCell(9, 7); // places Critter + auto-adds FROG + CRITTER -> BOING!
+    const afterCritter = await getDebugSnapshot(page);
+    expect(afterCritter.rules.some((r) => r.trigger === 10 && r.action === 0)).toBe(true);
+    await clickCell(9, 7); // canvas tap flips 0 -> 1
+    const placedCritterParam = await page.evaluate(
+      () => window.__PAPERBOING__!.getStage().actors.find((a) => a.kind === 12 && a.gx === 9 && a.gy === 7)?.param,
+    );
+    expect(placedCritterParam).toBe(1);
+
+    // 5. DECOR folded Shroom <-> Flower (8 <-> 9) on palette & canvas
+    const decorBtn = page.getByTestId('stamp-actor-8');
+    await decorBtn.click(); // selects (8 = SHROOM)
+    await expect(decorBtn).toHaveAttribute('data-decor-kind', '8');
+    await decorBtn.click(); // -> 9 = FLOWER
+    await expect(decorBtn).toHaveAttribute('data-decor-kind', '9');
+    await decorBtn.click(); // -> 8 = SHROOM
+    await expect(decorBtn).toHaveAttribute('data-decor-kind', '8');
+
+    await clickCell(6, 7);
+    await clickCell(6, 7); // canvas tap toggles SHROOM (8) -> FLOWER (9)
+    const placedDecorKind = await page.evaluate(
+      () => window.__PAPERBOING__!.getStage().actors.find((a) => (a.kind === 8 || a.kind === 9) && a.gx === 6 && a.gy === 7)?.kind,
+    );
+    expect(placedDecorKind).toBe(9);
+
+    // Hover angled Spring (param=1) over open cell to show live angled Spring-Arc preview alongside Switch, Gate & Critter!
+    await springBtn.click(); // selects (1 from earlier canvas sync)
+    await expect(springBtn).toHaveAttribute('data-stamp-param', '1');
+    await page.mouse.move(
+      Math.round(canvasBox.x + offsetX + 3.5 * tileSize),
+      Math.round(canvasBox.y + offsetY + 7.5 * tileSize),
+    );
+    await waitFrames(page, 5);
+
+    await page.screenshot({
+      path: path.join(W4A_SCREENSHOT_DIR, 'w4b-edit-16stamps-1280x720.png'),
+      fullPage: false,
+    });
+
+    guard.assertClean();
+  });
+
+  test('20. Wave 4B: Zero-Scroll 16-Icon QrModal (1280x720 & 1024x768), v2 PB1:, Dual-QR Camera Link & Crayon B&W', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const guard = attachCleanSessionGuard(page);
+
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+
+    await page.getByTestId('qr-btn').click();
+    const modal = page.getByTestId('qr-modal');
+    await expect(modal).toBeVisible();
+    await waitFrames(page, 3);
+
+    // Verify all 16 card icon buttons exist (0..15) and zero vertical scroll at 1280x720
+    for (let i = 0; i < 16; i++) {
+      await expect(page.getByTestId(`card-icon-${i}`)).toBeVisible();
+    }
+    const scroll1280 = await modal.evaluate((el) => el.scrollHeight - el.clientHeight);
+    expect(scroll1280, '16-icon QrModal must have zero vertical scroll at 1280x720').toBeLessThanOrEqual(
+      1,
+    );
+    assertBoxInViewport(await mustBoundingBox(modal, 'qr-modal-1280'), 1280, 720, 'qr-modal-1280');
+
+    // Click v2 icon 15 (Rocket) & cycle title -> verifies v2 PB1: payload!
+    await page.getByTestId('card-icon-15').click();
+    await expect(page.getByTestId('card-icon-15')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('card-title-next').click();
+    await waitFrames(page, 3);
+
+    const v2Snap = await getDebugSnapshot(page);
+    expect(v2Snap.iconId).toBe(15);
+    const decodedV2 = decodeStage(v2Snap.qrText);
+    expect(decodedV2.ok).toBe(true);
+    if (decodedV2.ok) {
+      expect(decodedV2.stage.version, 'Icon 15 must auto-emit v2 PB1: payload').toBe(2);
+      expect(decodedV2.stage.iconId).toBe(15);
+    }
+
+    // Toggle Dual-QR Camera Link mode
+    await page.getByTestId('qr-mode-url').click();
+    await expect(page.getByTestId('qr-mode-url')).toHaveAttribute('aria-pressed', 'true');
+    await waitFrames(page, 3);
+
+    // Capture 1280x720 Color Dual-QR 16-icon QrModal screenshot
+    await page.screenshot({
+      path: path.join(W4A_SCREENSHOT_DIR, 'w4b-qr-modal-color-1280x720.png'),
+      fullPage: false,
+    });
+
+    // Toggle Crayon B&W mode & capture screenshot
+    await page.getByTestId('qr-ink-crayon').click();
+    await expect(page.getByTestId('qr-ink-crayon')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.qr-card-pair')).toHaveAttribute('data-ink-mode', 'crayon');
+    await waitFrames(page, 3);
+
+    await page.screenshot({
+      path: path.join(W4A_SCREENSHOT_DIR, 'w4b-qr-modal-crayon-1280x720.png'),
+      fullPage: false,
+    });
+
+    // Verify zero-scroll at 1024x768 too!
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await waitFrames(page, 4);
+    const scroll1024 = await modal.evaluate((el) => el.scrollHeight - el.clientHeight);
+    expect(scroll1024, '16-icon QrModal must have zero vertical scroll at 1024x768').toBeLessThanOrEqual(
+      1,
+    );
+    assertBoxInViewport(await mustBoundingBox(modal, 'qr-modal-1024'), 1024, 768, 'qr-modal-1024');
+
+    await page.getByTestId('qr-close-btn').click();
+    guard.assertClean();
+  });
+
+  test('21. Wave 4B: Locked Card (locked: true) Auto-Engages Play-Lock via Hash & Scan Import + Prints Locked Card', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const guard = attachCleanSessionGuard(page);
+
+    // Build a v2 locked:true stage from #9 Switch Vault
+    const lockedStage = cloneStage(STARTER_PACK[8]!);
+    lockedStage.locked = true;
+    const lockedEnc = encodeStage(lockedStage);
+    expect(lockedEnc.ok).toBe(true);
+    if (!lockedEnc.ok) return;
+
+    // 1. Hash Boot Import of locked:true card auto-engages Session Play-Lock!
+    const fragment = escapeBase45ForFragment(lockedEnc.qrText);
+    await page.goto(`/#${fragment}`);
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+
+    await expect(page.getByTestId('stamp-btn')).toHaveClass(/is-play-locked/);
+    await expect(page.getByTestId('rule-slot-action')).toBeDisabled();
+    const isLockedStage = await page.evaluate(() => window.__PAPERBOING__!.getStage().locked);
+    expect(isLockedStage).toBe(true);
+
+    // Opening QrModal while locked shows qr-lock-badge and disables icon customizer
+    await page.getByTestId('qr-btn').click();
+    await expect(page.getByTestId('qr-modal')).toBeVisible();
+    await expect(page.getByTestId('qr-lock-badge')).toBeVisible();
+    await expect(page.getByTestId('card-icon-0')).toBeDisabled();
+    await page.getByTestId('qr-close-btn').click();
+
+    // 2. Fresh page (Play-Lock is session-only -> unlocked), then Scan Upload of locked QR PNG -> auto-engages Play-Lock!
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+    await expect(page.getByTestId('stamp-btn')).not.toHaveClass(/is-play-locked/);
+
+    const lockedPng = createQrPngBuffer(lockedEnc.qrText, 5, 4);
+    await page.getByTestId('qr-btn').click();
+    await page.getByTestId('qr-tab-scan').click();
+    await page.getByTestId('qr-file-input').setInputFiles({
+      name: 'locked-switch-vault.png',
+      mimeType: 'image/png',
+      buffer: lockedPng,
+    });
+
+    await expect
+      .poll(async () => (await getDebugSnapshot(page)).qrText, { timeout: 6000, intervals: [100] })
+      .toBe(lockedEnc.qrText);
+    await expect(page.getByTestId('qr-modal')).toBeHidden({ timeout: 3000 });
+    await expect(page.getByTestId('stamp-btn')).toHaveClass(/is-play-locked/);
+
+    // 3. Printing an unlocked stage while Play-Lock is active embeds locked:true in printed QR!
+    await page.getByTestId('starter-0').click();
+    await waitFrames(page, 3);
+    // Play-Lock remains active across starter switch
+    await expect(page.getByTestId('stamp-btn')).toHaveClass(/is-play-locked/);
+
+    await page.getByTestId('qr-btn').click();
+    await expect(page.getByTestId('qr-modal')).toBeVisible();
+    await expect(page.getByTestId('qr-lock-badge')).toBeVisible();
+    // Capture the rendered QR from QrModal and verify it decodes with locked:true!
+    const printedLockedPng = await page.getByTestId('qr-svg-container').screenshot();
+    await page.getByTestId('qr-tab-scan').click();
+    // Unlock via fresh reload & scan the printedLockedPng to verify it auto-locks!
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 3);
+    await expect(page.getByTestId('stamp-btn')).not.toHaveClass(/is-play-locked/);
+
+    await page.getByTestId('qr-btn').click();
+    await page.getByTestId('qr-tab-scan').click();
+    await page.getByTestId('qr-file-input').setInputFiles({
+      name: 'printed-locked-starter0.png',
+      mimeType: 'image/png',
+      buffer: printedLockedPng,
+    });
+    await expect(page.getByTestId('qr-modal')).toBeHidden({ timeout: 5000 });
+    await expect(page.getByTestId('stamp-btn')).toHaveClass(/is-play-locked/);
+    const scannedLockedFlag = await page.evaluate(() => window.__PAPERBOING__!.getStage().locked);
+    expect(scannedLockedFlag, 'Card printed under Play-Lock must decode with locked:true').toBe(
+      true,
+    );
 
     guard.assertClean();
   });
