@@ -7,16 +7,24 @@
  */
 
 import { decodeStage } from '../core/codec';
+import { measureQrVersion } from '../core/qr';
 import { QR_PREFIX, type CodecErrorCode, type StageData } from '../core/types';
 
 export type QrLinkMode = 'offline' | 'camera';
 
 /**
- * ISO/IEC 18004 Byte-mode ECC Level M byte limits matching `src/core/qr.ts`:
- * - V8-M = 152 B (49x49 modules — crisp on 55mm home-inkjet cards)
- * - V10-M = 213 B (57x57 modules — hard ceiling; >213 B throws in encodeQrMatrix)
+ * ISO/IEC 18004 ECC Level M budgets matching `src/core/qr.ts` (including 2-segment
+ * `[Byte prefix, Alphanumeric suffix]` packing):
+ * - V8-M = 1232 bits / 154 data codewords (49x49 modules — crisp on 55mm home-inkjet cards)
+ * - V10-M = 1728 bits / 216 data codewords (57x57 modules — hard ceiling)
+ * Legacy Byte-mode byte references (`RECOMMENDED_MAX_BYTES: 152`, `HARD_MAX_BYTES: 213`)
+ * are preserved for backwards compatibility.
  */
 export const CAMERA_LINK_LIMITS = {
+  RECOMMENDED_MAX_VERSION: 8,
+  HARD_MAX_VERSION: 10,
+  RECOMMENDED_MAX_BITS: 1232,
+  HARD_MAX_BITS: 1728,
   RECOMMENDED_MAX_BYTES: 152,
   HARD_MAX_BYTES: 213,
 } as const;
@@ -26,6 +34,9 @@ export type CameraUrlResult =
       ok: true;
       url: string;
       byteLength: number;
+      version: number;
+      bits: number;
+      capacityBits: number;
       fitsRecommended: boolean;
       fitsHardCap: boolean;
     }
@@ -33,6 +44,8 @@ export type CameraUrlResult =
       ok: false;
       reason: 'NO_BASE' | 'TOO_LONG';
       byteLength: number;
+      bits?: number;
+      capacityBits?: number;
     };
 
 export type PayloadDecodeResult =
@@ -147,7 +160,7 @@ export function escapeBase45ForFragment(pb1Text: string): string {
 
 /**
  * Wraps a raw `PB1:...` payload into a Camera Link URL (`<base>#<escapedPB1>`)
- * and checks ISO/IEC 18004 Byte-mode ECC M byte budgets.
+ * and checks ISO/IEC 18004 ECC M bit/version budgets via `measureQrVersion`.
  */
 export function encodeCameraUrl(pb1Text: string, overrideBase?: string): CameraUrlResult {
   const base = resolvePublicQrBase(overrideBase);
@@ -164,7 +177,8 @@ export function encodeCameraUrl(pb1Text: string, overrideBase?: string): CameraU
   const url = `${cleanBase}#${escaped}`;
   const byteLength = utf8ByteLength(url);
 
-  if (byteLength > CAMERA_LINK_LIMITS.HARD_MAX_BYTES) {
+  const measure = measureQrVersion(url);
+  if (measure === null) {
     return { ok: false, reason: 'TOO_LONG', byteLength };
   }
 
@@ -172,7 +186,12 @@ export function encodeCameraUrl(pb1Text: string, overrideBase?: string): CameraU
     ok: true,
     url,
     byteLength,
-    fitsRecommended: byteLength <= CAMERA_LINK_LIMITS.RECOMMENDED_MAX_BYTES,
+    version: measure.version,
+    bits: measure.bits,
+    capacityBits: measure.capacityBits,
+    fitsRecommended:
+      measure.version <= CAMERA_LINK_LIMITS.RECOMMENDED_MAX_VERSION &&
+      measure.bits <= CAMERA_LINK_LIMITS.RECOMMENDED_MAX_BITS,
     fitsHardCap: true,
   };
 }

@@ -206,23 +206,50 @@ describe('core/presets starter micro-games', () => {
     expect(sim.status).toBe('won');
   });
 
-  it('Starter 3 ("Portal Buddies"): portal warp respects cooldown and 2P buddy bounce works', () => {
+  it('Starter 3 ("Portal Buddies"): flat side-bump does not misfire BUDDY, downward head-landing boings, and portal respects cooldown', () => {
     const stage = getStarterStage(2);
     const sim = createSim(stage);
     expect(sim.players.length).toBe(2);
 
-    // Move P2 right into Spring (3,7) -> boing, and P1 walks right into P2 -> buddy bounce
-    let sawBuddyBoing = false;
-    for (let t = 0; t < 40; t += 1) {
+    // 1. P1 walks horizontally past P2 on flat ground (y=7) -> MUST NOT trigger BUDDY -> BOING (ruleIndex === 1)
+    let sawFlatSideBumpBoing = false;
+    let overlappedHorizontally = false;
+    for (let t = 0; t < 20; t += 1) {
       stepSim(sim, stage, { p1: INPUT.RIGHT, p2: 0 });
+      const p0 = sim.players[0]!;
+      const p1 = sim.players[1]!;
+      if (Math.abs(p0.x - p1.x) < 0.6) {
+        overlappedHorizontally = true;
+      }
       if (sim.events.some((e) => e.type === 'ruleFired' && e.ruleIndex === 1)) {
-        sawBuddyBoing = true;
+        sawFlatSideBumpBoing = true;
+      }
+    }
+    expect(overlappedHorizontally).toBe(true);
+    expect(sawFlatSideBumpBoing).toBe(false);
+
+    // 2. P1 falls downward onto P2's head -> DOES trigger BUDDY -> BOING (ruleIndex === 1)
+    const simHead = createSim(stage);
+    const h0 = simHead.players[0]!;
+    h0.x = 2;
+    h0.y = 5.6;
+    h0.vy = 2.0;
+    h0.grounded = false;
+
+    let sawHeadLandingBoing = false;
+    for (let t = 0; t < 25; t += 1) {
+      stepSim(simHead, stage, { p1: 0, p2: 0 });
+      if (simHead.events.some((e) => e.type === 'ruleFired' && e.ruleIndex === 1)) {
+        sawHeadLandingBoing = true;
+        expect(simHead.players[0]!.vy).toBeLessThan(-10);
+        expect(simHead.players[1]!.squashX).toBeGreaterThan(1.2);
+        expect(simHead.players[1]!.squashY).toBeLessThan(0.8);
         break;
       }
     }
-    expect(sawBuddyBoing).toBe(true);
+    expect(sawHeadLandingBoing).toBe(true);
 
-    // Place P1 directly at Portal A (5,7) -> teleports to Portal B (2,3) with 24-tick cooldown
+    // 3. Place P1 directly at Portal A (5,7) -> teleports to Portal B (2,3) with 24-tick cooldown
     const simPortal = createSim(stage);
     const p1 = simPortal.players[0];
     expect(p1).toBeDefined();
@@ -562,6 +589,254 @@ describe('core/rules_vm bounds, cooldowns & all actions', () => {
     const actionSim = createSim(actionStage);
     stepSim(actionSim, actionStage, { p1: INPUT.ACTION, p2: 0 });
     expect(actionSim.events.some((e) => e.type === 'sfx' && e.sound === 'boing')).toBe(true);
+  });
+
+  it('CROWN.param === 1 Star-Lock stays locked until all stars are collected and unlocks immediately when coinsTotal === 0', () => {
+    // Case 1: 2 stars + locked Crown (param: 1)
+    const lockedStage = makeFlatStage({
+      actors: [
+        { kind: ACTOR.FROG1, gx: 2, gy: 7, param: 0 },
+        { kind: ACTOR.CROWN, gx: 2, gy: 7, param: 1 },
+        { kind: ACTOR.STAR, gx: 6, gy: 7, param: 0 },
+        { kind: ACTOR.STAR, gx: 9, gy: 7, param: 0 },
+      ],
+      rules: [
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.STAR,
+          action: RULE_ACTION.SPARK_POP,
+          enabled: true,
+        },
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.CROWN,
+          action: RULE_ACTION.CONFETTI_WIN,
+          enabled: true,
+        },
+      ],
+    });
+
+    const sim = createSim(lockedStage);
+    expect(sim.coinsTotal).toBe(2);
+    const crownEnt = sim.entities.find((e) => e.kind === ACTOR.CROWN)!;
+    expect(crownEnt.param).toBe(1);
+
+    // Touching locked Crown emits scanErr + ring once and sets animTicks = 18 without winning
+    stepSim(sim, lockedStage, { p1: 0, p2: 0 });
+    expect(sim.status).toBe('playing');
+    expect(crownEnt.animTicks).toBe(18);
+    expect(sim.events).toContainEqual({ type: 'sfx', sound: 'scanErr' });
+    expect(sim.events).toContainEqual({
+      type: 'fx',
+      kind: 'ring',
+      x: crownEnt.x + 0.5,
+      y: crownEnt.y + 0.5,
+      color: 0,
+    });
+    expect(sim.events.some((e) => e.type === 'ruleFired')).toBe(false);
+
+    // Next tick while animTicks > 0 must stay silent (no audio spam) and still not win
+    stepSim(sim, lockedStage, { p1: 0, p2: 0 });
+    expect(sim.status).toBe('playing');
+    expect(sim.events.some((e) => e.type === 'sfx' && e.sound === 'scanErr')).toBe(false);
+
+    // Defense-in-depth: direct applyTriggers on locked Crown must also refuse CONFETTI_WIN
+    applyTriggers(sim, lockedStage, [
+      { playerId: 0, trigger: RULE_TRIGGER.CROWN, gx: crownEnt.gx, gy: crownEnt.gy, entityId: crownEnt.id },
+    ]);
+    expect(sim.status).toBe('playing');
+
+    // Collect Star 1 (coinsCollected = 1 < 2) -> Crown STILL locked
+    sim.players[0]!.x = 6;
+    sim.players[0]!.y = 7;
+    stepSim(sim, lockedStage, { p1: 0, p2: 0 });
+    expect(sim.coinsCollected).toBe(1);
+
+    sim.players[0]!.x = 2;
+    sim.players[0]!.y = 7;
+    stepSim(sim, lockedStage, { p1: 0, p2: 0 });
+    expect(sim.status).toBe('playing');
+
+    // Wait out STAR rule cooldown, then collect Star 2 (coinsCollected = 2 === coinsTotal)
+    for (let t = 0; t < LIMITS.RULE_COOLDOWN_TICKS; t += 1) {
+      stepSim(sim, lockedStage, { p1: 0, p2: 0 });
+    }
+    sim.players[0]!.x = 9;
+    sim.players[0]!.y = 7;
+    stepSim(sim, lockedStage, { p1: 0, p2: 0 });
+    expect(sim.coinsCollected).toBe(2);
+
+    // Now Crown unlocks and wins!
+    sim.players[0]!.x = 2;
+    sim.players[0]!.y = 7;
+    stepSim(sim, lockedStage, { p1: 0, p2: 0 });
+    expect(sim.status).toBe('won');
+    expect(sim.events.some((e) => e.type === 'win')).toBe(true);
+
+    // Case 2: 2P BOTH_FROGS + locked Crown must NOT record premature bothReachTimers check-in
+    const coopLockedStage = makeFlatStage({
+      twoPlayer: true,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 2, gy: 7, param: 0 },
+        { kind: ACTOR.FROG2, gx: 6, gy: 7, param: 0 },
+        { kind: ACTOR.CROWN, gx: 2, gy: 7, param: 1 },
+        { kind: ACTOR.STAR, gx: 9, gy: 7, param: 0 },
+      ],
+      rules: [
+        {
+          subject: RULE_SUBJECT.BOTH_FROGS,
+          trigger: RULE_TRIGGER.CROWN,
+          action: RULE_ACTION.CONFETTI_WIN,
+          enabled: true,
+        },
+      ],
+    });
+    const coopLockedSim = createSim(coopLockedStage);
+    stepSim(coopLockedSim, coopLockedStage, { p1: 0, p2: 0 });
+    expect(coopLockedSim.status).toBe('playing');
+    expect(coopLockedSim.bothReachTimers[0]).toBe(-1);
+
+    // Case 3: 0 stars + CROWN.param === 1 -> unlocks immediately (zero softlock!)
+    const zeroStarStage = makeFlatStage({
+      actors: [
+        { kind: ACTOR.FROG1, gx: 2, gy: 7, param: 0 },
+        { kind: ACTOR.CROWN, gx: 2, gy: 7, param: 1 },
+      ],
+      rules: [
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.CROWN,
+          action: RULE_ACTION.CONFETTI_WIN,
+          enabled: true,
+        },
+      ],
+    });
+    const zeroSim = createSim(zeroStarStage);
+    expect(zeroSim.coinsTotal).toBe(0);
+    stepSim(zeroSim, zeroStarStage, { p1: 0, p2: 0 });
+    expect(zeroSim.status).toBe('won');
+  });
+
+  it('2P Buddy Warp on INPUT.ACTION respects grounded partner, distSq > 4, 60-tick cooldown, coinsCollected, and determinism', () => {
+    const stage = makeFlatStage({
+      twoPlayer: true,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 },
+        { kind: ACTOR.FROG2, gx: 8, gy: 7, param: 0 },
+        { kind: ACTOR.STAR, gx: 1, gy: 7, param: 0 },
+      ],
+      rules: [
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.STAR,
+          action: RULE_ACTION.SPARK_POP,
+          enabled: true,
+        },
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.BUDDY,
+          action: RULE_ACTION.BOING,
+          enabled: true,
+        },
+      ],
+    });
+
+    const sim = createSim(stage);
+    // Collect star first so coinsCollected === 1
+    stepSim(sim, stage, { p1: 0, p2: 0 });
+    expect(sim.coinsCollected).toBe(1);
+
+    // Partner airborne -> MUST NOT warp
+    sim.players[1]!.grounded = false;
+    sim.players[1]!.y = 5;
+    stepSim(sim, stage, { p1: INPUT.ACTION, p2: 0 });
+    expect(sim.players[0]!.x).toBeCloseTo(1, 2);
+    expect(sim.players[0]!.portalCdTicks).toBe(0);
+
+    // Partner grounded but respawning -> MUST NOT warp
+    sim.players[1]!.grounded = true;
+    sim.players[1]!.y = 7;
+    sim.players[1]!.respawnTicks = 5;
+    stepSim(sim, stage, { p1: INPUT.ACTION, p2: 0 });
+    expect(sim.players[0]!.x).toBeCloseTo(1, 2);
+    expect(sim.players[0]!.portalCdTicks).toBe(0);
+
+    // Partner grounded & awake, but within distSq <= 4 (dx = 2, dy = 0 -> distSq = 4) -> MUST NOT warp
+    sim.players[1]!.respawnTicks = 0;
+    sim.players[1]!.x = 3;
+    sim.players[1]!.y = 7;
+    sim.players[0]!.x = 1;
+    sim.players[0]!.y = 7;
+    stepSim(sim, stage, { p1: INPUT.ACTION, p2: 0 });
+    expect(sim.players[0]!.x).toBeCloseTo(1, 2);
+    expect(sim.players[0]!.portalCdTicks).toBe(0);
+
+    // Partner grounded & awake with distSq > 4 (dx = 7, dy = 0 -> distSq = 49) -> WARPS!
+    sim.players[1]!.x = 8;
+    sim.players[1]!.y = 7;
+    sim.players[0]!.x = 1;
+    sim.players[0]!.y = 7;
+    sim.players[0]!.trail = [{ x: 1.5, y: 7.5, age: 1 }];
+    stepSim(sim, stage, { p1: INPUT.ACTION, p2: 0 });
+
+    const p0 = sim.players[0]!;
+    expect(p0.x).toBe(8);
+    expect(p0.y).toBe(7);
+    expect(p0.vx).toBe(0);
+    expect(p0.vy).toBe(0);
+    expect(p0.grounded).toBe(false);
+    expect(p0.portalCdTicks).toBe(60);
+    expect(p0.squashX).toBe(0.78);
+    expect(p0.squashY).toBe(1.24);
+    expect(p0.trail).toEqual([]);
+    expect(sim.coinsCollected).toBe(1); // Coins preserved!
+    expect(sim.events).toContainEqual({ type: 'sfx', sound: 'shakePop' });
+    expect(sim.events).toContainEqual({ type: 'fx', kind: 'bubble', x: 1.5, y: 7.5 });
+    expect(sim.events).toContainEqual({ type: 'fx', kind: 'bubble', x: 8.5, y: 7.5 });
+    expect(sim.events.some((e) => e.type === 'ruleFired')).toBe(false);
+
+    // Cooldown: holding ACTION for 59 ticks with P2 far away MUST NOT re-warp
+    sim.players[1]!.x = 14;
+    sim.players[1]!.y = 7;
+    sim.players[1]!.grounded = true;
+    for (let t = 0; t < 59; t += 1) {
+      stepSim(sim, stage, { p1: INPUT.ACTION, p2: 0 });
+      expect(sim.players[0]!.x).toBe(8);
+    }
+    expect(sim.players[0]!.portalCdTicks).toBe(1);
+
+    // Tick 60: portalCdTicks hits 0 -> P1 warps to P2 at x=14!
+    stepSim(sim, stage, { p1: INPUT.ACTION, p2: 0 });
+    expect(sim.players[0]!.x).toBe(14);
+    expect(sim.players[0]!.portalCdTicks).toBe(60);
+
+    // P2 warping to P1 emits pitch: 1.18 and simultaneous both-press meets instead of swapping
+    const sim2 = createSim(stage);
+    stepSim(sim2, stage, { p1: 0, p2: INPUT.ACTION });
+    expect(sim2.players[1]!.x).toBe(1);
+    expect(sim2.players[1]!.portalCdTicks).toBe(60);
+    expect(sim2.events).toContainEqual({ type: 'sfx', sound: 'shakePop', pitch: 1.18 });
+
+    const simBoth = createSim(stage);
+    stepSim(simBoth, stage, { p1: INPUT.ACTION, p2: INPUT.ACTION });
+    expect(simBoth.players[0]!.x).toBe(8);
+    expect(simBoth.players[1]!.x).toBe(8); // P2 stayed at 8 instead of swapping back to 1!
+
+    // Determinism across two independent runs using Buddy Warp
+    const detA = createSim(stage);
+    const detB = createSim(cloneStage(stage));
+    const script: InputFrame[] = [
+      { p1: INPUT.ACTION, p2: 0 },
+      { p1: INPUT.RIGHT, p2: INPUT.LEFT },
+      { p1: INPUT.RIGHT | INPUT.JUMP, p2: INPUT.ACTION },
+      { p1: INPUT.ACTION, p2: INPUT.RIGHT },
+    ];
+    for (let t = 0; t < 120; t += 1) {
+      const f = script[t % script.length]!;
+      stepSim(detA, stage, f);
+      stepSim(detB, stage, f);
+    }
+    expect(snapshotState(detA)).toBe(snapshotState(detB));
   });
 });
 

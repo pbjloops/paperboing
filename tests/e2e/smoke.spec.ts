@@ -31,6 +31,9 @@ interface Box {
 const SCREENSHOT_DIR = path.resolve(process.cwd(), 'test-results', 'screenshots');
 fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
 
+const W4A_SCREENSHOT_DIR = path.resolve(process.cwd(), 'tests', 'e2e', 'screenshots');
+fs.mkdirSync(W4A_SCREENSHOT_DIR, { recursive: true });
+
 const ARTIFACTS_DIR = path.resolve(process.cwd(), 'artifacts');
 fs.mkdirSync(ARTIFACTS_DIR, { recursive: true });
 
@@ -258,8 +261,14 @@ async function assertLayoutGate(page: Page, label: string): Promise<void> {
   }
 
   // Major studio regions inside viewport & non-overlapping
+  const isTouchDock = await page
+    .getByTestId('studio-board')
+    .evaluate((el) => el.classList.contains('is-touch-dock'));
+  const regionIds = isTouchDock
+    ? (['top-bar', 'stage-canvas', 'play-dock'] as const)
+    : (['top-bar', 'stage-canvas', 'rule-rack'] as const);
   const regions: Array<{ id: string; box: Box }> = [];
-  for (const regionId of ['top-bar', 'stage-canvas', 'rule-rack'] as const) {
+  for (const regionId of regionIds) {
     const box = await mustBoundingBox(page.getByTestId(regionId), `${label}:${regionId}`);
     assertBoxInViewport(box, vw, vh, `${label}:${regionId}`);
     regions.push({ id: regionId, box });
@@ -273,6 +282,25 @@ async function assertLayoutGate(page: Page, label: string): Promise<void> {
         boxesOverlap(a.box, b.box),
         `${label}: region ${a.id} must not overlap ${b.id}`,
       ).toBe(false);
+    }
+  }
+
+  // Zero-occlusion guarantee: every visible touch-p* button has 0px overlap with stage-canvas
+  if (isTouchDock) {
+    const canvasRegion = regions.find((r) => r.id === 'stage-canvas')!;
+    const touchBtns = page.locator('[data-testid^="touch-p"]');
+    const count = await touchBtns.count();
+    for (let i = 0; i < count; i++) {
+      const btn = touchBtns.nth(i);
+      if (await btn.isVisible()) {
+        const btnBox = await btn.boundingBox();
+        if (btnBox) {
+          expect(
+            boxesOverlap(btnBox, canvasRegion.box, 0),
+            `${label}: touch button #${i} must have 0px overlap with stage-canvas`,
+          ).toBe(false);
+        }
+      }
     }
   }
 
@@ -756,14 +784,19 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     await expect(page.getByTestId('studio-board')).toBeVisible();
     await waitFrames(page, 4);
 
-    // Desktop touch-toggle-btn defaults OFF and toggles touch-overlay cleanly
+    // Desktop touch-toggle-btn opens input-popover -> toggle touch-pref-on / touch-pref-off cleanly
     await expect(page.getByTestId('touch-overlay')).toBeHidden();
     await expect(page.getByTestId('touch-toggle-btn')).toHaveAttribute('aria-pressed', 'false');
     await page.getByTestId('touch-toggle-btn').click();
+    await expect(page.getByTestId('input-popover')).toBeVisible();
+    await page.getByTestId('touch-pref-on').click();
+    await expect(page.getByTestId('play-dock')).toBeVisible();
     await expect(page.getByTestId('touch-overlay')).toBeVisible();
     await expect(page.getByTestId('touch-toggle-btn')).toHaveAttribute('aria-pressed', 'true');
-    await page.getByTestId('touch-toggle-btn').click();
+    await page.getByTestId('touch-pref-off').click();
     await expect(page.getByTestId('touch-overlay')).toBeHidden();
+    await page.getByTestId('touch-toggle-btn').click();
+    await expect(page.getByTestId('input-popover')).toBeHidden();
 
     const enPlayLabel = ((await page.getByTestId('play-btn').textContent()) ?? '').trim();
     const enStampLabel = ((await page.getByTestId('stamp-btn').textContent()) ?? '').trim();
@@ -1814,5 +1847,578 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     } finally {
       await context.close();
     }
+  });
+
+  test('12. Wave 4A: Zero-Occlusion .play-dock (1180x820, 1024x768, 1280x720), P2 Mirror & Expand/Return Rules', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 1180, height: 820 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
+    const guard = attachCleanSessionGuard(page);
+
+    try {
+      await page.goto('/');
+      await expect(page.getByTestId('studio-board')).toBeVisible();
+      await waitFrames(page, 6);
+
+      // 1P .play-dock zero occlusion at 1180x820
+      await expect(page.getByTestId('play-dock')).toBeVisible();
+      await expect(page.getByTestId('dock-rule-strip')).toBeVisible();
+      await assertLayoutGate(page, 'W4A-Dock-1180x820-1P');
+
+      // Switch to 2P Co-Op (Starter 2 = Portal Buddies) and verify 0px occlusion + center strip clearance
+      await page.getByTestId('starter-2').click();
+      await waitFrames(page, 6);
+      await assertLayoutGate(page, 'W4A-Dock-1180x820-2P');
+
+      // Verify dock-rule-strip does not overlap P1 or P2 touch clusters
+      const stripBox = await mustBoundingBox(page.getByTestId('dock-rule-strip'), 'dock-rule-strip');
+      for (const tid of ['touch-p1-right', 'touch-p1-jump', 'touch-p2-left', 'touch-p2-jump'] as const) {
+        const tBox = await mustBoundingBox(page.getByTestId(tid), tid);
+        expect(boxesOverlap(stripBox, tBox), `dock-rule-strip must not overlap ${tid}`).toBe(false);
+      }
+
+      // Capture iPad 1180x820 2P zero-occlusion .play-dock screenshot
+      await page.screenshot({
+        path: path.join(W4A_SCREENSHOT_DIR, 'w4a-play-dock-1180x820-2p.png'),
+        fullPage: false,
+      });
+
+      // Verify P2 Mirror toggle flips [◀][▶][▲] -> [▲][◀][▶] visually
+      const p2LeftBefore = await mustBoundingBox(page.getByTestId('touch-p2-left'), 'p2-left-before');
+      const p2JumpBefore = await mustBoundingBox(page.getByTestId('touch-p2-jump'), 'p2-jump-before');
+      expect(p2JumpBefore.x, 'Default P2 Jump is to the right of P2 D-pad').toBeGreaterThan(
+        p2LeftBefore.x,
+      );
+
+      await page.getByTestId('touch-toggle-btn').click();
+      await expect(page.getByTestId('input-popover')).toBeVisible();
+      await page.getByTestId('p2-mirror-toggle').click();
+      await expect(page.getByTestId('touch-overlay')).toHaveClass(/is-p2-mirrored/);
+      const p2LeftMirrored = await mustBoundingBox(page.getByTestId('touch-p2-left'), 'p2-left-mirrored');
+      const p2JumpMirrored = await mustBoundingBox(page.getByTestId('touch-p2-jump'), 'p2-jump-mirrored');
+      expect(p2JumpMirrored.x, 'Mirrored P2 Jump is to the left of P2 D-pad').toBeLessThan(
+        p2LeftMirrored.x,
+      );
+      await page.getByTestId('p2-mirror-toggle').click();
+      await page.getByTestId('touch-toggle-btn').click();
+
+      // Expand Rules from dock -> RuleRack visible + rack-collapse-dock-btn -> Return to Pad
+      await page.getByTestId('dock-expand-rules-btn').click();
+      await expect(page.getByTestId('rule-rack')).toBeVisible();
+      await expect(page.getByTestId('play-dock')).toBeHidden();
+      await expect(page.getByTestId('rack-collapse-dock-btn')).toBeVisible();
+      await page.getByTestId('rack-collapse-dock-btn').click();
+      await expect(page.getByTestId('play-dock')).toBeVisible();
+      await expect(page.getByTestId('rule-rack')).toBeHidden();
+
+      // 1024x768 2P zero occlusion + screenshot
+      await page.setViewportSize({ width: 1024, height: 768 });
+      await waitFrames(page, 6);
+      await assertLayoutGate(page, 'W4A-Dock-1024x768-2P');
+      await page.screenshot({
+        path: path.join(W4A_SCREENSHOT_DIR, 'w4a-play-dock-1024x768-2p.png'),
+        fullPage: false,
+      });
+
+      // 1280x720 2P zero occlusion
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await waitFrames(page, 6);
+      await assertLayoutGate(page, 'W4A-Dock-1280x720-2P');
+
+      guard.assertClean();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('13. Wave 4A: Simulated Bluetooth Gamepad Press-to-Wake, Auto-Hybrid Hiding, input-popover & Couch UI Nav', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 720 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    const page = await context.newPage();
+    const guard = attachCleanSessionGuard(page);
+
+    await page.addInitScript(() => {
+      const state = {
+        pads: [
+          {
+            id: 'Xbox Wireless Controller (STANDARD GAMEPAD)',
+            index: 0,
+            connected: true,
+            mapping: 'standard',
+            axes: [0, 0, 0, 0],
+            buttons: Array.from({ length: 16 }, () => ({ pressed: false, value: 0 })),
+          },
+        ] as Array<{
+          id: string;
+          index: number;
+          connected: boolean;
+          mapping: string;
+          axes: number[];
+          buttons: Array<{ pressed: boolean; value: number }>;
+        } | null>,
+      };
+      (window as unknown as { __MOCK_GP__: typeof state }).__MOCK_GP__ = state;
+      Object.defineProperty(navigator, 'getGamepads', {
+        configurable: true,
+        value: () => state.pads,
+      });
+    });
+
+    const setPad = async (opts: { axes?: number[]; pressed?: number[] }) => {
+      await page.evaluate((o) => {
+        const st = (window as unknown as {
+          __MOCK_GP__: {
+            pads: Array<{
+              axes: number[];
+              buttons: Array<{ pressed: boolean; value: number }>;
+            } | null>;
+          };
+        }).__MOCK_GP__;
+        const p = st.pads[0]!;
+        p.axes = o.axes ?? [0, 0, 0, 0];
+        for (let i = 0; i < p.buttons.length; i++) {
+          const down = Boolean(o.pressed?.includes(i));
+          p.buttons[i] = { pressed: down, value: down ? 1 : 0 };
+        }
+      }, opts);
+    };
+
+    try {
+      await page.goto('/');
+      await expect(page.getByTestId('studio-board')).toBeVisible();
+      await waitFrames(page, 6);
+
+      // Idle pad is ignored (not awake yet); touch dock remains visible
+      await expect(page.getByTestId('pad-connected-dot')).toBeHidden();
+      await expect(page.getByTestId('play-dock')).toBeVisible();
+
+      // Press A (btn[0]) to wake P1 pad -> pad-connected-dot appears & 1P dock auto-hides!
+      await setPad({ pressed: [0] });
+      await waitFrames(page, 4);
+      await setPad({});
+      await waitFrames(page, 4);
+      await expect(page.getByTestId('pad-connected-dot')).toBeVisible();
+      await expect(page.getByTestId('play-dock')).toBeHidden();
+
+      // Press Y (btn[3]) -> Couch toggleCoop enables 2P -> P1 cluster auto-hidden, P2 cluster visible!
+      await setPad({ pressed: [3] });
+      await waitFrames(page, 4);
+      await setPad({});
+      await waitFrames(page, 4);
+      expect((await getDebugSnapshot(page)).twoPlayer).toBe(true);
+      await expect(page.getByTestId('play-dock')).toBeVisible();
+      await expect(page.locator('.touch-cluster-p1')).toHaveClass(/is-pad-hidden/);
+      await expect(page.locator('.touch-cluster-p2')).not.toHaveClass(/is-pad-hidden/);
+
+      // Open input-popover -> verify live P1 gamepad & P2 touch status pills + capture screenshot
+      await page.getByTestId('touch-toggle-btn').click();
+      await expect(page.getByTestId('input-popover')).toBeVisible();
+      await expect(page.getByTestId('input-status-p1')).toHaveAttribute('data-source', 'gamepad');
+      await expect(page.getByTestId('input-status-p2')).toHaveAttribute('data-source', 'touch');
+      await page.screenshot({
+        path: path.join(W4A_SCREENSHOT_DIR, 'w4a-input-popover-1280x720.png'),
+        fullPage: false,
+      });
+      await page.getByTestId('touch-toggle-btn').click();
+      await expect(page.getByTestId('input-popover')).toBeHidden();
+
+      // Couch R (btn[5]) cycles to next card (Starter 1); L (btn[4]) cycles back to Starter 0
+      await setPad({ pressed: [5] });
+      await waitFrames(page, 4);
+      await setPad({});
+      await waitFrames(page, 4);
+      const nextSnap = await getDebugSnapshot(page);
+      expect(nextSnap.titleId).toBe(1);
+
+      await setPad({ pressed: [4] });
+      await waitFrames(page, 4);
+      await setPad({});
+      await waitFrames(page, 4);
+      expect((await getDebugSnapshot(page)).titleId).toBe(0);
+      expect((await getDebugSnapshot(page)).qrText).toBe(V01_GOLDEN_STARTER_0);
+
+      // Couch Start/+ (btn[9]) restarts stage cleanly
+      await setPad({ axes: [0.9, 0, 0, 0] });
+      await page.waitForTimeout(220);
+      await setPad({});
+      const movedX = (await getDebugSnapshot(page)).players[0]!.x;
+      expect(movedX).toBeGreaterThan(1.4);
+      await setPad({ pressed: [9] });
+      await waitFrames(page, 4);
+      await setPad({});
+      await waitFrames(page, 3);
+      expect((await getDebugSnapshot(page)).players[0]!.x).toBeLessThan(1.5);
+
+      // Win Starter 0 with gamepad right stick -> press A (btn[0]) for Couch Play Again!
+      await setPad({ axes: [1, 0, 0, 0] });
+      try {
+        await expect
+          .poll(async () => (await getDebugSnapshot(page)).status, {
+            timeout: 6500,
+            intervals: [100],
+          })
+          .toBe('won');
+      } finally {
+        await setPad({});
+      }
+      await expect(page.getByTestId('win-overlay')).toBeVisible();
+      await waitFrames(page, 4);
+
+      await setPad({ pressed: [0] });
+      await waitFrames(page, 4);
+      await setPad({});
+      await waitFrames(page, 4);
+      expect((await getDebugSnapshot(page)).status).toBe('playing');
+      await expect(page.getByTestId('win-overlay')).toBeHidden();
+
+      guard.assertClean();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('14. Wave 4A: Smart Stamps (14 x 48px, 0px scroll at 1024x768), GRASS/DIRT, MOVER, PORTAL, Star-Lock Crown & Safe Edit-Reset', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    const guard = attachCleanSessionGuard(page);
+
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+
+    // Enter Edit mode
+    await page.getByTestId('stamp-btn').click();
+    await expect(page.getByTestId('stamp-bar')).toBeVisible();
+    await waitFrames(page, 3);
+
+    // Verify exact 14 palette stamps + 3 utils = 17 buttons, every button >= 48x48px, 0px scroll at 1024x768
+    const paletteBtns = page.locator('.stamp-palette button');
+    expect(await paletteBtns.count(), 'Exact 14 palette stamps').toBe(14);
+    const allStampBarBtns = page.locator('[data-testid="stamp-bar"] button');
+    expect(await allStampBarBtns.count(), '14 stamps + 3 utils = 17 buttons').toBe(17);
+
+    const totalBtns = await allStampBarBtns.count();
+    for (let i = 0; i < totalBtns; i++) {
+      const box = await mustBoundingBox(allStampBarBtns.nth(i), `stamp-bar-btn-${i}`);
+      expect(box.width, `stamp-bar-btn-${i} width >= 48px`).toBeGreaterThanOrEqual(47.9);
+      expect(box.height, `stamp-bar-btn-${i} height >= 48px`).toBeGreaterThanOrEqual(47.9);
+    }
+
+    const paletteScroll = await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>('.stamp-palette');
+      return el ? el.scrollWidth - el.clientWidth : 999;
+    });
+    expect(paletteScroll, '0px horizontal scroll in stamp-palette at 1024x768').toBeLessThanOrEqual(
+      1,
+    );
+
+    const canvasBox = await mustBoundingBox(page.getByTestId('stage-canvas'), 'edit-canvas');
+    const tileSize = Math.min(canvasBox.width / 16, canvasBox.height / 10);
+    const offsetX = Math.floor((canvasBox.width - tileSize * 16) / 2);
+    const offsetY = Math.floor((canvasBox.height - tileSize * 10) / 2);
+    const clickCell = async (gx: number, gy: number) => {
+      await page.getByTestId('stage-canvas').click({
+        position: {
+          x: Math.round(offsetX + (gx + 0.5) * tileSize),
+          y: Math.round(offsetY + (gy + 0.5) * tileSize),
+        },
+      });
+      await waitFrames(page, 2);
+    };
+
+    // 1. GRASS/DIRT auto-pairing & single-row restoration
+    await page.getByTestId('stamp-tile-1').click();
+    await clickCell(3, 4);
+    await clickCell(3, 3);
+    const afterPair = await getDebugSnapshot(page);
+    expect(afterPair.tiles[3 * 16 + 3], 'Top cell (3,3) is GRASS (1)').toBe(1);
+    expect(afterPair.tiles[4 * 16 + 3], 'Under cell (3,4) auto-paired to DIRT (2)').toBe(2);
+
+    await page.getByTestId('stamp-eraser').click();
+    await clickCell(3, 3);
+    const afterRestore = await getDebugSnapshot(page);
+    expect(afterRestore.tiles[4 * 16 + 3], 'Erasing top cell restores (3,4) to GRASS (1)').toBe(1);
+
+    // 2. MOVER H/V in-place tap-flip (TILE.MOVER_H = 4 <-> TILE.MOVER_V = 5)
+    await page.getByTestId('stamp-tile-4').click();
+    await clickCell(6, 3);
+    expect((await getDebugSnapshot(page)).tiles[3 * 16 + 6], 'First tap stamps MOVER_H (4)').toBe(4);
+    await clickCell(6, 3);
+    expect((await getDebugSnapshot(page)).tiles[3 * 16 + 6], 'Second tap flips to MOVER_V (5)').toBe(5);
+
+    // 3. PORTAL A/B alternation (ACTOR.PORTAL_A = 6, ACTOR.PORTAL_B = 7)
+    await page.getByTestId('stamp-actor-6').click();
+    await clickCell(8, 3);
+    await clickCell(9, 3);
+    const portals = await page.evaluate(() =>
+      window.__PAPERBOING__!.getStage().actors.filter((a) => a.kind === 6 || a.kind === 7).map((a) => a.kind),
+    );
+    expect(portals).toContain(6);
+    expect(portals).toContain(7);
+
+    // 4. CROWN Star-Lock tap toggle (ACTOR.CROWN = 4 at Starter 0's (11, 4))
+    await page.getByTestId('stamp-actor-4').click();
+    await clickCell(11, 4);
+    const crownParam = await page.evaluate(
+      () => window.__PAPERBOING__!.getStage().actors.find((a) => a.kind === 4)?.param,
+    );
+    expect(crownParam, 'Tapping existing Crown toggles Star-Lock param=1').toBe(1);
+    await waitFrames(page, 4);
+
+    // Capture 1024x768 Smart Stamps + Star-Locked Crown tethers screenshot
+    await page.screenshot({
+      path: path.join(W4A_SCREENSHOT_DIR, 'w4a-smart-stamps-1024x768.png'),
+      fullPage: false,
+    });
+
+    // 5. Stage-to-Rule Auto-Focus: tap Spring at (2, 7) -> RuleRack focuses SPRING rule (rule 0)
+    await page.getByTestId('rule-chip-2').click();
+    await waitFrames(page, 2);
+    await page.getByTestId('stamp-actor-2').click();
+    await clickCell(2, 7);
+    await expect(page.getByTestId('rule-chip-0')).toHaveClass(/is-selected/);
+
+    // 6. Safe Edit-Reset: clicking reset-btn in Edit mode keeps custom edits intact!
+    const qrBeforeEditReset = (await getDebugSnapshot(page)).qrText;
+    await page.getByTestId('reset-btn').click();
+    await waitFrames(page, 3);
+    expect((await getDebugSnapshot(page)).qrText, 'Safe Edit-Reset must preserve custom stage').toBe(
+      qrBeforeEditReset,
+    );
+
+    // 7. Star-Locked Crown gameplay: enter Play mode, confirm param=1 persists and stage is playable
+    await page.getByTestId('play-btn').click();
+    await waitFrames(page, 4);
+    const crownInPlay = await page.evaluate(
+      () => window.__PAPERBOING__!.getStage().actors.find((a) => a.kind === 4)?.param,
+    );
+    expect(crownInPlay).toBe(1);
+    expect((await getDebugSnapshot(page)).status).toBe('playing');
+
+    guard.assertClean();
+  });
+
+  test('15. Wave 4A: Session-Only 2s-Hold Play-Lock on stamp-btn', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const guard = attachCleanSessionGuard(page);
+
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+
+    const holdStampBtn = async (durationMs: number) => {
+      const stampBtn = page.getByTestId('stamp-btn');
+      const box = await mustBoundingBox(stampBtn, 'stamp-btn-hold');
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.waitForTimeout(durationMs);
+      await page.mouse.up();
+      await waitFrames(page, 4);
+    };
+
+    // Hold 2.15s to engage Play-Lock
+    await holdStampBtn(2150);
+    await expect(page.getByTestId('stamp-btn')).toHaveClass(/is-play-locked/);
+    await expect(page.getByTestId('rule-rack-hint')).toBeHidden();
+
+    // Capture Play-Lock engaged screenshot
+    await page.screenshot({
+      path: path.join(W4A_SCREENSHOT_DIR, 'w4a-play-lock-1280x720.png'),
+      fullPage: false,
+    });
+
+    // Tapping stamp-btn while locked stays in Play mode (stamp-bar hidden)
+    await page.getByTestId('stamp-btn').click();
+    await expect(page.getByTestId('stamp-bar')).toBeHidden();
+
+    // RuleRack edit buttons are disabled while locked and rule-picker stays hidden
+    await expect(page.getByTestId('rule-slot-action')).toBeDisabled();
+    await expect(page.getByTestId('rule-add-btn')).toBeDisabled();
+    await page.getByTestId('rule-slot-action').click({ force: true });
+    await expect(page.getByTestId('rule-picker')).toBeHidden();
+
+    // CardBoxModal disables & visually hides Save & Import while locked
+    await page.getByTestId('card-box-btn').click();
+    await expect(page.getByTestId('card-box-modal')).toBeVisible();
+    await expect(page.getByTestId('card-box-save-btn')).toBeDisabled();
+    await expect(page.getByTestId('card-box-save-btn')).toBeHidden();
+    await expect(page.getByTestId('card-box-import-btn')).toBeHidden();
+    await expect(page.getByTestId('card-box-import-input')).toBeDisabled();
+    await page.getByTestId('card-box-close-btn').click();
+
+    // Hold 2.15s to unlock -> tap stamp-btn enters Edit mode cleanly
+    await holdStampBtn(2150);
+    await expect(page.getByTestId('stamp-btn')).not.toHaveClass(/is-play-locked/);
+    await page.getByTestId('stamp-btn').click();
+    await expect(page.getByTestId('stamp-bar')).toBeVisible();
+
+    guard.assertClean();
+  });
+
+  test('16. Wave 4A: Crayon-Front B&W Print Toggle, PNG Export, 64-Combo Titles, Print Tips & .paperboing.json Deck Backup', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const guard = attachCleanSessionGuard(page);
+
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+
+    // Open QrModal -> verify qr-print-tips, 64-combo title cycling, and Crayon B&W mode
+    await page.getByTestId('qr-btn').click();
+    await expect(page.getByTestId('qr-modal')).toBeVisible();
+    await expect(page.getByTestId('qr-print-tips')).toBeVisible();
+
+    // Pick icon 1 (Chili) + title 0 (Bouncy) -> off-diagonal 64-combo title "Bouncy Chili"
+    await page.getByTestId('card-icon-1').click();
+    await waitFrames(page, 2);
+    const comboTitle = ((await page.getByTestId('card-title-cycle').textContent()) ?? '').trim();
+    expect(comboTitle).toBe('Bouncy Chili');
+
+    // Toggle Crayon B&W mode
+    await page.getByTestId('qr-ink-crayon').click();
+    await expect(page.getByTestId('qr-ink-crayon')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('.qr-card-pair')).toHaveAttribute('data-ink-mode', 'crayon');
+    await waitFrames(page, 4);
+
+    // Capture Crayon B&W QR Modal screenshot
+    await page.screenshot({
+      path: path.join(W4A_SCREENSHOT_DIR, 'w4a-crayon-qr-1280x720.png'),
+      fullPage: false,
+    });
+
+    // Verify Back QR plate remains pure #000000 on #FFFFFF with crispEdges
+    const qrSvgHtml = await page.getByTestId('qr-svg-container').innerHTML();
+    expect(qrSvgHtml).toContain('fill="#000000"');
+    expect(qrSvgHtml).toContain('fill="#FFFFFF"');
+    expect(qrSvgHtml).toContain('shape-rendering="crispEdges"');
+
+    // Save PNG in Crayon mode -> valid PNG magic bytes
+    const [pngDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('qr-save-png-btn').click(),
+    ]);
+    const pngPath = await pngDownload.path();
+    const pngBuf = fs.readFileSync(pngPath!);
+    expect([pngBuf[0], pngBuf[1], pngBuf[2], pngBuf[3]]).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+    await page.getByTestId('qr-close-btn').click();
+
+    // Save 2 cards to CardBoxModal (including our customized "Bouncy Chili" 64-combo card)
+    await page.getByTestId('card-box-btn').click();
+    await page.getByTestId('card-box-save-btn').click();
+    await page.getByTestId('card-box-close-btn').click();
+
+    await page.getByTestId('starter-1').click();
+    await waitFrames(page, 3);
+    await page.getByTestId('card-box-btn').click();
+    await page.getByTestId('card-box-save-btn').click();
+    await expect(page.locator('[data-testid^="card-box-item-"]')).toHaveCount(2);
+    await waitFrames(page, 3);
+
+    // Capture CardBoxModal Export/Import + 64-combo title screenshot
+    await page.screenshot({
+      path: path.join(W4A_SCREENSHOT_DIR, 'w4a-cardbox-backup-1280x720.png'),
+      fullPage: false,
+    });
+
+    // Export .paperboing.json deck
+    const [deckDownload] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('card-box-export-btn').click(),
+    ]);
+    expect(deckDownload.suggestedFilename()).toBe('paperboing-deck.paperboing.json');
+    const deckPath = await deckDownload.path();
+    const deckJson = fs.readFileSync(deckPath!, 'utf8');
+    const parsedDeck = JSON.parse(deckJson) as { format: string; version: number; cards: string[] };
+    expect(parsedDeck.format).toBe('paperboing-deck');
+    expect(parsedDeck.version).toBe(1);
+    expect(parsedDeck.cards.length).toBe(2);
+
+    // Delete both cards, then re-import exported .paperboing.json
+    await page.locator('[data-testid^="card-box-del-"]').first().click();
+    await page.locator('[data-testid^="card-box-del-"]').first().click();
+    await expect(page.getByTestId('card-box-empty')).toBeVisible();
+
+    await page.getByTestId('card-box-import-input').setInputFiles({
+      name: 'paperboing-deck.paperboing.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(deckJson, 'utf8'),
+    });
+
+    await expect(page.getByTestId('card-box-status-toast')).toBeVisible();
+    await expect(page.locator('[data-testid^="card-box-item-"]')).toHaveCount(2);
+    await expect(page.getByTestId('card-box-badge')).toHaveText('2');
+
+    await page.getByTestId('card-box-close-btn').click();
+    guard.assertClean();
+  });
+
+  test('17. Wave 4A: 2P Buddy Warp (KeyE) & Downward Head-Landing BUDDY in-browser', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const guard = attachCleanSessionGuard(page);
+
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    // Starter 0 with 2P enabled: P1 at (1,7), P2 at (0,7), Spring at (2,7), has FROG+BUDDY->BOING
+    await page.getByTestId('coop-btn').click();
+    await waitFrames(page, 6);
+
+    // 1. Walk P1 horizontally LEFT into P2 at (0,7) -> flat side-bump must NOT falsely trigger BUDDY boing!
+    await page.keyboard.down('KeyA');
+    await page.waitForTimeout(220);
+    await page.keyboard.up('KeyA');
+    await waitFrames(page, 2);
+    const afterSideBump = await getDebugSnapshot(page);
+    expect(
+      afterSideBump.players[0]!.vy,
+      'Horizontal side-bump into P2 must NOT launch P1 upward',
+    ).toBeGreaterThanOrEqual(-0.5);
+
+    // 2. Move P2 right onto right island via Spring (far > 2 tiles from P1, without winning), then press KeyE (P1 INPUT.ACTION) -> Buddy Warp!
+    await page.getByTestId('reset-btn').click();
+    await waitFrames(page, 4);
+    await page.keyboard.down('ArrowRight');
+    await page.waitForTimeout(550);
+    await page.keyboard.up('ArrowRight');
+    await expect
+      .poll(
+        async () => {
+          const snap = await getDebugSnapshot(page);
+          const p0 = snap.players[0]!;
+          const p1 = snap.players[1]!;
+          return snap.status === 'playing' && p1.grounded && Math.hypot(p0.x - p1.x, p0.y - p1.y) > 2.1;
+        },
+        { timeout: 3500, intervals: [60] },
+      )
+      .toBe(true);
+
+    await page.keyboard.down('KeyE');
+    await waitFrames(page, 4);
+    await page.keyboard.up('KeyE');
+    await waitFrames(page, 3);
+
+    const afterWarp = await getDebugSnapshot(page);
+    const distAfter = Math.hypot(
+      afterWarp.players[0]!.x - afterWarp.players[1]!.x,
+      afterWarp.players[0]!.y - afterWarp.players[1]!.y,
+    );
+    expect(distAfter, 'Buddy Warp must teleport P1 close to P2').toBeLessThan(2.0);
+
+    guard.assertClean();
   });
 });

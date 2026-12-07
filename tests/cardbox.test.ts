@@ -13,12 +13,15 @@ import {
   createCardBox,
   deleteCard,
   duplicateCard,
+  exportDeckJson,
   getCard,
   hasQrText,
+  importDeckJson,
   listCards,
   restoreCard,
   saveCard,
   saveQrText,
+  type DeckExportV1,
   type SavedCard,
   type StorageLike,
 } from '../src/storage/cardBox';
@@ -647,6 +650,8 @@ describe('Offline Card Box Storage (src/storage/cardBox.ts)', () => {
     expect(typeof duplicateCard).toBe('function');
     expect(typeof deleteCard).toBe('function');
     expect(typeof restoreCard).toBe('function');
+    expect(typeof exportDeckJson).toBe('function');
+    expect(typeof importDeckJson).toBe('function');
 
     const initialCount = listCards().length;
     const stage = makeStageWithSeed(42424, 0);
@@ -673,5 +678,137 @@ describe('Offline Card Box Storage (src/storage/cardBox.ts)', () => {
       expect(deleteCard(saved.value.id).ok).toBe(true);
     }
     expect(listCards().length).toBe(initialCount);
+  });
+
+  it('exportDeckJson and importDeckJson round-trip paperboing-deck v1 with zero PII, dedupe, 36-card cap, and atomic quota rollback', () => {
+    const srcStorage = makeMemoryStorage();
+    const srcBox = createCardBox(srcStorage);
+    const s0 = makeStageWithSeed(101, 0);
+    const s1 = makeStageWithSeed(102, 1);
+    const s2 = makeStageWithSeed(103, 2);
+    srcBox.saveCard(s0, 'created');
+    srcBox.saveCard(s1, 'scanned');
+    srcBox.saveCard(s2, 'remixed');
+
+    const exported = srcBox.exportDeckJson();
+    const uuidRe = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+    const isoDateRe = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+    expect(uuidRe.test(exported)).toBe(false);
+    expect(isoDateRe.test(exported)).toBe(false);
+
+    const parsedExport = JSON.parse(exported) as DeckExportV1;
+    expect(Object.keys(parsedExport).sort()).toEqual(['cards', 'format', 'version']);
+    expect(parsedExport.format).toBe('paperboing-deck');
+    expect(parsedExport.version).toBe(1);
+    expect(parsedExport.cards).toEqual([
+      encodeOrThrow(s2),
+      encodeOrThrow(s1),
+      encodeOrThrow(s0),
+    ]);
+
+    // Error handling: corrupt JSON, > 256KB payload, wrong format/version/cards
+    const dstStorage = makeMemoryStorage();
+    const dstBox = createCardBox(dstStorage);
+    expect(dstBox.importDeckJson('{bad-json')).toEqual({ ok: false, code: 'INVALID_JSON' });
+    expect(dstBox.importDeckJson(' '.repeat(256 * 1024 + 5))).toEqual({
+      ok: false,
+      code: 'INVALID_JSON',
+    });
+    expect(
+      dstBox.importDeckJson(JSON.stringify({ format: 'other-app', version: 1, cards: [] })),
+    ).toEqual({ ok: false, code: 'INVALID_FORMAT' });
+    expect(
+      dstBox.importDeckJson(JSON.stringify({ format: 'paperboing-deck', version: 2, cards: [] })),
+    ).toEqual({ ok: false, code: 'INVALID_FORMAT' });
+    expect(
+      dstBox.importDeckJson(JSON.stringify({ format: 'paperboing-deck', version: 1, cards: 'nope' })),
+    ).toEqual({ ok: false, code: 'INVALID_FORMAT' });
+
+    // Pre-populate dstBox with s0 so we test existing-deck dedupe + intra-batch dedupe + invalid filtering
+    const existing = dstBox.saveCard(s0, 'created');
+    expect(existing.ok).toBe(true);
+
+    const mixedPayload = JSON.stringify({
+      format: 'paperboing-deck',
+      version: 1,
+      cards: [
+        encodeOrThrow(s0), // already in dstBox -> skippedDuplicate
+        encodeOrThrow(s1), // new -> added
+        encodeOrThrow(s1), // intra-batch duplicate -> skippedDuplicate
+        'PB1:CORRUPT_CRC', // invalid -> skippedInvalid
+        'https://example.com', // invalid -> skippedInvalid
+        12345, // invalid -> skippedInvalid
+        encodeOrThrow(s2), // new -> added
+      ],
+    });
+    const imp = dstBox.importDeckJson(mixedPayload);
+    expect(imp).toEqual({
+      ok: true,
+      value: {
+        added: 2,
+        skippedDuplicate: 2,
+        skippedInvalid: 3,
+        skippedFull: 0,
+        total: 3,
+        persisted: true,
+      },
+    });
+    expect(dstBox.count()).toBe(3);
+    // Existing card s0 was NOT overwritten (still 'created' with id card-1)
+    expect(dstBox.listCards().find((c) => c.qrText === encodeOrThrow(s0))?.source).toBe('created');
+    expect(dstBox.listCards().find((c) => c.qrText === encodeOrThrow(s1))?.source).toBe('scanned');
+
+    // Merge up to MAX_CARDS (36): fill 34 existing, import 5 new -> adds 2, skips 3 full
+    const capBox = createCardBox(makeMemoryStorage());
+    for (let i = 0; i < CARD_BOX_LIMITS.MAX_CARDS - 2; i += 1) {
+      expect(capBox.saveCard(makeStageWithSeed(3000 + i, i % 3)).ok).toBe(true);
+    }
+    const overflowDeck = JSON.stringify({
+      format: 'paperboing-deck',
+      version: 1,
+      cards: Array.from({ length: 5 }, (_, i) => encodeOrThrow(makeStageWithSeed(4000 + i, i % 3))),
+    });
+    const capRes = capBox.importDeckJson(overflowDeck);
+    expect(capRes).toEqual({
+      ok: true,
+      value: {
+        added: 2,
+        skippedDuplicate: 0,
+        skippedInvalid: 0,
+        skippedFull: 3,
+        total: CARD_BOX_LIMITS.MAX_CARDS,
+        persisted: true,
+      },
+    });
+    expect(capBox.count()).toBe(CARD_BOX_LIMITS.MAX_CARDS);
+
+    // Atomic QUOTA_EXCEEDED rollback during importDeckJson
+    let failWrites = false;
+    const backing = makeMemoryStorage();
+    const quotaStorage: StorageLike = {
+      getItem: (k) => backing.getItem(k),
+      removeItem: (k) => backing.removeItem(k),
+      setItem(k, v) {
+        if (failWrites) {
+          throw Object.assign(new Error('Quota exceeded'), { name: 'QuotaExceededError' });
+        }
+        backing.setItem(k, v);
+      },
+    };
+    const qBox = createCardBox(quotaStorage);
+    expect(qBox.saveCard(s0, 'created').ok).toBe(true);
+    failWrites = true;
+    expect(qBox.importDeckJson(exported)).toEqual({ ok: false, code: 'QUOTA_EXCEEDED' });
+    expect(qBox.count()).toBe(1);
+    expect(qBox.listCards().map((c) => c.id)).toEqual(['card-1']);
+
+    // Once quota clears, nextSeq was rolled back cleanly -> next saved card is card-2
+    failWrites = false;
+    const afterRollback = qBox.saveCard(s1, 'created');
+    expect(afterRollback.ok).toBe(true);
+    if (afterRollback.ok) {
+      expect(afterRollback.value.id).toBe('card-2');
+      expect(afterRollback.value.seq).toBe(2);
+    }
   });
 });

@@ -47,7 +47,13 @@ export type UiIconName =
   | 'fold'
   | 'pack'
   | 'arrowDown'
-  | 'rotateTablet';
+  | 'rotateTablet'
+  | 'lock'
+  | 'crayon'
+  | 'palette'
+  | 'scale100'
+  | 'touchHand'
+  | 'keyboard';
 
 function svg(body: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
@@ -713,6 +719,51 @@ const UI_ICON_SVGS: Record<UiIconName, string> = {
     <path d="M35 14C39.5 17.5 41 24 38.5 30.5" stroke="#30C567" stroke-width="3.2"/>
     <path d="M34.5 27.5L38.2 31.8L42.5 28" stroke="#30C567" stroke-width="3"/>
     <path d="M36 9.5L37 11.7L39.2 12.7L37 13.7L36 15.9L35 13.7L32.8 12.7L35 11.7Z" fill="#FFD23F"/>
+  `),
+
+  // Session Play-Lock padlock
+  lock: svg(`
+    <path d="M16 21V15.5C16 11.1 19.6 7.5 24 7.5C28.4 7.5 32 11.1 32 15.5V21" stroke="currentColor" stroke-width="3.6"/>
+    <rect x="11" y="20.5" width="26" height="19.5" rx="5.5" fill="currentColor" stroke="currentColor" stroke-width="2.4"/>
+    <circle cx="24" cy="28.5" r="2.6" fill="#FFFDF6"/>
+    <path d="M24 30.5V34.5" stroke="#FFFDF6" stroke-width="2.6"/>
+  `),
+
+  // Crayon B&W coloring-page print icon
+  crayon: svg(`
+    <path d="M11 37L14.5 27.5L31.5 10.5C33.1 8.9 35.7 8.9 37.3 10.5L37.5 10.7C39.1 12.3 39.1 14.9 37.5 16.5L20.5 33.5L11 37Z" stroke="currentColor" stroke-width="3.2"/>
+    <path d="M15 27L21 33M26.5 15.5L32.5 21.5M20.5 21.5L26.5 27.5" stroke="currentColor" stroke-width="2.6"/>
+  `),
+
+  // Color print artist palette icon
+  palette: svg(`
+    <path d="M24 8.5C14.8 8.5 8 15 8 23.6C8 31.8 14.4 38.5 22.8 38.5C25.5 38.5 27.2 36.8 27.2 34.8C27.2 33.6 26.6 32.6 26.6 31.5C26.6 30.1 27.8 29 29.4 29H32.5C36.8 29 40 26.1 40 21.8C40 14.2 32.8 8.5 24 8.5Z" stroke="currentColor" stroke-width="3.1"/>
+    <circle cx="16" cy="21" r="2.4" fill="currentColor"/>
+    <circle cx="22" cy="15.5" r="2.4" fill="currentColor"/>
+    <circle cx="30" cy="16.5" r="2.4" fill="currentColor"/>
+    <circle cx="33.5" cy="22.5" r="2.2" fill="currentColor"/>
+  `),
+
+  // 100% true-scale card ruler icon
+  scale100: svg(`
+    <rect x="8.5" y="10.5" width="31" height="27" rx="4.5" stroke="currentColor" stroke-width="3"/>
+    <path d="M14.5 10.5V16M20.5 10.5V14.5M26.5 10.5V16M32.5 10.5V14.5" stroke="currentColor" stroke-width="2.6"/>
+    <path d="M15 29L33 20M15 24V29H20M28 20H33V25" stroke="currentColor" stroke-width="2.8"/>
+  `),
+
+  // Touch hand status icon for Input Popover
+  touchHand: svg(`
+    <path d="M16.5 13C18.5 10.8 21.1 9.5 24 9.5C26.9 9.5 29.5 10.8 31.5 13" stroke="currentColor" stroke-width="2.8"/>
+    <path d="M21 27V15.5C21 13.8 22.3 12.5 24 12.5C25.7 12.5 27 13.8 27 15.5V23.5" stroke="currentColor" stroke-width="3"/>
+    <path d="M27 22.5C27 21.1 28.1 20 29.5 20C30.9 20 32 21.1 32 22.5V24.5C32 23.1 33.1 22 34.5 22C35.9 22 37 23.1 37 24.5V30.5C37 35.5 33 39.5 27.5 39.5H23C19 39.5 16.2 37.2 14.5 33.6L12 28.4C11.3 26.9 12 25.1 13.5 24.5C14.9 23.9 16.5 24.6 17.2 26L19 29.5" stroke="currentColor" stroke-width="3"/>
+  `),
+
+  // Keyboard status icon for Input Popover
+  keyboard: svg(`
+    <rect x="6.5" y="13.5" width="35" height="21" rx="5" stroke="currentColor" stroke-width="3"/>
+    <path d="M12.5 20H15.5M19.5 20H22.5M26.5 20H29.5M33.5 20H35.5" stroke="currentColor" stroke-width="3"/>
+    <path d="M12.5 25H15.5M19.5 25H22.5M26.5 25H29.5M33.5 25H35.5" stroke="currentColor" stroke-width="3"/>
+    <path d="M16 30H32" stroke="currentColor" stroke-width="3"/>
   `),
 };
 

@@ -14,7 +14,7 @@ import { createSim } from '../core/physics';
 import { STARTER_PACK, getStarterPackStage } from '../core/presets';
 import type { Lang, StageData } from '../core/types';
 import { toySynth } from '../audio/synth';
-import { t, type StringKey } from '../i18n/strings';
+import { formatCardTitle, t } from '../i18n/strings';
 import {
   CARD_BOX_LIMITS,
   type CardBoxStore,
@@ -58,6 +58,9 @@ export class CardBoxModal {
 
   private undoEntry: { card: SavedCard; index: number } | null = null;
   private undoToastTimer: number | null = null;
+  private statusToast: { kind: 'ok' | 'error'; text: string } | null = null;
+  private statusToastTimer: number | null = null;
+  private locked = false;
 
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
 
@@ -104,11 +107,26 @@ export class CardBoxModal {
     }
   }
 
+  public setLocked(locked: boolean): void {
+    const next = Boolean(locked);
+    if (this.locked === next) return;
+    this.locked = next;
+    if (next) {
+      this.clearUndoTimer();
+      this.undoEntry = null;
+    }
+    if (this.isOpen()) {
+      this.renderModal();
+    }
+  }
+
   public close(silent = false): void {
     this.clearSaveFlashTimer();
     this.clearStarterSaveTimer();
     this.clearUndoTimer();
+    this.clearStatusToastTimer();
     this.undoEntry = null;
+    this.statusToast = null;
     if (this.backdropEl) {
       this.backdropEl.remove();
       this.backdropEl = null;
@@ -137,6 +155,25 @@ export class CardBoxModal {
       window.clearTimeout(this.undoToastTimer);
       this.undoToastTimer = null;
     }
+  }
+
+  private clearStatusToastTimer(): void {
+    if (this.statusToastTimer !== null) {
+      window.clearTimeout(this.statusToastTimer);
+      this.statusToastTimer = null;
+    }
+  }
+
+  private showStatusToast(kind: 'ok' | 'error', text: string): void {
+    this.clearUndoTimer();
+    this.undoEntry = null;
+    this.clearStatusToastTimer();
+    this.statusToast = { kind, text };
+    this.statusToastTimer = window.setTimeout(() => {
+      this.statusToastTimer = null;
+      this.statusToast = null;
+      if (this.isOpen()) this.renderModal();
+    }, 4000);
   }
 
   private pruneSelection(): void {
@@ -168,6 +205,7 @@ export class CardBoxModal {
     const modal = document.createElement('div');
     modal.className = 'cardbox-modal';
     modal.dataset.testid = 'card-box-modal';
+    modal.dataset.locked = String(this.locked);
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
 
@@ -227,7 +265,9 @@ export class CardBoxModal {
       saveBtn.type = 'button';
       saveBtn.className = 'toy-btn toy-btn-emerald cardbox-save-btn';
       saveBtn.dataset.testid = 'card-box-save-btn';
-      saveBtn.disabled = !this.currentStage || cards.length >= CARD_BOX_LIMITS.MAX_CARDS;
+      saveBtn.disabled =
+        this.locked || !this.currentStage || cards.length >= CARD_BOX_LIMITS.MAX_CARDS;
+      saveBtn.hidden = this.locked;
       saveBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg(this.justSaved ? 'checkOk' : 'save')}</span><span class="btn-label">${t(this.lang, this.justSaved ? 'savedOk' : 'saveCard')}</span>`;
       saveBtn.addEventListener('click', () => this.handleSaveCurrentStage());
       headerActions.append(saveBtn);
@@ -295,6 +335,44 @@ export class CardBoxModal {
 
     selGroup.append(selCount, selectAllBtn);
 
+    const deckActions = document.createElement('div');
+    deckActions.className = 'cardbox-deck-actions';
+
+    if (savedActive) {
+      const exportBtn = document.createElement('button');
+      exportBtn.type = 'button';
+      exportBtn.className = 'toy-btn toy-btn-cream cardbox-deck-btn cardbox-export-btn';
+      exportBtn.dataset.testid = 'card-box-export-btn';
+      exportBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('download')}</span><span class="btn-label">${t(this.lang, 'exportDeck')}</span>`;
+      exportBtn.addEventListener('click', () => this.handleExportDeck());
+      deckActions.append(exportBtn);
+
+      const importLabel = document.createElement('label');
+      importLabel.className = `toy-btn toy-btn-cream cardbox-deck-btn cardbox-import-label ${this.locked ? 'is-disabled' : ''}`;
+      importLabel.dataset.testid = 'card-box-import-btn';
+      importLabel.hidden = this.locked;
+      if (this.locked) {
+        importLabel.setAttribute('aria-disabled', 'true');
+      }
+
+      const importInput = document.createElement('input');
+      importInput.type = 'file';
+      importInput.accept = '.paperboing,.json,application/json';
+      importInput.className = 'qr-file-input';
+      importInput.dataset.testid = 'card-box-import-input';
+      importInput.disabled = this.locked;
+      importInput.addEventListener('change', () => {
+        const file = importInput.files?.[0];
+        importInput.value = '';
+        if (!file || this.locked) return;
+        void this.handleImportDeckFile(file);
+      });
+
+      importLabel.innerHTML = `<span class="btn-icon">${getUiIconSvg('upload')}</span><span class="btn-label">${t(this.lang, 'importDeck')}</span>`;
+      importLabel.append(importInput);
+      deckActions.append(importLabel);
+    }
+
     const printDeckBtn = document.createElement('button');
     printDeckBtn.type = 'button';
     printDeckBtn.className = 'toy-btn toy-btn-cobalt cardbox-print-btn';
@@ -309,7 +387,8 @@ export class CardBoxModal {
       }
     });
 
-    deckBar.append(selGroup, printDeckBtn);
+    deckActions.append(printDeckBtn);
+    deckBar.append(selGroup, deckActions);
 
     // --- RECESSED SCROLL BODY: Saved Cards OR 8-Level Starter Pack ---
     const body = document.createElement('div');
@@ -332,6 +411,8 @@ export class CardBoxModal {
         const emptyCta = document.createElement('button');
         emptyCta.type = 'button';
         emptyCta.className = 'toy-btn toy-btn-emerald cardbox-empty-cta';
+        emptyCta.disabled = this.locked || !this.currentStage;
+        emptyCta.hidden = this.locked;
         emptyCta.innerHTML = `<span class="btn-icon">${getUiIconSvg('save')}</span><span class="btn-label">${t(this.lang, 'saveCard')}</span>`;
         emptyCta.addEventListener('click', () => this.handleSaveCurrentStage());
 
@@ -362,7 +443,7 @@ export class CardBoxModal {
     modal.append(header, deckBar, body);
 
     // --- DELETE-WITH-UNDO TOAST (pinned bottom inside modal) ---
-    if (this.undoEntry && savedActive) {
+    if (this.undoEntry && savedActive && !this.locked) {
       const toast = document.createElement('div');
       toast.className = 'cardbox-undo-toast';
       toast.dataset.testid = 'card-box-undo-toast';
@@ -380,6 +461,15 @@ export class CardBoxModal {
 
       toast.append(toastLabel, undoBtn);
       modal.append(toast);
+    } else if (this.statusToast && savedActive) {
+      const statusEl = document.createElement('div');
+      statusEl.className = `cardbox-status-toast ${this.statusToast.kind === 'ok' ? 'is-ok' : 'is-error'}`;
+      statusEl.dataset.testid = 'card-box-status-toast';
+      statusEl.dataset.status = this.statusToast.kind;
+      statusEl.setAttribute('role', 'status');
+      const iconName = this.statusToast.kind === 'ok' ? 'checkOk' : 'frogCurious';
+      statusEl.innerHTML = `<span class="qr-hint-ic cardbox-status-ic">${getUiIconSvg(iconName)}</span><span class="cardbox-status-text">${this.statusToast.text}</span>`;
+      modal.append(statusEl);
     }
 
     backdrop.append(modal);
@@ -437,7 +527,7 @@ export class CardBoxModal {
     // Closed-enum stage title
     const title = document.createElement('div');
     title.className = 'cardbox-item-title';
-    title.textContent = t(this.lang, `starter_${card.titleId}` as StringKey);
+    title.textContent = formatCardTitle(this.lang, card.iconId, card.titleId);
 
     // 3-icon primary rule strip
     const rulesRow = this.buildRuleStrip(stage);
@@ -461,10 +551,13 @@ export class CardBoxModal {
     dupBtn.type = 'button';
     dupBtn.className = 'toy-btn toy-btn-cream cardbox-act-icon-btn';
     dupBtn.dataset.testid = `card-box-dup-${card.id}`;
+    dupBtn.disabled = this.locked;
+    dupBtn.hidden = this.locked;
     dupBtn.title = t(this.lang, 'duplicate');
     dupBtn.setAttribute('aria-label', t(this.lang, 'duplicate'));
     dupBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('copy')}</span>`;
     dupBtn.addEventListener('click', () => {
+      if (this.locked) return;
       const res = this.store.duplicateCard(card.id);
       if (res.ok) {
         toySynth.play('uiPop');
@@ -479,14 +572,19 @@ export class CardBoxModal {
     delBtn.type = 'button';
     delBtn.className = 'toy-btn toy-btn-cream cardbox-act-icon-btn cardbox-del-btn';
     delBtn.dataset.testid = `card-box-del-${card.id}`;
+    delBtn.disabled = this.locked;
+    delBtn.hidden = this.locked;
     delBtn.title = t(this.lang, 'deleteRule');
     delBtn.setAttribute('aria-label', t(this.lang, 'deleteRule'));
     delBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('trash')}</span>`;
     delBtn.addEventListener('click', () => {
+      if (this.locked) return;
       const res = this.store.deleteCard(card.id);
       if (res.ok) {
         toySynth.play('uiPop');
         this.selectedSavedIds.delete(card.id);
+        this.clearStatusToastTimer();
+        this.statusToast = null;
         this.undoEntry = { card: res.value.deleted, index: res.value.index };
         this.clearUndoTimer();
         this.undoToastTimer = window.setTimeout(() => {
@@ -567,7 +665,7 @@ export class CardBoxModal {
     title.className = 'cardbox-item-title cardbox-item-title-with-ic';
     title.innerHTML = `
       <span class="cardbox-title-emblem" style="background:${iconBg}">${getCardIconSvg(stage.iconId)}</span>
-      <span class="cardbox-title-text">${t(this.lang, `starter_${stage.titleId}` as StringKey)}</span>
+      <span class="cardbox-title-text">${formatCardTitle(this.lang, stage.iconId, stage.titleId)}</span>
     `;
 
     // 3-icon primary rule strip
@@ -604,11 +702,13 @@ export class CardBoxModal {
     saveBtn.type = 'button';
     saveBtn.className = 'toy-btn toy-btn-cream cardbox-act-icon-btn';
     saveBtn.dataset.testid = `starter-pack-save-${index}`;
-    saveBtn.disabled = savedCount >= CARD_BOX_LIMITS.MAX_CARDS;
+    saveBtn.disabled = this.locked || savedCount >= CARD_BOX_LIMITS.MAX_CARDS;
+    saveBtn.hidden = this.locked;
     saveBtn.title = t(this.lang, 'saveToBox');
     saveBtn.setAttribute('aria-label', t(this.lang, 'saveToBox'));
     saveBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg(isJustSaved ? 'checkOk' : 'save')}</span>`;
     saveBtn.addEventListener('click', () => {
+      if (this.locked) return;
       const res = this.store.saveCard(stage, 'created');
       if (res.ok) {
         toySynth.play('scanOk');
@@ -650,7 +750,7 @@ export class CardBoxModal {
   }
 
   private handleSaveCurrentStage(): void {
-    if (!this.currentStage) return;
+    if (this.locked || !this.currentStage) return;
     const res = this.store.saveCard(this.currentStage, 'created');
     if (res.ok) {
       toySynth.play('scanOk');
@@ -668,8 +768,103 @@ export class CardBoxModal {
     }
   }
 
+  private handleExportDeck(): void {
+    try {
+      const json = this.store.exportDeckJson();
+      const filename = 'paperboing-deck.paperboing.json';
+      const triggerAnchor = (href: string): void => {
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = filename;
+        a.rel = 'noopener';
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      };
+
+      if (
+        typeof Blob !== 'undefined' &&
+        typeof URL !== 'undefined' &&
+        typeof URL.createObjectURL === 'function'
+      ) {
+        const blob = new Blob([json], { type: 'application/json' });
+        const objectUrl = URL.createObjectURL(blob);
+        triggerAnchor(objectUrl);
+        if (typeof URL.revokeObjectURL === 'function') {
+          window.setTimeout(() => {
+            try {
+              URL.revokeObjectURL(objectUrl);
+            } catch {
+              // Ignore revoke errors
+            }
+          }, 2000);
+        }
+      } else {
+        triggerAnchor(`data:application/json;charset=utf-8,${encodeURIComponent(json)}`);
+      }
+      toySynth.play('cardFlip');
+    } catch {
+      toySynth.play('scanErr');
+    }
+  }
+
+  private async handleImportDeckFile(file: File): Promise<void> {
+    if (this.locked) return;
+    if (file.size > 256 * 1024) {
+      toySynth.play('scanErr');
+      this.showStatusToast('error', t(this.lang, 'deckImportErr'));
+      if (this.isOpen()) this.renderModal();
+      return;
+    }
+
+    let rawText = '';
+    try {
+      if (typeof file.text === 'function') {
+        rawText = await file.text();
+      } else {
+        rawText = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+          reader.onerror = () => reject(new Error('READ_FAILED'));
+          reader.readAsText(file);
+        });
+      }
+    } catch {
+      toySynth.play('scanErr');
+      this.showStatusToast('error', t(this.lang, 'deckImportErr'));
+      if (this.isOpen()) this.renderModal();
+      return;
+    }
+
+    const res = this.store.importDeckJson(rawText);
+    if (!res.ok) {
+      toySynth.play('scanErr');
+      this.showStatusToast('error', t(this.lang, 'deckImportErr'));
+      if (this.isOpen()) this.renderModal();
+      return;
+    }
+
+    const { added, skippedInvalid, skippedDuplicate, skippedFull } = res.value;
+    if (added > 0) {
+      toySynth.play('scanOk');
+      this.showStatusToast('ok', `${t(this.lang, 'deckImported')} (+${added})`);
+      this.callbacks.onDeckChanged();
+    } else if (skippedInvalid > 0 && skippedDuplicate === 0 && skippedFull === 0) {
+      toySynth.play('scanErr');
+      this.showStatusToast('error', t(this.lang, 'deckImportErr'));
+    } else {
+      toySynth.play('scanOk');
+      this.showStatusToast('ok', t(this.lang, 'deckImported'));
+    }
+
+    if (this.isOpen()) {
+      this.renderModal();
+    }
+  }
+
   private handleRestoreDeleted(): void {
-    if (!this.undoEntry) return;
+    if (this.locked || !this.undoEntry) return;
     const { card, index } = this.undoEntry;
     const res = this.store.restoreCard(card, index);
     if (res.ok) {

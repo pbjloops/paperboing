@@ -32,6 +32,7 @@ export interface RuleRackCallbacks {
   onUpdateRule: (index: number, next: Rule) => void;
   onAddRule: (rule: Rule) => void;
   onDeleteRule: (index: number) => void;
+  onCollapseToDock?: () => void;
 }
 
 export class RuleRack {
@@ -46,6 +47,8 @@ export class RuleRack {
   private chipButtons: HTMLButtonElement[] = [];
   private lastGlowMask = 0;
   private lastActiveSlotGlow = false;
+  private locked = false;
+  private showDockCollapse = false;
 
   private readonly onDocPointerDownBound: (e: PointerEvent) => void;
   private readonly onDocKeyDownBound: (e: KeyboardEvent) => void;
@@ -105,6 +108,44 @@ export class RuleRack {
     this.render();
     if (this.openSlot) {
       this.renderPicker();
+    }
+  }
+
+  public setLocked(locked: boolean): void {
+    const next = Boolean(locked);
+    if (next) {
+      this.closePicker();
+    }
+    this.locked = next;
+    this.host.classList.toggle('is-play-locked', this.locked);
+    this.render();
+  }
+
+  public setShowDockCollapse(show: boolean): void {
+    const next = Boolean(show);
+    if (this.showDockCollapse === next) return;
+    this.showDockCollapse = next;
+    this.render();
+  }
+
+  public focusRuleIndex(index: number): void {
+    if (this.openSlot !== null) return;
+    if (index < 0 || index >= this.rules.length) return;
+    if (index === this.activeIndex) return;
+    this.activeIndex = index;
+    this.render();
+  }
+
+  public focusRuleForTrigger(trigger: RuleTrigger): void {
+    if (this.openSlot !== null) return;
+    const current = this.rules[this.activeIndex];
+    if (current && current.trigger === trigger) return;
+    let idx = this.rules.findIndex((r) => r.enabled && r.trigger === trigger);
+    if (idx < 0) {
+      idx = this.rules.findIndex((r) => r.trigger === trigger);
+    }
+    if (idx >= 0) {
+      this.focusRuleIndex(idx);
     }
   }
 
@@ -208,8 +249,18 @@ export class RuleRack {
       const emptyBtn = document.createElement('button');
       emptyBtn.type = 'button';
       emptyBtn.className = 'rule-card rule-card-empty';
+      if (this.locked) {
+        emptyBtn.classList.add('is-locked-ctrl');
+        emptyBtn.setAttribute('aria-disabled', 'true');
+      }
       emptyBtn.innerHTML = `<span class="rule-card-icon">${getUiIconSvg('plus')}</span><span class="rule-card-label">${t(this.lang, 'addRule')}</span>`;
-      emptyBtn.addEventListener('click', () => this.handleAddRule());
+      emptyBtn.addEventListener('click', () => {
+        if (this.locked) {
+          this.triggerLockWiggle(emptyBtn);
+          return;
+        }
+        this.handleAddRule();
+      });
       row1.append(emptyBtn);
     }
 
@@ -245,19 +296,27 @@ export class RuleRack {
 
     const addBtn = document.createElement('button');
     addBtn.type = 'button';
-    addBtn.className = 'toy-btn toy-btn-cream rule-ctrl-btn';
+    addBtn.className = `toy-btn toy-btn-cream rule-ctrl-btn ${this.locked ? 'is-locked-ctrl' : ''}`;
     addBtn.dataset.testid = 'rule-add-btn';
-    addBtn.disabled = this.rules.length >= LIMITS.MAX_RULES;
+    addBtn.disabled = !this.locked && this.rules.length >= LIMITS.MAX_RULES;
+    if (this.locked) addBtn.setAttribute('aria-disabled', 'true');
     addBtn.title = t(this.lang, 'addRule');
     addBtn.setAttribute('aria-label', t(this.lang, 'addRule'));
     addBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('plus')}</span>`;
-    addBtn.addEventListener('click', () => this.handleAddRule());
+    addBtn.addEventListener('click', () => {
+      if (this.locked) {
+        this.triggerLockWiggle(addBtn);
+        return;
+      }
+      this.handleAddRule();
+    });
 
     const toggleBtn = document.createElement('button');
     toggleBtn.type = 'button';
-    toggleBtn.className = 'toy-btn toy-btn-cream rule-ctrl-btn';
+    toggleBtn.className = `toy-btn toy-btn-cream rule-ctrl-btn ${this.locked ? 'is-locked-ctrl' : ''}`;
     toggleBtn.dataset.testid = 'rule-toggle-btn';
     toggleBtn.disabled = !current;
+    if (this.locked) toggleBtn.setAttribute('aria-disabled', 'true');
     const isEnabled = current?.enabled ?? false;
     toggleBtn.title = t(this.lang, isEnabled ? 'ruleOn' : 'ruleOff');
     toggleBtn.setAttribute('aria-label', t(this.lang, isEnabled ? 'ruleOn' : 'ruleOff'));
@@ -267,6 +326,10 @@ export class RuleRack {
     }
     toggleBtn.addEventListener('click', () => {
       if (!current) return;
+      if (this.locked) {
+        this.triggerLockWiggle(toggleBtn);
+        return;
+      }
       toySynth.play('uiPop');
       this.callbacks.onUpdateRule(this.activeIndex, {
         ...current,
@@ -276,20 +339,42 @@ export class RuleRack {
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
-    delBtn.className = 'toy-btn toy-btn-cream rule-ctrl-btn rule-ctrl-del';
+    delBtn.className = `toy-btn toy-btn-cream rule-ctrl-btn rule-ctrl-del ${this.locked ? 'is-locked-ctrl' : ''}`;
     delBtn.dataset.testid = 'rule-delete-btn';
     delBtn.disabled = !current;
+    if (this.locked) delBtn.setAttribute('aria-disabled', 'true');
     delBtn.title = t(this.lang, 'deleteRule');
     delBtn.setAttribute('aria-label', t(this.lang, 'deleteRule'));
     delBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('trash')}</span>`;
     delBtn.addEventListener('click', () => {
       if (!current) return;
+      if (this.locked) {
+        this.triggerLockWiggle(delBtn);
+        return;
+      }
       toySynth.play('uiPop');
       this.closePicker();
       this.callbacks.onDeleteRule(this.activeIndex);
     });
 
     actionsWrap.append(addBtn, toggleBtn, delBtn);
+
+    if (this.showDockCollapse && this.callbacks.onCollapseToDock) {
+      const collapseBtn = document.createElement('button');
+      collapseBtn.type = 'button';
+      collapseBtn.className = 'toy-btn toy-btn-cream rule-ctrl-btn rack-collapse-btn';
+      collapseBtn.dataset.testid = 'rack-collapse-dock-btn';
+      collapseBtn.title = t(this.lang, 'showPad');
+      collapseBtn.setAttribute('aria-label', t(this.lang, 'showPad'));
+      collapseBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('gamepad')}</span>`;
+      collapseBtn.addEventListener('click', () => {
+        toySynth.play('uiPop');
+        this.closePicker();
+        this.callbacks.onCollapseToDock?.();
+      });
+      actionsWrap.append(collapseBtn);
+    }
+
     row2.append(chipsWrap, actionsWrap);
 
     this.host.append(row1, row2);
@@ -307,11 +392,19 @@ export class RuleRack {
     btn.type = 'button';
     btn.className = `rule-card rule-card-${slot}`;
     if (muted) btn.classList.add('is-muted');
+    if (this.locked) {
+      btn.classList.add('is-locked-ctrl');
+      btn.setAttribute('aria-disabled', 'true');
+    }
     btn.dataset.testid = testId;
     btn.setAttribute('aria-label', label);
     btn.innerHTML = `<span class="rule-card-icon">${svg}</span><span class="rule-card-label">${label}</span>`;
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (this.locked) {
+        this.triggerLockWiggle(btn);
+        return;
+      }
       toySynth.play('uiPop');
       if (this.openSlot === slot) {
         this.closePicker();
@@ -322,6 +415,13 @@ export class RuleRack {
       }
     });
     return btn;
+  }
+
+  private triggerLockWiggle(el: HTMLElement): void {
+    toySynth.play('uiPop');
+    el.classList.remove('is-lock-wiggling');
+    void el.offsetWidth;
+    el.classList.add('is-lock-wiggling');
   }
 
   private updateSlotSelectionClasses(): void {
@@ -337,6 +437,7 @@ export class RuleRack {
   }
 
   private handleAddRule(): void {
+    if (this.locked) return;
     if (this.rules.length >= LIMITS.MAX_RULES) return;
     toySynth.play('uiPop');
     this.closePicker();

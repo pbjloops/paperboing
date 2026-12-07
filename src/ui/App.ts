@@ -16,12 +16,14 @@
 
 import { encodeStage } from '../core/codec';
 import { createSim, stepSim } from '../core/physics';
-import { getStarterStage } from '../core/presets';
+import { STARTER_STAGES, getStarterStage } from '../core/presets';
 import { remixStage } from '../core/remix';
 import {
   ACTOR,
   FIXED_DT,
+  GRID_H,
   LIMITS,
+  RULE_TRIGGER,
   THEME_IDS,
   TILE,
   cloneStage,
@@ -29,6 +31,7 @@ import {
   type ActorKind,
   type Lang,
   type Rule,
+  type RuleTrigger,
   type SimState,
   type StageData,
   type ThemeId,
@@ -39,7 +42,7 @@ import { loadLang, saveLang, t, type StringKey } from '../i18n/strings';
 import { clearLocationHashSafely, decodeQrPayload } from '../qr/urlCodec';
 import { cardBox } from '../storage/cardBox';
 import { CardBoxModal } from './CardBoxModal';
-import { InputManager } from './input';
+import { InputManager, type CouchAction, type PlayerInputSource } from './input';
 import {
   getActorStampSvg,
   getTileStampSvg,
@@ -53,12 +56,16 @@ import {
   TouchControls,
   createPortraitGuard,
   installTouchGestureGuards,
+  type TouchPref,
 } from './touchControls';
 
 export type StudioMode = 'play' | 'edit';
 
 const MAX_UNDO_STEPS = 25;
 const RULE_HINT_STORAGE_KEY = 'paperboing_rule_hint_seen';
+const PLAY_LOCK_HOLD_MS = 2000;
+const PLAY_LOCK_REVEAL_MS = 150;
+const DOCK_MAX_RULE_ICONS = 4;
 
 const GAMEPLAY_HINT_KEYS = new Set<string>([
   'ArrowLeft',
@@ -97,9 +104,7 @@ const STAMP_TILES: readonly TileId[] = [
   TILE.CRATE,
   TILE.BRIDGE,
   TILE.SPIKE,
-  TILE.DIRT,
   TILE.MOVER_H,
-  TILE.MOVER_V,
 ];
 
 const STAMP_ACTORS: readonly ActorKind[] = [
@@ -108,12 +113,41 @@ const STAMP_ACTORS: readonly ActorKind[] = [
   ACTOR.STAR,
   ACTOR.CHILI,
   ACTOR.PORTAL_A,
-  ACTOR.PORTAL_B,
   ACTOR.SHROOM,
   ACTOR.FLOWER,
   ACTOR.FROG1,
   ACTOR.FROG2,
 ];
+
+function isGrassOrDirt(tile: TileId): boolean {
+  return tile === TILE.GRASS || tile === TILE.DIRT;
+}
+
+function triggerForActor(kind: ActorKind): RuleTrigger | null {
+  switch (kind) {
+    case ACTOR.SPRING:
+      return RULE_TRIGGER.SPRING;
+    case ACTOR.CROWN:
+      return RULE_TRIGGER.CROWN;
+    case ACTOR.STAR:
+      return RULE_TRIGGER.STAR;
+    case ACTOR.CHILI:
+      return RULE_TRIGGER.CHILI;
+    case ACTOR.PORTAL_A:
+    case ACTOR.PORTAL_B:
+      return RULE_TRIGGER.PORTAL;
+    case ACTOR.FROG2:
+      return RULE_TRIGGER.BUDDY;
+    default:
+      return null;
+  }
+}
+
+function triggerForTile(tile: TileId): RuleTrigger | null {
+  if (tile === TILE.CRATE) return RULE_TRIGGER.CRATE;
+  if (tile === TILE.SPIKE) return RULE_TRIGGER.SPIKE;
+  return null;
+}
 
 const UNIQUE_ACTORS = new Set<ActorKind>([
   ACTOR.FROG1,
@@ -148,6 +182,23 @@ export class PaperBoingApp {
   private sim: SimState;
   private undoStack: StageData[] = [];
   private stampTool: StampTool = { kind: 'tile', tile: TILE.GRASS };
+  private moverAxis: 'h' | 'v' = 'h';
+  private lastPlacedPortal: 'a' | 'b' = 'b';
+  private activeStrokePortal: ActorKind | null = null;
+
+  private playLocked = false;
+  private lockHoldTimer: number | null = null;
+  private lockRevealTimer: number | null = null;
+  private lockHoldCompleted = false;
+  private lockHoldPointerId: number | null = null;
+
+  private dockRulesExpanded = false;
+  private inputPopoverOpen = false;
+  private inputPopoverEl: HTMLDivElement | null = null;
+  private lastGamepadSyncKey = '';
+  private lastGamepadAnyActive = false;
+  private audioHintTimer: number | null = null;
+  private audioHintActive = false;
 
   private hoverCell: { gx: number; gy: number } | null = null;
   private isPainting = false;
@@ -176,6 +227,9 @@ export class PaperBoingApp {
   private readonly stampBarEl: HTMLDivElement;
   private readonly canvasEl: HTMLCanvasElement;
   private readonly ruleRackEl: HTMLElement;
+  private readonly dockRuleStripEl: HTMLDivElement;
+  private dockRuleIcons: HTMLSpanElement[] = [];
+  private lastDockGlowMask = 0;
   private readonly coopHudEl: HTMLDivElement;
   private readonly p1PillEl: HTMLDivElement;
   private readonly p2PillEl: HTMLDivElement;
@@ -201,6 +255,8 @@ export class PaperBoingApp {
   private readonly onBeforePrintBound: () => void;
   private readonly onHashChangeBound: () => void;
   private readonly onRuleRackInteractBound: () => void;
+  private readonly onDocPointerDownBound: (e: PointerEvent) => void;
+  private readonly onWindowResizeBound: () => void;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -283,9 +339,18 @@ export class PaperBoingApp {
     ruleRackEl.dataset.testid = 'rule-rack';
     this.ruleRackEl = ruleRackEl;
 
+    const playDockEl = document.createElement('section');
+    playDockEl.className = 'play-dock';
+    playDockEl.dataset.testid = 'play-dock';
+
+    const dockRuleStripEl = document.createElement('div');
+    dockRuleStripEl.className = 'dock-rule-strip';
+    dockRuleStripEl.dataset.testid = 'dock-rule-strip';
+    this.dockRuleStripEl = dockRuleStripEl;
+
     this.portraitGuard = createPortraitGuard(t(this.lang, 'rotateLandscape'));
 
-    board.append(topBar, stampBar, stageWrap, ruleRackEl);
+    board.append(topBar, stampBar, stageWrap, ruleRackEl, playDockEl);
     desk.append(board, this.portraitGuard.el);
     this.root.append(desk);
 
@@ -295,7 +360,8 @@ export class PaperBoingApp {
     // Initialize subsystems
     this.renderer = new StageRenderer(this.canvasEl);
 
-    this.touchControls = new TouchControls(stageWrap, {
+    // Mount TouchControls inside .play-dock (zero stage occlusion!)
+    this.touchControls = new TouchControls(playDockEl, {
       onChange: (p1Bits, p2Bits) => {
         if (p1Bits !== 0 || p2Bits !== 0) {
           this.dismissRuleHint();
@@ -303,11 +369,16 @@ export class PaperBoingApp {
         this.input.setTouchInput(p1Bits, p2Bits);
       },
     });
+    playDockEl.append(dockRuleStripEl);
 
     this.ruleRack = new RuleRack(this.ruleRackEl, {
       onUpdateRule: (index, next) => this.handleUpdateRule(index, next),
       onAddRule: (rule) => this.handleAddRule(rule),
       onDeleteRule: (index) => this.handleDeleteRule(index),
+      onCollapseToDock: () => {
+        this.dockRulesExpanded = false;
+        this.syncControlsState();
+      },
     });
 
     this.onRuleRackInteractBound = () => {
@@ -319,7 +390,7 @@ export class PaperBoingApp {
     this.qrModal = new QrModal(this.renderer, {
       onImportStage: (imported, qrText) => this.handleImportStage(imported, qrText),
       onStageMetaChange: (patch) => {
-        if (!this.qrModalTracksActiveStage) return;
+        if (!this.qrModalTracksActiveStage || this.playLocked) return;
         this.pushUndoSnapshot();
         if (patch.iconId !== undefined) this.stage.iconId = patch.iconId;
         if (patch.titleId !== undefined) this.stage.titleId = patch.titleId;
@@ -362,12 +433,16 @@ export class PaperBoingApp {
     this.bindCanvasPointerEvents();
 
     this.onKeyDownBound = (e) => {
+      if (e.key === 'Escape' && this.inputPopoverOpen) {
+        this.closeInputPopover();
+        return;
+      }
       if (
         (e.metaKey || e.ctrlKey) &&
         e.key.toLowerCase() === 'z' &&
         !this.isAnyModalOpen()
       ) {
-        if (this.undoStack.length > 0) {
+        if (!this.playLocked && this.undoStack.length > 0) {
           e.preventDefault();
           this.handleUndo();
         }
@@ -388,9 +463,25 @@ export class PaperBoingApp {
     this.onHashChangeBound = () => {
       this.tryImportFromLocation(false);
     };
+    this.onDocPointerDownBound = (e) => {
+      if (!this.inputPopoverOpen || !this.inputPopoverEl) return;
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (this.inputPopoverEl.contains(target)) return;
+      const anchor = this.topBarEl.querySelector('[data-testid="touch-toggle-btn"]');
+      if (anchor && anchor.contains(target)) return;
+      this.closeInputPopover();
+    };
+    this.onWindowResizeBound = () => {
+      if (this.inputPopoverOpen) {
+        this.positionInputPopover();
+      }
+    };
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('beforeprint', this.onBeforePrintBound);
     window.addEventListener('hashchange', this.onHashChangeBound);
+    window.addEventListener('resize', this.onWindowResizeBound);
+    document.addEventListener('pointerdown', this.onDocPointerDownBound);
 
     // Expose read-only inspection hook for E2E verification
     (
@@ -428,8 +519,13 @@ export class PaperBoingApp {
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('beforeprint', this.onBeforePrintBound);
     window.removeEventListener('hashchange', this.onHashChangeBound);
+    window.removeEventListener('resize', this.onWindowResizeBound);
+    document.removeEventListener('pointerdown', this.onDocPointerDownBound);
     this.ruleRackEl.removeEventListener('pointerdown', this.onRuleRackInteractBound);
     this.ruleRackEl.removeEventListener('click', this.onRuleRackInteractBound);
+    this.cancelLockHold();
+    this.clearAudioHint();
+    this.closeInputPopover();
     this.dismissScanSaveToast();
     this.dismissHashErrorToast();
     this.disposeGestureGuards();
@@ -450,12 +546,17 @@ export class PaperBoingApp {
     this.input.setEnabled(playActive);
     this.touchControls.setTwoPlayer(this.stage.twoPlayer);
     this.touchControls.setVisible(playActive);
+    const dockReady = playActive && this.touchControls.isDockVisible();
+    const showDock = dockReady && !this.dockRulesExpanded;
+    this.boardEl.classList.toggle('is-touch-dock', showDock);
+    this.ruleRack.setShowDockCollapse(dockReady && this.dockRulesExpanded);
     this.renderRuleHint();
   }
 
   private renderAllChrome(): void {
     this.renderTopBar();
     this.renderStampBar();
+    this.renderDockRuleStrip();
     this.renderCoopHud();
     this.renderWinOverlay();
     this.renderScanSaveToast();
@@ -464,6 +565,9 @@ export class PaperBoingApp {
     this.ruleRack.setState(this.stage.rules, this.lang);
     this.boardEl.classList.toggle('is-edit-mode', this.mode === 'edit');
     this.stampBarEl.classList.toggle('is-hidden', this.mode !== 'edit');
+    if (this.inputPopoverOpen) {
+      this.renderInputPopoverContent();
+    }
   }
 
   private renderTopBar(): void {
@@ -523,16 +627,45 @@ export class PaperBoingApp {
       this.enterPlayMode(true);
     });
 
-    // 2. Stamp / Edit Toggle Button (Coral)
+    // 2. Stamp / Edit Toggle Button (Coral, or Amber with 2s-hold Session Play-Lock)
     const stampBtn = document.createElement('button');
     stampBtn.type = 'button';
-    stampBtn.className = `toy-btn toy-btn-coral icon-toy-btn ${this.mode === 'edit' ? 'is-active' : ''}`;
+    stampBtn.className = `toy-btn ${this.playLocked ? 'toy-btn-amber is-play-locked' : 'toy-btn-coral'} icon-toy-btn stamp-mode-btn ${this.mode === 'edit' ? 'is-active' : ''}`;
     stampBtn.dataset.testid = 'stamp-btn';
-    stampBtn.title = t(this.lang, 'stamp');
-    stampBtn.setAttribute('aria-label', t(this.lang, 'stamp'));
-    stampBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('stamp')}</span>`;
+    stampBtn.dataset.playLocked = String(this.playLocked);
+    const stampLabel = this.playLocked ? t(this.lang, 'holdToUnlock') : t(this.lang, 'stamp');
+    stampBtn.title = stampLabel;
+    stampBtn.setAttribute('aria-label', stampLabel);
+    stampBtn.innerHTML =
+      `<span class="btn-icon">${getUiIconSvg(this.playLocked ? 'lock' : 'stamp')}</span>` +
+      `<svg class="stamp-lock-ring" viewBox="0 0 48 48" aria-hidden="true" focusable="false">` +
+      `<circle class="stamp-lock-ring-track" cx="24" cy="24" r="20.5" />` +
+      `<circle class="stamp-lock-ring-arc" cx="24" cy="24" r="20.5" />` +
+      `</svg>`;
+    stampBtn.addEventListener('contextmenu', (e) => e.preventDefault());
+    stampBtn.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      this.startLockHold(stampBtn, e.pointerId);
+    });
+    const endLockHold = (e: PointerEvent): void => {
+      if (this.lockHoldPointerId !== null && e.pointerId !== this.lockHoldPointerId) return;
+      this.cancelLockHold(stampBtn);
+    };
+    stampBtn.addEventListener('pointerup', endLockHold);
+    stampBtn.addEventListener('pointercancel', endLockHold);
+    stampBtn.addEventListener('pointerleave', endLockHold);
     stampBtn.addEventListener('click', () => {
+      if (this.lockHoldCompleted) {
+        this.lockHoldCompleted = false;
+        return;
+      }
       toySynth.play('uiPop');
+      if (this.playLocked) {
+        stampBtn.classList.remove('is-lock-wiggling');
+        void stampBtn.offsetWidth;
+        stampBtn.classList.add('is-lock-wiggling');
+        return;
+      }
       if (this.mode === 'edit') {
         this.enterPlayMode(false);
       } else {
@@ -588,7 +721,9 @@ export class PaperBoingApp {
     cardBoxBtn.addEventListener('click', () => {
       toySynth.play('cardFlip');
       this.ruleRack.closePicker();
+      this.closeInputPopover();
       this.dismissScanSaveToast();
+      this.cardBoxModal.setLocked(this.playLocked);
       this.cardBoxModal.open(this.stage, this.lang);
       this.syncControlsState();
     });
@@ -604,6 +739,7 @@ export class PaperBoingApp {
     qrBtn.addEventListener('click', () => {
       toySynth.play('cardFlip');
       this.ruleRack.closePicker();
+      this.closeInputPopover();
       this.dismissScanSaveToast();
       this.qrModalTracksActiveStage = true;
       // Use a clean preview sim so card front shows crisp frogs & items
@@ -612,22 +748,30 @@ export class PaperBoingApp {
       this.syncControlsState();
     });
 
-    // 7. Touch Pad Overlay Toggle (Cream -> Sky-blue tint when enabled)
+    // 7. Touch Pad & Controllers Popover Trigger (0 net new top-bar buttons!)
     const touchOn = this.touchControls.isEnabled();
     const touchBtn = document.createElement('button');
     touchBtn.type = 'button';
-    touchBtn.className = `toy-btn toy-btn-cream icon-toy-btn touch-toggle-btn ${touchOn ? 'is-touch-on' : ''}`;
+    touchBtn.className = `toy-btn toy-btn-cream icon-toy-btn touch-toggle-btn ${touchOn ? 'is-touch-on' : ''} ${this.inputPopoverOpen ? 'is-active' : ''}`;
     touchBtn.dataset.testid = 'touch-toggle-btn';
-    touchBtn.title = t(this.lang, 'touchControls');
+    touchBtn.title = t(this.lang, 'inputTitle');
     touchBtn.setAttribute('aria-label', t(this.lang, 'touchControls'));
     touchBtn.setAttribute('aria-pressed', String(touchOn));
-    touchBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('gamepad')}</span>`;
-    touchBtn.addEventListener('click', () => {
+    touchBtn.setAttribute('aria-haspopup', 'dialog');
+    touchBtn.setAttribute('aria-expanded', String(this.inputPopoverOpen));
+    touchBtn.innerHTML =
+      `<span class="btn-icon">${getUiIconSvg('gamepad')}</span>` +
+      (this.lastGamepadAnyActive
+        ? `<span class="pad-connected-dot" data-testid="pad-connected-dot" aria-hidden="true"></span>`
+        : '');
+    touchBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
       toySynth.play('uiPop');
-      this.touchControls.toggleEnabled();
-      this.syncControlsState();
-      this.renderTopBar();
-      this.renderCoopHud();
+      if (this.inputPopoverOpen) {
+        this.closeInputPopover();
+      } else {
+        this.openInputPopover();
+      }
     });
 
     // 8. Language Switcher (EN / DE)
@@ -652,13 +796,17 @@ export class PaperBoingApp {
     const muted = toySynth.isMuted();
     const muteBtn = document.createElement('button');
     muteBtn.type = 'button';
-    muteBtn.className = `toy-btn toy-btn-cream icon-toy-btn ${muted ? 'is-muted-ctrl' : ''}`;
+    muteBtn.className = `toy-btn toy-btn-cream icon-toy-btn ${muted ? 'is-muted-ctrl' : ''} ${this.audioHintActive && !muted ? 'is-audio-hint' : ''}`;
     muteBtn.dataset.testid = 'mute-btn';
-    muteBtn.title = t(this.lang, muted ? 'unmute' : 'mute');
+    muteBtn.title =
+      this.audioHintActive && !muted
+        ? t(this.lang, 'tapForSound')
+        : t(this.lang, muted ? 'unmute' : 'mute');
     muteBtn.setAttribute('aria-label', t(this.lang, muted ? 'unmute' : 'mute'));
     muteBtn.setAttribute('aria-pressed', String(muted));
     muteBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg(muted ? 'soundOff' : 'soundOn')}</span>`;
     muteBtn.addEventListener('click', () => {
+      this.clearAudioHint();
       const nextMuted = toySynth.toggleMute();
       if (!nextMuted) toySynth.play('uiPop');
       this.renderTopBar();
@@ -678,27 +826,53 @@ export class PaperBoingApp {
     this.topBarEl.append(leftGroup, rightGroup);
   }
 
+  private resolveNextPortalKind(): ActorKind {
+    const hasA = this.stage.actors.some((a) => a.kind === ACTOR.PORTAL_A);
+    const hasB = this.stage.actors.some((a) => a.kind === ACTOR.PORTAL_B);
+    if (!hasA) return ACTOR.PORTAL_A;
+    if (!hasB) return ACTOR.PORTAL_B;
+    return this.lastPlacedPortal === 'a' ? ACTOR.PORTAL_B : ACTOR.PORTAL_A;
+  }
+
   private renderStampBar(): void {
     this.stampBarEl.innerHTML = '';
 
     const palette = document.createElement('div');
     palette.className = 'stamp-palette';
 
-    // Tile stamps
+    // Smart Tile Stamps (5 tiles: Grass/Dirt auto-pair, Crate, Bridge, Spike, Mover H/V)
     for (const tileId of STAMP_TILES) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'stamp-tool-btn';
-      const isSelected = this.stampTool.kind === 'tile' && this.stampTool.tile === tileId;
+      const isMover = tileId === TILE.MOVER_H;
+      const isSelected = isMover
+        ? this.stampTool.kind === 'tile' &&
+          (this.stampTool.tile === TILE.MOVER_H || this.stampTool.tile === TILE.MOVER_V)
+        : this.stampTool.kind === 'tile' && this.stampTool.tile === tileId;
       if (isSelected) btn.classList.add('is-selected');
-      const label = t(this.lang, `tile_${tileId}` as StringKey);
+      const label = isMover
+        ? t(this.lang, 'stampMover')
+        : t(this.lang, `tile_${tileId}` as StringKey);
       btn.dataset.testid = `stamp-tile-${tileId}`;
       btn.title = label;
       btn.setAttribute('aria-label', label);
-      btn.innerHTML = getTileStampSvg(tileId);
+      btn.innerHTML = getTileStampSvg(
+        isMover ? (this.moverAxis === 'h' ? TILE.MOVER_H : TILE.MOVER_V) : tileId,
+      );
       btn.addEventListener('click', () => {
         toySynth.play('uiPop');
-        this.stampTool = { kind: 'tile', tile: tileId };
+        if (isMover) {
+          if (isSelected) {
+            this.moverAxis = this.moverAxis === 'h' ? 'v' : 'h';
+          }
+          this.stampTool = {
+            kind: 'tile',
+            tile: this.moverAxis === 'h' ? TILE.MOVER_H : TILE.MOVER_V,
+          };
+        } else {
+          this.stampTool = { kind: 'tile', tile: tileId };
+        }
         this.renderStampBar();
       });
       palette.append(btn);
@@ -708,21 +882,32 @@ export class PaperBoingApp {
     divider.className = 'stamp-divider';
     palette.append(divider);
 
-    // Actor stamps
+    // Smart Actor Stamps (9 actors: Portal auto-pairs A/B)
     for (const actorKind of STAMP_ACTORS) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'stamp-tool-btn';
-      const isSelected = this.stampTool.kind === 'actor' && this.stampTool.actor === actorKind;
+      const isPortal = actorKind === ACTOR.PORTAL_A;
+      const isSelected = isPortal
+        ? this.stampTool.kind === 'actor' &&
+          (this.stampTool.actor === ACTOR.PORTAL_A || this.stampTool.actor === ACTOR.PORTAL_B)
+        : this.stampTool.kind === 'actor' && this.stampTool.actor === actorKind;
       if (isSelected) btn.classList.add('is-selected');
-      const label = t(this.lang, `actor_${actorKind}` as StringKey);
+      const label = isPortal
+        ? t(this.lang, 'stampPortal')
+        : t(this.lang, `actor_${actorKind}` as StringKey);
       btn.dataset.testid = `stamp-actor-${actorKind}`;
       btn.title = label;
       btn.setAttribute('aria-label', label);
-      btn.innerHTML = getActorStampSvg(actorKind);
+      const displayActor = isPortal ? this.resolveNextPortalKind() : actorKind;
+      btn.innerHTML = getActorStampSvg(displayActor);
       btn.addEventListener('click', () => {
         toySynth.play('uiPop');
-        this.stampTool = { kind: 'actor', actor: actorKind };
+        if (isPortal) {
+          this.stampTool = { kind: 'actor', actor: this.resolveNextPortalKind() };
+        } else {
+          this.stampTool = { kind: 'actor', actor: actorKind };
+        }
         this.renderStampBar();
       });
       palette.append(btn);
@@ -775,10 +960,307 @@ export class PaperBoingApp {
     this.stampBarEl.append(palette, utils);
   }
 
+  private renderDockRuleStrip(): void {
+    this.dockRuleStripEl.innerHTML = '';
+    this.dockRuleIcons = [];
+    this.lastDockGlowMask = 0;
+
+    const iconsWrap = document.createElement('div');
+    iconsWrap.className = 'dock-rule-icons';
+
+    const maxCount = Math.min(this.stage.rules.length, DOCK_MAX_RULE_ICONS);
+    for (let i = 0; i < maxCount; i++) {
+      const rule = this.stage.rules[i];
+      if (!rule) continue;
+      const badge = document.createElement('span');
+      badge.className = `dock-rule-icon ${rule.enabled ? '' : 'is-muted'}`;
+      badge.dataset.testid = `dock-rule-icon-${i}`;
+      badge.setAttribute('aria-hidden', 'true');
+      badge.innerHTML = getTriggerSvg(rule.trigger);
+      this.dockRuleIcons.push(badge);
+      iconsWrap.append(badge);
+    }
+
+    const expandBtn = document.createElement('button');
+    expandBtn.type = 'button';
+    expandBtn.className = 'toy-btn toy-btn-cream dock-expand-btn';
+    expandBtn.dataset.testid = 'dock-expand-rules-btn';
+    expandBtn.title = t(this.lang, 'showRules');
+    expandBtn.setAttribute('aria-label', t(this.lang, 'showRules'));
+    expandBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('chevronUp')}</span>`;
+    expandBtn.addEventListener('click', () => {
+      toySynth.play('uiPop');
+      this.dismissRuleHint();
+      this.dockRulesExpanded = true;
+      this.syncControlsState();
+    });
+
+    this.dockRuleStripEl.append(iconsWrap, expandBtn);
+  }
+
+  private syncDockGlow(activeRuleGlow: Uint8Array): void {
+    let mask = 0;
+    for (let i = 0; i < this.dockRuleIcons.length; i++) {
+      if ((activeRuleGlow[i] ?? 0) > 0) mask |= 1 << i;
+    }
+    if (mask === this.lastDockGlowMask) return;
+    this.lastDockGlowMask = mask;
+    for (let i = 0; i < this.dockRuleIcons.length; i++) {
+      const icon = this.dockRuleIcons[i];
+      if (icon) {
+        icon.classList.toggle('is-glowing', (mask & (1 << i)) !== 0);
+      }
+    }
+  }
+
+  private openInputPopover(): void {
+    this.ruleRack.closePicker();
+    this.inputPopoverOpen = true;
+    if (!this.inputPopoverEl) {
+      const pop = document.createElement('div');
+      pop.className = 'input-popover';
+      pop.dataset.testid = 'input-popover';
+      pop.setAttribute('role', 'dialog');
+      document.body.append(pop);
+      this.inputPopoverEl = pop;
+    }
+    this.renderInputPopoverContent();
+    this.positionInputPopover();
+    this.syncTouchToggleButtonAria();
+  }
+
+  private closeInputPopover(): void {
+    if (!this.inputPopoverOpen && !this.inputPopoverEl) return;
+    this.inputPopoverOpen = false;
+    if (this.inputPopoverEl) {
+      this.inputPopoverEl.remove();
+      this.inputPopoverEl = null;
+    }
+    this.syncTouchToggleButtonAria();
+  }
+
+  private syncTouchToggleButtonAria(): void {
+    const btn = this.topBarEl.querySelector<HTMLButtonElement>('[data-testid="touch-toggle-btn"]');
+    if (!btn) return;
+    btn.setAttribute('aria-expanded', String(this.inputPopoverOpen));
+    btn.classList.toggle('is-active', this.inputPopoverOpen);
+  }
+
+  private renderInputPopoverContent(): void {
+    if (!this.inputPopoverEl) return;
+    const pop = this.inputPopoverEl;
+    pop.setAttribute('aria-label', t(this.lang, 'inputTitle'));
+    pop.innerHTML = '';
+
+    const gp = this.input.getGamepadStatus(
+      this.stage.twoPlayer,
+      this.touchControls.isEnabled(),
+    );
+
+    const sourceInfo = (src: PlayerInputSource | 'idle'): { icon: 'gamepad' | 'touchHand' | 'keyboard'; label: string } => {
+      if (src === 'gamepad') return { icon: 'gamepad', label: t(this.lang, 'srcPad') };
+      if (src === 'touch') return { icon: 'touchHand', label: t(this.lang, 'srcTouch') };
+      return { icon: 'keyboard', label: t(this.lang, 'srcKeys') };
+    };
+
+    // Row 1: Live P1 / P2 Input Source Status Pills
+    const statusRow = document.createElement('div');
+    statusRow.className = 'input-status-row';
+
+    const p1Src: PlayerInputSource = gp.p1Source;
+    const p1Meta = sourceInfo(p1Src);
+    const p1Pill = document.createElement('div');
+    p1Pill.className = 'input-status-pill';
+    p1Pill.dataset.testid = 'input-status-p1';
+    p1Pill.dataset.source = p1Src;
+    p1Pill.innerHTML =
+      `<span class="coop-dot coop-dot-p1"></span>` +
+      `<span class="input-status-ic">${getUiIconSvg(p1Meta.icon)}</span>` +
+      `<span class="input-status-txt">P1 · ${p1Meta.label}</span>`;
+
+    const p2Src: PlayerInputSource | 'idle' = this.stage.twoPlayer ? gp.p2Source : 'idle';
+    const p2Meta = sourceInfo(p2Src);
+    const p2Pill = document.createElement('div');
+    p2Pill.className = `input-status-pill ${this.stage.twoPlayer ? '' : 'is-dimmed'}`;
+    p2Pill.dataset.testid = 'input-status-p2';
+    p2Pill.dataset.source = p2Src;
+    p2Pill.innerHTML =
+      `<span class="coop-dot coop-dot-p2"></span>` +
+      `<span class="input-status-ic">${getUiIconSvg(p2Meta.icon)}</span>` +
+      `<span class="input-status-txt">P2 · ${p2Meta.label}</span>`;
+
+    statusRow.append(p1Pill, p2Pill);
+
+    // Row 2: Touch Mode Segmented Control (Auto / Touch / Off)
+    const segRow = document.createElement('div');
+    segRow.className = 'input-seg';
+    const currentPref = this.touchControls.getPref();
+    const prefs: Array<{ pref: TouchPref; testId: string; key: StringKey }> = [
+      { pref: 'auto', testId: 'touch-pref-auto', key: 'touchAuto' },
+      { pref: 'on', testId: 'touch-pref-on', key: 'touchOn' },
+      { pref: 'off', testId: 'touch-pref-off', key: 'touchOff' },
+    ];
+    for (const item of prefs) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const active = currentPref === item.pref;
+      btn.className = `input-seg-btn ${active ? 'is-selected' : ''}`;
+      btn.dataset.testid = item.testId;
+      btn.setAttribute('aria-pressed', String(active));
+      btn.textContent = t(this.lang, item.key);
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toySynth.play('uiPop');
+        this.touchControls.setPref(item.pref);
+        if (item.pref === 'on' || item.pref === 'off') {
+          this.dockRulesExpanded = false;
+        }
+        this.syncControlsState();
+        this.renderTopBar();
+        this.renderCoopHud();
+        this.renderInputPopoverContent();
+        this.positionInputPopover();
+      });
+      segRow.append(btn);
+    }
+
+    // Row 3: P2 Mirror Toggle
+    const mirrored = this.touchControls.getP2Mirrored();
+    const mirrorBtn = document.createElement('button');
+    mirrorBtn.type = 'button';
+    mirrorBtn.className = `toy-btn toy-btn-cream input-mirror-btn ${mirrored ? 'is-mirrored' : ''}`;
+    mirrorBtn.dataset.testid = 'p2-mirror-toggle';
+    mirrorBtn.setAttribute('aria-pressed', String(mirrored));
+    mirrorBtn.innerHTML =
+      `<span class="input-mirror-label">${t(this.lang, 'p2Mirror')}</span>` +
+      `<span class="input-mirror-badge" aria-hidden="true">${mirrored ? '▲ ◀ ▶' : '◀ ▶ ▲'}</span>`;
+    mirrorBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toySynth.play('uiPop');
+      this.touchControls.setP2Mirrored(!mirrored);
+      this.renderInputPopoverContent();
+    });
+
+    pop.append(statusRow, segRow, mirrorBtn);
+  }
+
+  private positionInputPopover(): void {
+    if (!this.inputPopoverEl) return;
+    const anchor = this.topBarEl.querySelector<HTMLElement>('[data-testid="touch-toggle-btn"]');
+    const pRect = this.inputPopoverEl.getBoundingClientRect();
+    const margin = 12;
+
+    if (!anchor) {
+      this.inputPopoverEl.style.left = `${margin}px`;
+      this.inputPopoverEl.style.top = '72px';
+      return;
+    }
+
+    const aRect = anchor.getBoundingClientRect();
+    let left = aRect.right - pRect.width;
+    left = Math.max(margin, Math.min(window.innerWidth - pRect.width - margin, left));
+
+    let top = aRect.bottom + 8;
+    if (top + pRect.height > window.innerHeight - margin) {
+      top = Math.max(margin, aRect.top - pRect.height - 8);
+    }
+
+    this.inputPopoverEl.style.left = `${Math.round(left)}px`;
+    this.inputPopoverEl.style.top = `${Math.round(top)}px`;
+  }
+
+  private startLockHold(stampBtn: HTMLButtonElement, pointerId: number): void {
+    this.cancelLockHold(stampBtn);
+    this.lockHoldCompleted = false;
+    this.lockHoldPointerId = pointerId;
+
+    this.lockRevealTimer = window.setTimeout(() => {
+      this.lockRevealTimer = null;
+      stampBtn.classList.add('is-lock-holding');
+    }, PLAY_LOCK_REVEAL_MS);
+
+    this.lockHoldTimer = window.setTimeout(() => {
+      this.lockHoldTimer = null;
+      this.lockHoldCompleted = true;
+      this.cancelLockHold(stampBtn);
+      this.togglePlayLock();
+    }, PLAY_LOCK_HOLD_MS);
+  }
+
+  private cancelLockHold(stampBtn?: HTMLButtonElement): void {
+    if (this.lockRevealTimer !== null) {
+      window.clearTimeout(this.lockRevealTimer);
+      this.lockRevealTimer = null;
+    }
+    if (this.lockHoldTimer !== null) {
+      window.clearTimeout(this.lockHoldTimer);
+      this.lockHoldTimer = null;
+    }
+    this.lockHoldPointerId = null;
+    if (stampBtn) {
+      stampBtn.classList.remove('is-lock-holding');
+    } else {
+      const btn = this.topBarEl.querySelector<HTMLElement>('[data-testid="stamp-btn"]');
+      btn?.classList.remove('is-lock-holding');
+    }
+  }
+
+  private togglePlayLock(): void {
+    this.playLocked = !this.playLocked;
+    toySynth.play(this.playLocked ? 'scanOk' : 'uiPop');
+    if (this.playLocked && this.mode === 'edit') {
+      this.mode = 'play';
+      this.hoverCell = null;
+      this.isPainting = false;
+      this.activePaintPointerId = null;
+      this.lastPaintedCell = null;
+      this.resetSim();
+    }
+    this.ruleRack.setLocked(this.playLocked);
+    this.cardBoxModal.setLocked(this.playLocked);
+    this.syncControlsState();
+    this.renderAllChrome();
+  }
+
+  private triggerMuteAudioHint(): void {
+    if (toySynth.isMuted()) return;
+    if (this.audioHintTimer !== null) {
+      window.clearTimeout(this.audioHintTimer);
+    }
+    const wasActive = this.audioHintActive;
+    this.audioHintActive = true;
+    if (!wasActive) {
+      const muteBtn = this.topBarEl.querySelector<HTMLButtonElement>('[data-testid="mute-btn"]');
+      if (muteBtn) {
+        muteBtn.classList.add('is-audio-hint');
+        muteBtn.title = t(this.lang, 'tapForSound');
+      }
+    }
+    this.audioHintTimer = window.setTimeout(() => {
+      this.clearAudioHint();
+    }, 2200);
+  }
+
+  private clearAudioHint(): void {
+    if (this.audioHintTimer !== null) {
+      window.clearTimeout(this.audioHintTimer);
+      this.audioHintTimer = null;
+    }
+    if (!this.audioHintActive) return;
+    this.audioHintActive = false;
+    const muteBtn = this.topBarEl.querySelector<HTMLButtonElement>('[data-testid="mute-btn"]');
+    if (muteBtn) {
+      muteBtn.classList.remove('is-audio-hint');
+      muteBtn.title = t(this.lang, toySynth.isMuted() ? 'unmute' : 'mute');
+    }
+  }
+
   private renderCoopHud(): void {
-    const touchActive =
-      this.mode === 'play' && !this.isAnyModalOpen() && this.touchControls.isEnabled();
-    const show = this.stage.twoPlayer && this.mode === 'play' && !touchActive;
+    const hideKeyboardHud =
+      this.touchControls.isDockVisible() ||
+      this.touchControls.isEnabled() ||
+      this.lastGamepadAnyActive;
+    const show = this.stage.twoPlayer && this.mode === 'play' && !this.isAnyModalOpen() && !hideKeyboardHud;
     this.coopHudEl.classList.toggle('is-hidden', !show);
     this.p1PillEl.innerHTML = `<span class="coop-dot coop-dot-p1"></span><span>${t(this.lang, 'p1Controls')}</span>`;
     this.p2PillEl.innerHTML = `<span class="coop-dot coop-dot-p2"></span><span>${t(this.lang, 'p2Controls')}</span>`;
@@ -985,11 +1467,14 @@ export class PaperBoingApp {
 
   private renderRuleHint(): void {
     const pickerOpen = document.querySelector('[data-testid="rule-picker"]') !== null;
+    const dockShowing = this.boardEl.classList.contains('is-touch-dock');
     const show =
       !this.ruleHintDismissed &&
+      !this.playLocked &&
       this.mode === 'play' &&
       !this.isAnyModalOpen() &&
-      !pickerOpen;
+      !pickerOpen &&
+      !dockShowing;
     this.ruleHintEl.classList.toggle('is-hidden', !show);
     if (!show) return;
     this.ruleHintEl.innerHTML = `
@@ -1004,6 +1489,7 @@ export class PaperBoingApp {
     this.activeStarterIdx = index;
     this.stage = getStarterStage(index);
     this.mode = 'play';
+    this.dockRulesExpanded = false;
     this.ruleRack.closePicker();
     this.dismissScanSaveToast();
     this.resetSim();
@@ -1018,6 +1504,7 @@ export class PaperBoingApp {
     this.stage = remixStage(this.stage, nextSeed);
     this.activeStarterIdx = -1;
     this.mode = 'play';
+    this.dockRulesExpanded = false;
     this.ruleRack.closePicker();
     this.dismissScanSaveToast();
     this.resetSim();
@@ -1030,6 +1517,7 @@ export class PaperBoingApp {
     this.stage = cloneStage(loaded);
     this.activeStarterIdx = -1;
     this.mode = 'play';
+    this.dockRulesExpanded = false;
     this.ruleRack.closePicker();
     this.dismissScanSaveToast();
     this.resetSim();
@@ -1040,10 +1528,12 @@ export class PaperBoingApp {
   private enterPlayMode(restartIfAlreadyPlaying: boolean): void {
     const wasEdit = this.mode === 'edit';
     this.mode = 'play';
+    this.dockRulesExpanded = false;
     this.hoverCell = null;
     this.isPainting = false;
     this.activePaintPointerId = null;
     this.lastPaintedCell = null;
+    this.activeStrokePortal = null;
     this.ruleRack.closePicker();
     if (wasEdit || restartIfAlreadyPlaying || this.sim.status === 'won') {
       this.resetSim();
@@ -1053,7 +1543,10 @@ export class PaperBoingApp {
   }
 
   private enterEditMode(): void {
+    if (this.playLocked) return;
     this.mode = 'edit';
+    this.dockRulesExpanded = false;
+    this.closeInputPopover();
     this.dismissScanSaveToast();
     this.resetSim();
     this.syncControlsState();
@@ -1061,18 +1554,82 @@ export class PaperBoingApp {
   }
 
   private handleReset(): void {
-    if (this.mode === 'edit') {
-      this.pushUndoSnapshot();
-      const idx = this.activeStarterIdx >= 0 ? this.activeStarterIdx : 0;
-      this.stage = getStarterStage(idx);
-      this.resetSim();
-      this.syncControlsState();
-      this.renderAllChrome();
-    } else {
-      this.resetSim();
-      this.renderCoopHud();
-      this.renderWinOverlay();
+    // Safe Edit-Reset: restarts frogs/preview cleanly in BOTH Play and Edit without wiping custom stages!
+    this.resetSim();
+    this.renderCoopHud();
+    this.renderWinOverlay();
+  }
+
+  private handleCouchAction(action: CouchAction): void {
+    switch (action) {
+      case 'playAgain':
+        if (this.sim.status === 'won' && this.mode === 'play') {
+          toySynth.play('uiPop');
+          this.resetSim();
+        }
+        break;
+      case 'restart':
+        toySynth.play('uiPop');
+        this.handleReset();
+        break;
+      case 'toggleCoop':
+        toySynth.play('uiPop');
+        this.pushUndoSnapshot();
+        this.stage.twoPlayer = !this.stage.twoPlayer;
+        this.resetSim();
+        this.syncControlsState();
+        this.renderTopBar();
+        this.renderCoopHud();
+        if (this.inputPopoverOpen) {
+          this.renderInputPopoverContent();
+        }
+        break;
+      case 'prevCard':
+        this.cycleDeckCard(-1);
+        break;
+      case 'nextCard':
+        this.cycleDeckCard(1);
+        break;
     }
+  }
+
+  private cycleDeckCard(delta: -1 | 1): void {
+    const starterCount = STARTER_STAGES.length;
+    const saved = cardBox.listCards();
+    const total = starterCount + saved.length;
+    if (total <= 0) return;
+
+    let currentIdx = -1;
+    if (this.activeStarterIdx >= 0 && this.activeStarterIdx < starterCount) {
+      currentIdx = this.activeStarterIdx;
+    } else if (saved.length > 0) {
+      const enc = encodeStage(this.stage);
+      if (enc.ok) {
+        const savedIdx = saved.findIndex((c) => c.qrText === enc.qrText);
+        if (savedIdx >= 0) {
+          currentIdx = starterCount + savedIdx;
+        }
+      }
+    }
+
+    const baseIdx = currentIdx >= 0 ? currentIdx : delta > 0 ? -1 : 0;
+    const nextIdx = ((baseIdx + delta) % total + total) % total;
+
+    if (nextIdx < starterCount) {
+      this.selectStarter(nextIdx);
+      return;
+    }
+
+    const targetSaved = saved[nextIdx - starterCount];
+    if (targetSaved) {
+      const loaded = cardBox.getCard(targetSaved.id);
+      if (loaded) {
+        toySynth.play('uiPop');
+        this.handleLoadFromCardBox(loaded.stage);
+        return;
+      }
+    }
+    this.selectStarter(0);
   }
 
   private resetSim(): void {
@@ -1101,6 +1658,7 @@ export class PaperBoingApp {
   }
 
   private handleUndo(): void {
+    if (this.playLocked) return;
     const prev = this.undoStack.pop();
     if (!prev) return;
     toySynth.play('uiPop');
@@ -1111,27 +1669,33 @@ export class PaperBoingApp {
   }
 
   private handleUpdateRule(index: number, next: Rule): void {
+    if (this.playLocked) return;
     if (index < 0 || index >= this.stage.rules.length) return;
     this.pushUndoSnapshot();
     this.stage.rules[index] = next;
     this.ruleRack.setState(this.stage.rules, this.lang, index);
+    this.renderDockRuleStrip();
     this.updateUndoButtonState();
   }
 
   private handleAddRule(rule: Rule): void {
+    if (this.playLocked) return;
     if (this.stage.rules.length >= LIMITS.MAX_RULES) return;
     this.pushUndoSnapshot();
     this.stage.rules.push(rule);
     this.ruleRack.setState(this.stage.rules, this.lang, this.stage.rules.length - 1);
+    this.renderDockRuleStrip();
     this.updateUndoButtonState();
   }
 
   private handleDeleteRule(index: number): void {
+    if (this.playLocked) return;
     if (index < 0 || index >= this.stage.rules.length) return;
     this.pushUndoSnapshot();
     this.stage.rules.splice(index, 1);
     const nextIdx = Math.max(0, Math.min(index, this.stage.rules.length - 1));
     this.ruleRack.setState(this.stage.rules, this.lang, nextIdx);
+    this.renderDockRuleStrip();
     this.updateUndoButtonState();
   }
 
@@ -1140,6 +1704,7 @@ export class PaperBoingApp {
     this.stage = cloneStage(imported);
     this.activeStarterIdx = -1;
     this.mode = 'play';
+    this.dockRulesExpanded = false;
     this.ruleRack.closePicker();
     this.resetSim();
     this.syncControlsState();
@@ -1184,7 +1749,7 @@ export class PaperBoingApp {
       this.lastPaintedCell = cell;
       this.hoverCell = cell;
       this.pushUndoSnapshot();
-      this.applyStampAt(cell.gx, cell.gy, this.paintEraseMode);
+      this.applyStampAt(cell.gx, cell.gy, this.paintEraseMode, true);
     });
 
     this.canvasEl.addEventListener('pointermove', (e) => {
@@ -1203,7 +1768,7 @@ export class PaperBoingApp {
               this.paintEraseMode,
             );
           } else {
-            this.applyStampAt(cell.gx, cell.gy, this.paintEraseMode);
+            this.applyStampAt(cell.gx, cell.gy, this.paintEraseMode, false);
           }
           this.lastPaintedCell = cell;
         }
@@ -1221,6 +1786,7 @@ export class PaperBoingApp {
       this.activePaintPointerId = null;
       this.lastPaintedKey = '';
       this.lastPaintedCell = null;
+      this.activeStrokePortal = null;
       if (e.pointerType === 'touch') {
         this.hoverCell = null;
       }
@@ -1258,7 +1824,7 @@ export class PaperBoingApp {
 
     let guard = 0;
     while (guard++ < 48) {
-      this.applyStampAt(cx, cy, forceErase);
+      this.applyStampAt(cx, cy, forceErase, false);
       if (cx === x1 && cy === y1) break;
       const e2 = err * 2;
       if (e2 > -dy) {
@@ -1272,35 +1838,118 @@ export class PaperBoingApp {
     }
   }
 
-  private applyStampAt(gx: number, gy: number, forceErase: boolean): void {
+  private restoreGrassBelowIfUncovered(gx: number, gy: number): void {
+    if (gy + 1 >= GRID_H) return;
+    const belowIdx = tileIndex(gx, gy + 1);
+    if ((this.stage.tiles[belowIdx] as TileId) === TILE.DIRT) {
+      this.stage.tiles[belowIdx] = TILE.GRASS;
+    }
+  }
+
+  private applyStampAt(
+    gx: number,
+    gy: number,
+    forceErase: boolean,
+    isInitialTap: boolean,
+  ): void {
     const key = `${gx},${gy}`;
     if (key === this.lastPaintedKey) return;
     this.lastPaintedKey = key;
 
     const idx = tileIndex(gx, gy);
+    let playCrownTogglePop = false;
+    let shouldRefreshStampBar = false;
+    let focusTrigger: RuleTrigger | null = null;
+
     if (forceErase || this.stampTool.kind === 'eraser') {
       this.stage.tiles[idx] = TILE.EMPTY;
+      this.restoreGrassBelowIfUncovered(gx, gy);
       // Remove non-FROG1 actors at this cell (always keep P1 spawn safe!)
       this.stage.actors = this.stage.actors.filter(
         (a) => !(a.gx === gx && a.gy === gy && a.kind !== ACTOR.FROG1),
       );
+      if (
+        this.stampTool.kind === 'actor' &&
+        (this.stampTool.actor === ACTOR.PORTAL_A || this.stampTool.actor === ACTOR.PORTAL_B)
+      ) {
+        this.stampTool = { kind: 'actor', actor: this.resolveNextPortalKind() };
+        shouldRefreshStampBar = true;
+      }
     } else if (this.stampTool.kind === 'tile') {
-      const tileId = this.stampTool.tile;
-      this.stage.tiles[idx] = tileId;
-      if (SOLID_TILES.has(tileId)) {
+      const existingTile = (this.stage.tiles[idx] ?? TILE.EMPTY) as TileId;
+      let tileToWrite: TileId = this.stampTool.tile;
+
+      if (tileToWrite === TILE.GRASS) {
+        const aboveTile =
+          gy > 0 ? ((this.stage.tiles[tileIndex(gx, gy - 1)] ?? TILE.EMPTY) as TileId) : TILE.EMPTY;
+        tileToWrite = isGrassOrDirt(aboveTile) ? TILE.DIRT : TILE.GRASS;
+        this.stage.tiles[idx] = tileToWrite;
+        if (gy + 1 < GRID_H) {
+          const belowIdx = tileIndex(gx, gy + 1);
+          if ((this.stage.tiles[belowIdx] as TileId) === TILE.GRASS) {
+            this.stage.tiles[belowIdx] = TILE.DIRT;
+          }
+        }
+      } else if (
+        (tileToWrite === TILE.MOVER_H || tileToWrite === TILE.MOVER_V) &&
+        isInitialTap &&
+        (existingTile === TILE.MOVER_H || existingTile === TILE.MOVER_V)
+      ) {
+        tileToWrite = existingTile === TILE.MOVER_H ? TILE.MOVER_V : TILE.MOVER_H;
+        this.moverAxis = tileToWrite === TILE.MOVER_H ? 'h' : 'v';
+        this.stampTool = { kind: 'tile', tile: tileToWrite };
+        this.stage.tiles[idx] = tileToWrite;
+        shouldRefreshStampBar = true;
+      } else {
+        this.stage.tiles[idx] = tileToWrite;
+        if (!isGrassOrDirt(tileToWrite)) {
+          this.restoreGrassBelowIfUncovered(gx, gy);
+        }
+      }
+
+      if (SOLID_TILES.has(tileToWrite)) {
         this.stage.actors = this.stage.actors.filter(
           (a) => !(a.gx === gx && a.gy === gy && a.kind !== ACTOR.FROG1),
         );
       }
+
+      if (isInitialTap) {
+        focusTrigger = triggerForTile(tileToWrite);
+      }
     } else {
-      const actorKind = this.stampTool.actor;
+      let actorKind: ActorKind = this.stampTool.actor;
+      const isPortalStamp = actorKind === ACTOR.PORTAL_A || actorKind === ACTOR.PORTAL_B;
+      if (isPortalStamp) {
+        if (isInitialTap || this.activeStrokePortal === null) {
+          actorKind = this.resolveNextPortalKind();
+          this.activeStrokePortal = actorKind;
+          this.lastPlacedPortal = actorKind === ACTOR.PORTAL_A ? 'a' : 'b';
+        } else {
+          actorKind = this.activeStrokePortal;
+        }
+      }
+
       // Clear solid tile underneath so actor sits cleanly in open space
       const existingTile = (this.stage.tiles[idx] ?? TILE.EMPTY) as TileId;
       if (SOLID_TILES.has(existingTile)) {
         this.stage.tiles[idx] = TILE.EMPTY;
+        this.restoreGrassBelowIfUncovered(gx, gy);
       }
 
-      if (UNIQUE_ACTORS.has(actorKind)) {
+      if (actorKind === ACTOR.CROWN) {
+        const existing = this.stage.actors.find((a) => a.kind === ACTOR.CROWN);
+        if (existing) {
+          if (isInitialTap && existing.gx === gx && existing.gy === gy) {
+            existing.param = existing.param === 1 ? 0 : 1;
+            playCrownTogglePop = true;
+          } else {
+            existing.gx = gx;
+            existing.gy = gy;
+          }
+        } else if (this.stage.actors.length < LIMITS.MAX_ACTORS) {
+          this.stage.actors.push({ kind: ACTOR.CROWN, gx, gy, param: 0 });
+        }
+      } else if (UNIQUE_ACTORS.has(actorKind)) {
         const existing = this.stage.actors.find((a) => a.kind === actorKind);
         if (existing) {
           existing.gx = gx;
@@ -1324,23 +1973,77 @@ export class PaperBoingApp {
           this.stage.actors.push({ kind: actorKind, gx, gy, param: 0 });
         }
       }
+
+      if (isPortalStamp) {
+        this.stampTool = { kind: 'actor', actor: this.resolveNextPortalKind() };
+        shouldRefreshStampBar = true;
+      }
+
+      if (isInitialTap) {
+        focusTrigger = triggerForActor(actorKind);
+      }
     }
 
-    const now = performance.now();
-    if (now - this.lastStampSfxMs > 55) {
-      toySynth.play('stamp');
-      this.lastStampSfxMs = now;
+    if (playCrownTogglePop) {
+      toySynth.play('uiPop');
+    } else {
+      const now = performance.now();
+      if (now - this.lastStampSfxMs > 55) {
+        toySynth.play('stamp');
+        this.lastStampSfxMs = now;
+      }
+    }
+
+    if (focusTrigger !== null) {
+      this.ruleRack.focusRuleForTrigger(focusTrigger);
     }
 
     // Rebuild preview sim immediately so frogs/movers/actors reflect edit cleanly
     this.sim = createSim(this.stage);
-    this.updateUndoButtonState();
+    if (shouldRefreshStampBar) {
+      this.renderStampBar();
+    } else {
+      this.updateUndoButtonState();
+    }
   }
 
   private tickLoop(nowMs: number): void {
     const rawDt = Math.max(0, Math.min(0.05, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
     this.animTimeSec += rawDt;
+
+    // Poll gamepads ONCE per RAF outside the fixed-step loop
+    const couchActions = this.input.pollGamepads(this.stage.twoPlayer);
+    const gpStatus = this.input.getGamepadStatus(
+      this.stage.twoPlayer,
+      this.touchControls.isEnabled(),
+    );
+    const p1HasPad = gpStatus.p1PadIndex !== null;
+    const p2HasPad = gpStatus.p2PadIndex !== null;
+    const padKey = `${gpStatus.connectedCount}:${p1HasPad ? 1 : 0}:${p2HasPad ? 1 : 0}:${gpStatus.p1Source}:${gpStatus.p2Source}`;
+    if (padKey !== this.lastGamepadSyncKey) {
+      this.lastGamepadSyncKey = padKey;
+      this.lastGamepadAnyActive = gpStatus.anyActive;
+      this.touchControls.setGamepadStatus({ p1HasPad, p2HasPad });
+      this.syncControlsState();
+      this.renderTopBar();
+      this.renderCoopHud();
+      if (this.inputPopoverOpen) {
+        this.renderInputPopoverContent();
+      }
+    }
+
+    if (gpStatus.justPressedAny && toySynth.isAudioLocked()) {
+      this.triggerMuteAudioHint();
+    } else if (this.audioHintActive && !toySynth.isAudioLocked()) {
+      this.clearAudioHint();
+    }
+
+    if (!this.isAnyModalOpen() && couchActions.length > 0) {
+      for (const action of couchActions) {
+        this.handleCouchAction(action);
+      }
+    }
 
     if (this.mode === 'play' && !this.isAnyModalOpen()) {
       this.accumulator += rawDt;
@@ -1351,6 +2054,11 @@ export class PaperBoingApp {
         if (this.sim.events.length > 0) {
           toySynth.playEvents(this.sim.events);
           this.renderer.consumeEvents(this.sim.events);
+          for (const ev of this.sim.events) {
+            if (ev.type === 'ruleFired') {
+              this.ruleRack.focusRuleIndex(ev.ruleIndex);
+            }
+          }
         }
         this.accumulator -= FIXED_DT;
         steps++;
@@ -1371,6 +2079,7 @@ export class PaperBoingApp {
       }
 
       this.ruleRack.syncGlow(this.sim.activeRuleGlow);
+      this.syncDockGlow(this.sim.activeRuleGlow);
     }
 
     this.renderer.stepParticles(rawDt);

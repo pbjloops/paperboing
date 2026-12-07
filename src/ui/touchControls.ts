@@ -1,16 +1,24 @@
 /**
- * Tactile Multi-Touch Overlay Controls for PaperBoing (iPad / Tablet / Mobile).
+ * Tactile Multi-Touch Controls for PaperBoing (Zero-Occlusion `.play-dock` Host).
  *
- * - 1P mode: Bottom-left frosted cream Left/Right capsule + bottom-right emerald Jump button.
- * - 2P mode: Split-screen couch co-op on a single landscape tablet —
- *            P1 emerald cluster at bottom-left, P2 teal cluster mirrored at bottom-right.
- * - Supports simultaneous multi-finger input (hold direction + tap jump, 4-finger 2P co-op),
- *   smooth thumb sliding between Left/Right of the same player, and zero stuck keys.
+ * - Mounted inside `.play-dock` below `.stage-canvas` for 0px stage occlusion.
+ * - 1P mode: Left frosted cream D-pad capsule + right emerald circular Jump button.
+ * - 2P mode: Split-screen couch co-op — P1 emerald cluster on the left,
+ *            P2 teal cluster on the right (`[◀][▶][▲]` default, CSS-mirrorable to `[▲][◀][▶]`).
+ * - Hybrid Gamepad+Touch (`auto` mode): hides only the pad-owned cluster via `.is-pad-hidden`
+ *   and clears its active pointers, hiding the dock entirely when all active players use gamepads.
+ * - Supports simultaneous multi-finger input (4-finger 2P co-op), smooth thumb sliding between
+ *   Left/Right of the same player, and zero stuck keys.
  */
 
 import { INPUT } from '../core/types';
 
 export type TouchPref = 'auto' | 'on' | 'off';
+
+export interface TouchGamepadMask {
+  p1HasPad: boolean;
+  p2HasPad: boolean;
+}
 
 export interface TouchControlsOptions {
   onChange: (p1Bits: number, p2Bits: number) => void;
@@ -33,6 +41,7 @@ interface ActivePointer {
 }
 
 const TOUCH_PREF_STORAGE_KEY = 'paperboing_touch_pref';
+const P2_MIRROR_STORAGE_KEY = 'paperboing_p2_mirror';
 
 const SVG_CHEVRON_LEFT =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true" focusable="false">' +
@@ -122,10 +131,32 @@ function readStoredPref(): TouchPref {
   return 'auto';
 }
 
-function writeStoredPref(pref: 'on' | 'off'): void {
+function writeStoredPref(pref: TouchPref): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (pref === 'auto') {
+      localStorage.removeItem(TOUCH_PREF_STORAGE_KEY);
+    } else {
+      localStorage.setItem(TOUCH_PREF_STORAGE_KEY, pref);
+    }
+  } catch {
+    // Ignore storage write failures (Safari Private Mode / quota)
+  }
+}
+
+function readStoredP2Mirror(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    return localStorage.getItem(P2_MIRROR_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredP2Mirror(mirrored: boolean): void {
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(TOUCH_PREF_STORAGE_KEY, pref);
+      localStorage.setItem(P2_MIRROR_STORAGE_KEY, mirrored ? '1' : '0');
     }
   } catch {
     // Ignore storage write failures (Safari Private Mode / quota)
@@ -135,6 +166,8 @@ function writeStoredPref(pref: 'on' | 'off'): void {
 export class TouchControls {
   private readonly options: TouchControlsOptions;
   private readonly overlayEl: HTMLDivElement;
+  private clusterP1El!: HTMLDivElement;
+  private clusterP2El!: HTMLDivElement;
   private readonly buttons: HTMLButtonElement[] = [];
   private readonly btnMeta = new Map<HTMLElement, { player: 0 | 1; bit: number; isDirection: boolean }>();
   private readonly dpadMeta = new Map<
@@ -144,8 +177,11 @@ export class TouchControls {
   private readonly activePointers = new Map<number, ActivePointer>();
 
   private pref: TouchPref;
+  private p2Mirrored: boolean;
   private visible = false;
   private twoPlayer = false;
+  private p1HasPad = false;
+  private p2HasPad = false;
   private lastP1 = 0;
   private lastP2 = 0;
   private destroyed = false;
@@ -162,6 +198,7 @@ export class TouchControls {
   constructor(host: HTMLElement, options: TouchControlsOptions) {
     this.options = options;
     this.pref = readStoredPref();
+    this.p2Mirrored = readStoredP2Mirror();
 
     this.onPointerDownBound = (e) => this.handlePointerDown(e as PointerEvent);
     this.onPointerMoveBound = (e) => this.handlePointerMove(e as PointerEvent);
@@ -214,6 +251,14 @@ export class TouchControls {
     return this.pref;
   }
 
+  public setPref(pref: TouchPref): void {
+    const next: TouchPref = pref === 'on' || pref === 'off' ? pref : 'auto';
+    this.pref = next;
+    writeStoredPref(next);
+    this.clear();
+    this.syncDom();
+  }
+
   public isEnabled(): boolean {
     if (this.pref === 'on') return true;
     if (this.pref === 'off') return false;
@@ -227,6 +272,52 @@ export class TouchControls {
     this.clear();
     this.syncDom();
     return nextEnabled;
+  }
+
+  public getP2Mirrored(): boolean {
+    return this.p2Mirrored;
+  }
+
+  public setP2Mirrored(mirrored: boolean): void {
+    const next = Boolean(mirrored);
+    this.p2Mirrored = next;
+    writeStoredP2Mirror(next);
+    this.syncDom();
+  }
+
+  public setGamepadStatus(mask: TouchGamepadMask): void {
+    const nextP1 = Boolean(mask.p1HasPad);
+    const nextP2 = Boolean(mask.p2HasPad);
+    this.p1HasPad = nextP1;
+    this.p2HasPad = nextP2;
+
+    if (this.pref === 'auto') {
+      if (nextP1) {
+        this.clearPlayerPointers(0);
+      }
+      if (nextP2) {
+        this.clearPlayerPointers(1);
+      }
+    }
+
+    this.syncDom();
+  }
+
+  private isClusterPadHidden(player: 0 | 1): boolean {
+    if (this.pref !== 'auto') return false;
+    return player === 0 ? this.p1HasPad : this.p2HasPad;
+  }
+
+  public isDockVisible(): boolean {
+    if (!this.visible || !this.isEnabled()) {
+      return false;
+    }
+    const p1Hidden = this.isClusterPadHidden(0);
+    if (!this.twoPlayer) {
+      return !p1Hidden;
+    }
+    const p2Hidden = this.isClusterPadHidden(1);
+    return !(p1Hidden && p2Hidden);
   }
 
   public setVisible(visible: boolean): void {
@@ -257,6 +348,19 @@ export class TouchControls {
     this.lastP2 = 0;
     if (hadInput) {
       this.options.onChange(0, 0);
+    }
+  }
+
+  private clearPlayerPointers(player: 0 | 1): void {
+    let removed = false;
+    for (const [pointerId, entry] of this.activePointers.entries()) {
+      if (entry.player === player) {
+        this.activePointers.delete(pointerId);
+        removed = true;
+      }
+    }
+    if (removed) {
+      this.recompute();
     }
   }
 
@@ -293,7 +397,7 @@ export class TouchControls {
     overlay.setAttribute('data-testid', 'touch-overlay');
     overlay.setAttribute('aria-hidden', 'true');
 
-    // P1 Cluster (in 1P spans full bottom: left D-pad + right Jump; in 2P sits bottom-left)
+    // P1 Cluster (1P spans dock: D-pad left + Jump right; 2P sits left)
     const clusterP1 = document.createElement('div');
     clusterP1.className = 'touch-cluster touch-cluster-p1';
     const dpadP1 = document.createElement('div');
@@ -305,11 +409,12 @@ export class TouchControls {
     this.dpadMeta.set(dpadP1, { player: 0, left: p1LeftBtn, right: p1RightBtn });
     clusterP1.appendChild(dpadP1);
     clusterP1.appendChild(this.createButton(P1_JUMP_SPEC));
+    this.clusterP1El = clusterP1;
 
-    // P2 Cluster (visible only in 2P mode at bottom-right, mirrored: Jump + D-pad)
+    // P2 Cluster (visible only in 2P mode on the right; default DOM order [dpadP2, jumpP2] = [◀][▶][▲],
+    // mirrored via CSS `.touch-overlay.is-p2-mirrored .touch-cluster-p2 { flex-direction: row-reverse }`)
     const clusterP2 = document.createElement('div');
     clusterP2.className = 'touch-cluster touch-cluster-p2';
-    clusterP2.appendChild(this.createButton(P2_JUMP_SPEC));
     const dpadP2 = document.createElement('div');
     dpadP2.className = 'touch-dpad touch-dpad-p2';
     const p2LeftBtn = this.createButton(P2_DIR_SPECS[0]);
@@ -318,6 +423,8 @@ export class TouchControls {
     dpadP2.appendChild(p2RightBtn);
     this.dpadMeta.set(dpadP2, { player: 1, left: p2LeftBtn, right: p2RightBtn });
     clusterP2.appendChild(dpadP2);
+    clusterP2.appendChild(this.createButton(P2_JUMP_SPEC));
+    this.clusterP2El = clusterP2;
 
     overlay.appendChild(clusterP1);
     overlay.appendChild(clusterP2);
@@ -352,20 +459,28 @@ export class TouchControls {
   }
 
   private syncDom(): void {
-    const shown = this.visible && this.isEnabled();
+    const shown = this.isDockVisible();
+    const p1PadHidden = this.isClusterPadHidden(0);
+    const p2PadHidden = this.isClusterPadHidden(1);
+
     this.overlayEl.classList.toggle('is-hidden', !shown);
     this.overlayEl.classList.toggle('is-two-player', this.twoPlayer);
+    this.overlayEl.classList.toggle('is-p2-mirrored', this.p2Mirrored);
     this.overlayEl.setAttribute('aria-hidden', shown ? 'false' : 'true');
+
+    this.clusterP1El.classList.toggle('is-pad-hidden', p1PadHidden);
+    this.clusterP2El.classList.toggle('is-pad-hidden', p2PadHidden);
   }
 
   private handlePointerDown(e: PointerEvent): void {
-    if (this.destroyed || !this.visible || !this.isEnabled()) return;
+    if (this.destroyed || !this.isDockVisible()) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
     const btn = e.currentTarget as HTMLButtonElement | null;
     if (!btn) return;
     const meta = this.btnMeta.get(btn);
     if (!meta) return;
+    if (this.isClusterPadHidden(meta.player)) return;
 
     e.preventDefault();
     if (typeof e.stopPropagation === 'function') {
@@ -389,10 +504,11 @@ export class TouchControls {
   }
 
   private handlePointerMove(e: PointerEvent): void {
-    if (this.destroyed || !this.visible || !this.isEnabled()) return;
+    if (this.destroyed || !this.isDockVisible()) return;
     const active = this.activePointers.get(e.pointerId);
     if (!active) return;
     if (active.bit !== INPUT.LEFT && active.bit !== INPUT.RIGHT) return;
+    if (this.isClusterPadHidden(active.player)) return;
 
     if (typeof document === 'undefined' || typeof document.elementFromPoint !== 'function') {
       return;
@@ -494,7 +610,7 @@ const SCROLLABLE_TOUCH_SELECTORS = [
   '.rule-chips',
 ] as const;
 
-const LOCKED_PLAY_SELECTORS = ['.stage-wrap', '.touch-overlay'] as const;
+const LOCKED_PLAY_SELECTORS = ['.stage-wrap', '.touch-overlay', '.play-dock'] as const;
 
 function isInsideSelectorList(target: EventTarget | null, selectors: readonly string[]): boolean {
   if (!target || typeof (target as Element).closest !== 'function') return false;
@@ -506,7 +622,7 @@ function isInsideSelectorList(target: EventTarget | null, selectors: readonly st
 }
 
 /**
- * Prevents accidental pinch-zoom, Safari gesture zoom, and stage rubber-banding
+ * Prevents accidental pinch-zoom, Safari gesture zoom, and stage/dock rubber-banding
  * while keeping modal/palette scrollers and rapid button taps 100% responsive.
  */
 export function installTouchGestureGuards(stageWrapEl: HTMLElement): () => void {

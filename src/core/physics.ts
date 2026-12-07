@@ -542,6 +542,37 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
       continue;
     }
 
+    // 2P Buddy Warp on INPUT.ACTION: bubble-zip to grounded partner (60-tick cooldown, preserves coins)
+    if (state.players.length >= 2 && action && player.portalCdTicks === 0) {
+      const partner = state.players[player.id === 0 ? 1 : 0];
+      if (partner && partner.grounded && partner.respawnTicks === 0) {
+        const dx = partner.x - player.x;
+        const dy = partner.y - player.y;
+        if (dx * dx + dy * dy > 4) {
+          const oldX = player.x;
+          const oldY = player.y;
+          player.x = partner.x;
+          player.y = partner.y;
+          player.vx = 0;
+          player.vy = 0;
+          player.grounded = false;
+          player.coyoteTicks = 0;
+          player.jumpBufTicks = 0;
+          player.portalCdTicks = 60;
+          player.squashX = 0.78;
+          player.squashY = 1.24;
+          player.trail = [];
+          player.prevJump = jump;
+          state.events.push(
+            { type: 'sfx', sound: 'shakePop', ...(player.id === 1 ? { pitch: 1.18 } : {}) },
+            { type: 'fx', kind: 'bubble', x: oldX + 0.5, y: oldY + 0.5 },
+            { type: 'fx', kind: 'bubble', x: player.x + 0.5, y: player.y + 0.5 },
+          );
+          continue;
+        }
+      }
+    }
+
     // Carry player if riding a moving platform from last tick
     const startX = player.x;
     if (player.grounded && state.movers.length > 0) {
@@ -860,6 +891,23 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
       const eBottom = ent.y + 1 - (ent.kind === ACTOR.SPRING ? 0.02 : pad);
 
       if (pRight > eLeft && pLeft < eRight && pBottom > eTop && pTop < eBottom) {
+        // CROWN.param === 1 Star-Lock: locked until all stars collected (0-star stages stay unlocked)
+        if (
+          ent.kind === ACTOR.CROWN &&
+          ent.param === 1 &&
+          state.coinsTotal > 0 &&
+          state.coinsCollected < state.coinsTotal
+        ) {
+          if (ent.animTicks === 0) {
+            ent.animTicks = 18;
+            state.events.push(
+              { type: 'sfx', sound: 'scanErr' },
+              { type: 'fx', kind: 'ring', x: ent.x + 0.5, y: ent.y + 0.5, color: 0 },
+            );
+          }
+          continue;
+        }
+
         hits.push({
           playerId: player.id,
           trigger,
@@ -871,7 +919,7 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
     }
   }
 
-  // 2P Buddy-touch detection
+  // 2P Buddy-touch detection (downward head-landing only; flat side-bumps never misfire)
   if (state.players.length >= 2) {
     const p0 = state.players[0];
     const p1 = state.players[1];
@@ -881,12 +929,15 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
       const overlapY = p0.y + HB_BOTTOM + pad > p1.y + HB_TOP && p0.y + HB_TOP - pad < p1.y + HB_BOTTOM;
       if (overlapX && overlapY) {
         const upper = p0.y <= p1.y ? p0 : p1;
-        hits.push({
-          playerId: upper.id,
-          trigger: RULE_TRIGGER.BUDDY,
-          gx: clampGridX(upper.x + 0.5),
-          gy: clampGridY(upper.y + 0.5),
-        });
+        const lower = upper === p0 ? p1 : p0;
+        if (upper.vy >= 0 && upper.y + HB_BOTTOM <= lower.y + HB_TOP + 0.35) {
+          hits.push({
+            playerId: upper.id,
+            trigger: RULE_TRIGGER.BUDDY,
+            gx: clampGridX(upper.x + 0.5),
+            gy: clampGridY(upper.y + 0.5),
+          });
+        }
       }
     }
   }

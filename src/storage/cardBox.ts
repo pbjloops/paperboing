@@ -50,6 +50,27 @@ export type CardBoxResult<T> =
   | { ok: true; value: T; persisted: boolean }
   | { ok: false; code: CardBoxErrorCode };
 
+export interface DeckExportV1 {
+  format: 'paperboing-deck';
+  version: 1;
+  cards: string[]; // validated PB1:... strings (newest-first)
+}
+
+export type DeckImportErrorCode = 'INVALID_JSON' | 'INVALID_FORMAT' | 'QUOTA_EXCEEDED';
+
+export interface DeckImportSummary {
+  added: number;
+  skippedDuplicate: number;
+  skippedInvalid: number;
+  skippedFull: number;
+  total: number;
+  persisted: boolean;
+}
+
+export type DeckImportResult =
+  | { ok: true; value: DeckImportSummary }
+  | { ok: false; code: DeckImportErrorCode };
+
 export type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 export interface CardBoxStore {
@@ -62,6 +83,8 @@ export interface CardBoxStore {
   deleteCard(id: string): CardBoxResult<{ deleted: SavedCard; index: number }>;
   restoreCard(card: SavedCard, index?: number): CardBoxResult<SavedCard>;
   count(): number;
+  exportDeckJson(): string;
+  importDeckJson(json: string): DeckImportResult;
 }
 
 interface PersistedDeckV1 {
@@ -71,6 +94,34 @@ interface PersistedDeckV1 {
 }
 
 const VALID_CARD_ID_RE = /^card-[1-9]\d*$/;
+const MAX_DECK_IMPORT_BYTES = 256 * 1024;
+
+function exceedsMaxImportBytes(str: string): boolean {
+  if (str.length > MAX_DECK_IMPORT_BYTES) {
+    return true;
+  }
+  if (str.length * 3 <= MAX_DECK_IMPORT_BYTES) {
+    return false;
+  }
+  let bytes = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    const code = str.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+      bytes += 4;
+      i += 1;
+    } else {
+      bytes += 3;
+    }
+    if (bytes > MAX_DECK_IMPORT_BYTES) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function isCardSource(value: unknown): value is CardSource {
   return value === 'created' || value === 'scanned' || value === 'remixed';
@@ -566,6 +617,111 @@ export function createCardBox(storage?: StorageLike | null): CardBoxStore {
     return cards.length;
   }
 
+  function exportDeckJson(): string {
+    const payload: DeckExportV1 = {
+      format: 'paperboing-deck',
+      version: CARD_BOX_LIMITS.SCHEMA_VERSION,
+      cards: cards.map((c) => c.qrText),
+    };
+    return JSON.stringify(payload, null, 2);
+  }
+
+  function importDeckJson(json: string): DeckImportResult {
+    if (typeof json !== 'string' || exceedsMaxImportBytes(json)) {
+      return { ok: false, code: 'INVALID_JSON' };
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(json);
+    } catch {
+      return { ok: false, code: 'INVALID_JSON' };
+    }
+
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, code: 'INVALID_FORMAT' };
+    }
+
+    const obj = parsed as { format?: unknown; version?: unknown; cards?: unknown };
+    if (
+      obj.format !== 'paperboing-deck' ||
+      obj.version !== CARD_BOX_LIMITS.SCHEMA_VERSION ||
+      !Array.isArray(obj.cards)
+    ) {
+      return { ok: false, code: 'INVALID_FORMAT' };
+    }
+
+    const seenBatch = new Set<string>();
+    const toAdd: Array<{ qrText: string; stage: StageData }> = [];
+    let skippedDuplicate = 0;
+    let skippedInvalid = 0;
+    let skippedFull = 0;
+
+    for (let i = 0; i < obj.cards.length; i += 1) {
+      const entry = obj.cards[i];
+      if (typeof entry !== 'string') {
+        skippedInvalid += 1;
+        continue;
+      }
+      const normalized = entry.trim();
+      const decoded = decodeStage(normalized);
+      if (!decoded.ok) {
+        skippedInvalid += 1;
+        continue;
+      }
+      if (hasQrText(normalized) || seenBatch.has(normalized)) {
+        skippedDuplicate += 1;
+        continue;
+      }
+      seenBatch.add(normalized);
+      if (cards.length + toAdd.length >= CARD_BOX_LIMITS.MAX_CARDS) {
+        skippedFull += 1;
+        continue;
+      }
+      toAdd.push({ qrText: normalized, stage: decoded.stage });
+    }
+
+    if (toAdd.length === 0) {
+      return {
+        ok: true,
+        value: {
+          added: 0,
+          skippedDuplicate,
+          skippedInvalid,
+          skippedFull,
+          total: cards.length,
+          persisted: activeStorage !== null,
+        },
+      };
+    }
+
+    const committed = commitMutation(() => {
+      for (let i = toAdd.length - 1; i >= 0; i -= 1) {
+        const item = toAdd[i]!;
+        const { seq, id } = allocateSeqAndId();
+        const saved = buildSavedCard(id, item.qrText, item.stage, 'scanned', seq);
+        cards.unshift(saved);
+      }
+      return toAdd.length;
+    });
+
+    if (!committed.ok) {
+      return { ok: false, code: 'QUOTA_EXCEEDED' };
+    }
+
+    return {
+      ok: true,
+      value: {
+        added: committed.value,
+        skippedDuplicate,
+        skippedInvalid,
+        skippedFull,
+        total: cards.length,
+        persisted: committed.persisted,
+      },
+    };
+  }
+
   return {
     listCards,
     getCard,
@@ -576,6 +732,8 @@ export function createCardBox(storage?: StorageLike | null): CardBoxStore {
     deleteCard,
     restoreCard,
     count,
+    exportDeckJson,
+    importDeckJson,
   };
 }
 
@@ -611,4 +769,12 @@ export function deleteCard(id: string): CardBoxResult<{ deleted: SavedCard; inde
 
 export function restoreCard(card: SavedCard, index?: number): CardBoxResult<SavedCard> {
   return cardBox.restoreCard(card, index);
+}
+
+export function exportDeckJson(): string {
+  return cardBox.exportDeckJson();
+}
+
+export function importDeckJson(json: string): DeckImportResult {
+  return cardBox.importDeckJson(json);
 }

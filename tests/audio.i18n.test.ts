@@ -8,6 +8,7 @@ import {
   type IconId,
   type SfxId,
   type SimEvent,
+  type TitleId,
 } from '../src/core/types';
 import {
   ToySynth,
@@ -15,7 +16,14 @@ import {
   type AudioContextLike,
   type ToySfxId,
 } from '../src/audio/synth';
-import { STRINGS, loadLang, saveLang, t, type StringKey } from '../src/i18n/strings';
+import {
+  STRINGS,
+  formatCardTitle,
+  loadLang,
+  saveLang,
+  t,
+  type StringKey,
+} from '../src/i18n/strings';
 import {
   CARD_ICON_BG,
   getActionSvg,
@@ -87,6 +95,12 @@ const ALL_UI_ICONS: readonly UiIconName[] = [
   'pack',
   'arrowDown',
   'rotateTablet',
+  'lock',
+  'crayon',
+  'palette',
+  'scale100',
+  'touchHand',
+  'keyboard',
 ];
 
 const REQUIRED_STRING_KEYS: readonly StringKey[] = [
@@ -199,6 +213,45 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'cardTitle',
   'starterPack',
   'ruleHint',
+  'showRules',
+  'showPad',
+  'inputTitle',
+  'touchAuto',
+  'touchOn',
+  'touchOff',
+  'p2Mirror',
+  'srcPad',
+  'srcTouch',
+  'srcKeys',
+  'gamepadConnected',
+  'tapForSound',
+  'stampMover',
+  'stampPortal',
+  'playLocked',
+  'holdToUnlock',
+  'inkColor',
+  'inkCrayon',
+  'printScale100',
+  'exportDeck',
+  'importDeck',
+  'deckImported',
+  'deckImportErr',
+  'cardAdj_0',
+  'cardAdj_1',
+  'cardAdj_2',
+  'cardAdj_3',
+  'cardAdj_4',
+  'cardAdj_5',
+  'cardAdj_6',
+  'cardAdj_7',
+  'cardNoun_0',
+  'cardNoun_1',
+  'cardNoun_2',
+  'cardNoun_3',
+  'cardNoun_4',
+  'cardNoun_5',
+  'cardNoun_6',
+  'cardNoun_7',
 ];
 
 interface MockOscRecord {
@@ -409,6 +462,37 @@ describe('i18n EN/DE dictionary', () => {
     expect(() => saveLang('de')).not.toThrow();
     expect(loadLang()).toBe('en');
   });
+
+  it('formatCardTitle preserves starter_0..7 on diagonal and produces 64 unique compact titles in EN and DE', () => {
+    const ids: readonly (IconId & TitleId)[] = [0, 1, 2, 3, 4, 5, 6, 7];
+
+    for (const lang of ['en', 'de'] as const) {
+      const seen = new Set<string>();
+      for (const iconId of ids) {
+        for (const titleId of ids) {
+          const title = formatCardTitle(lang, iconId, titleId);
+          expect(title.trim().length).toBeGreaterThan(0);
+          expect(title).not.toContain('\n');
+
+          if (iconId === titleId) {
+            expect(title).toBe(t(lang, `starter_${titleId}` as StringKey));
+          } else {
+            const adj = t(lang, `cardAdj_${titleId}` as StringKey);
+            const noun = t(lang, `cardNoun_${iconId}` as StringKey);
+            if (lang === 'en') {
+              expect(title).toBe(`${adj} ${noun}`);
+              expect(title.length, `EN "${title}" <= 14 chars`).toBeLessThanOrEqual(14);
+            } else {
+              expect(title).toBe(`${adj}-${noun}`);
+              expect(title.length, `DE "${title}" <= 13 chars`).toBeLessThanOrEqual(13);
+            }
+          }
+          seen.add(title);
+        }
+      }
+      expect(seen.size, `${lang} formatCardTitle must produce 64 unique titles`).toBe(64);
+    }
+  });
 });
 
 describe('ToySynth procedural WebAudio synthesizer', () => {
@@ -571,6 +655,46 @@ describe('ToySynth procedural WebAudio synthesizer', () => {
     expect(env.oscillators[0]!.startedAt).toBeCloseTo(1.0, 4);
     expect(env.oscillators[2]!.startedAt).toBeCloseTo(1.025, 4);
     expect(env.oscillators[2]!.initialFreq!).toBeGreaterThan(env.oscillators[0]!.initialFreq!);
+  });
+
+  it('reports isAudioLocked() accurately across mute, unconstructed AudioContext, running, suspended, and interrupted states', () => {
+    // 1. Headless Node (no AudioContext ctor) -> false
+    const headless = new ToySynth();
+    headless.setMuted(false);
+    expect(headless.isAudioLocked()).toBe(false);
+
+    // 2. AudioContext ctor exists, not yet unlocked -> true, WITHOUT constructing AudioContext
+    const ctorSpy = vi.fn(() => createMockAudioContext({ initialState: 'suspended' }).ctx);
+    vi.stubGlobal('AudioContext', ctorSpy);
+
+    const lazy = new ToySynth();
+    lazy.setMuted(false);
+    expect(lazy.isAudioLocked()).toBe(true);
+    expect(ctorSpy).toHaveBeenCalledTimes(0);
+
+    // Muted always reports false
+    lazy.setMuted(true);
+    expect(lazy.isAudioLocked()).toBe(false);
+    expect(ctorSpy).toHaveBeenCalledTimes(0);
+
+    // 3. Attached suspended context -> true until unlock() transitions it to running
+    const suspEnv = createMockAudioContext({ initialState: 'suspended' });
+    const suspSynth = new ToySynth(suspEnv.ctx);
+    suspSynth.setMuted(false);
+    expect(suspSynth.isAudioLocked()).toBe(true);
+    suspSynth.unlock();
+    expect(suspSynth.isAudioLocked()).toBe(false);
+
+    // 4. iOS Safari 'interrupted' state -> true until resumed
+    const intEnv = createMockAudioContext({ initialState: 'interrupted' });
+    const intSynth = new ToySynth(intEnv.ctx);
+    intSynth.setMuted(false);
+    expect(intSynth.isAudioLocked()).toBe(true);
+    intSynth.setMuted(true);
+    expect(intSynth.isAudioLocked()).toBe(false);
+    intSynth.setMuted(false);
+    intSynth.unlock();
+    expect(intSynth.isAudioLocked()).toBe(false);
   });
 });
 

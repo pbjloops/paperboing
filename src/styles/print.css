@@ -40,6 +40,8 @@
   .qr-modal-backdrop,
   .cardbox-modal-backdrop,
   .rule-picker,
+  .play-dock,
+  .input-popover,
   .touch-overlay,
   .touch-controls,
   .scan-save-toast,
@@ -433,5 +435,70 @@
   .print-foot-ic svg {
     width: 100%;
     height: 100%;
+  }
+
+  /* =========================================================================
+   * Crayon / Ink-Saver B&W Mode (~80% Ink Savings, Exact 55mm x 85mm Geometry)
+   * Back QR plate stays 100% untouched pure #000000 on #FFFFFF!
+   * ========================================================================= */
+
+  .print-sheet.is-crayon-mode .print-card {
+    background: #ffffff !important;
+    border-color: #1e293b;
+  }
+
+  .print-sheet.is-crayon-mode .print-stage-img {
+    background: #ffffff !important;
+    border: 0.35mm solid #1e293b;
+  }
+
+  .print-sheet.is-crayon-mode .print-card-title {
+    width: 100%;
+    height: 6.4mm;
+    padding: 0 1.8mm;
+    box-sizing: border-box;
+    background: #ffffff !important;
+    border: 0.35mm solid #1e293b;
+    border-radius: 1.8mm;
+    justify-content: flex-start;
+    color: #1e293b;
+  }
+
+  .print-sheet.is-crayon-mode .print-crayon-line {
+    flex: 1;
+    height: 0;
+    margin-top: 2.2mm;
+    border-bottom: 0.35mm dotted #64748b;
+    display: inline-block;
+  }
+
+  .print-sheet.is-crayon-mode .print-title-emblem,
+  .print-sheet.is-crayon-mode .print-frog-pill {
+    background: #ffffff !important;
+    border: 0.3mm solid #1e293b;
+  }
+
+  .print-sheet.is-crayon-mode .print-card-rules {
+    background: #ffffff !important;
+    border: 0.3mm solid #1e293b;
+  }
+
+  .print-sheet.is-crayon-mode .print-title-emblem svg,
+  .print-sheet.is-crayon-mode .print-frog-pill svg,
+  .print-sheet.is-crayon-mode .print-mini-ic svg,
+  .print-sheet.is-crayon-mode .print-foot-ic svg {
+    filter: grayscale(100%) contrast(1.45);
+  }
+
+  .print-sheet.is-crayon-mode .print-dot {
+    color: #1e293b;
+  }
+
+  .print-sheet.is-crayon-mode .print-qr-plate,
+  .print-sheet.is-crayon-mode .print-qr-plate svg {
+    background: #ffffff !important;
+    filter: none !important;
+    shape-rendering: crispEdges !important;
+    image-rendering: pixelated !important;
   }
 }

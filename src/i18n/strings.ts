@@ -1,4 +1,4 @@
-import type { Lang } from '../core/types';
+import type { IconId, Lang, TitleId } from '../core/types';
 
 const LANG_STORAGE_KEY = 'paperboing_lang';
 
@@ -111,7 +111,46 @@ export type StringKey =
   | 'cardIcon'
   | 'cardTitle'
   | 'starterPack'
-  | 'ruleHint';
+  | 'ruleHint'
+  | 'showRules'
+  | 'showPad'
+  | 'inputTitle'
+  | 'touchAuto'
+  | 'touchOn'
+  | 'touchOff'
+  | 'p2Mirror'
+  | 'srcPad'
+  | 'srcTouch'
+  | 'srcKeys'
+  | 'gamepadConnected'
+  | 'tapForSound'
+  | 'stampMover'
+  | 'stampPortal'
+  | 'playLocked'
+  | 'holdToUnlock'
+  | 'inkColor'
+  | 'inkCrayon'
+  | 'printScale100'
+  | 'exportDeck'
+  | 'importDeck'
+  | 'deckImported'
+  | 'deckImportErr'
+  | 'cardAdj_0'
+  | 'cardAdj_1'
+  | 'cardAdj_2'
+  | 'cardAdj_3'
+  | 'cardAdj_4'
+  | 'cardAdj_5'
+  | 'cardAdj_6'
+  | 'cardAdj_7'
+  | 'cardNoun_0'
+  | 'cardNoun_1'
+  | 'cardNoun_2'
+  | 'cardNoun_3'
+  | 'cardNoun_4'
+  | 'cardNoun_5'
+  | 'cardNoun_6'
+  | 'cardNoun_7';
 
 export const STRINGS: Record<Lang, Record<StringKey, string>> = {
   en: {
@@ -224,6 +263,45 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     cardTitle: 'Card Name',
     starterPack: 'Starter Pack',
     ruleHint: 'Tap Rules!',
+    showRules: 'Show Rules',
+    showPad: 'Show Pad',
+    inputTitle: 'Controllers',
+    touchAuto: 'Auto',
+    touchOn: 'Touch',
+    touchOff: 'Off',
+    p2Mirror: 'P2 Mirror',
+    srcPad: 'Pad',
+    srcTouch: 'Touch',
+    srcKeys: 'Keys',
+    gamepadConnected: 'Controller Ready!',
+    tapForSound: 'Tap for Sound',
+    stampMover: 'Mover ↔↕',
+    stampPortal: 'Portal A/B',
+    playLocked: 'Play Lock On',
+    holdToUnlock: 'Hold 2s to Unlock',
+    inkColor: 'Color',
+    inkCrayon: 'Crayon',
+    printScale100: '100%',
+    exportDeck: 'Export',
+    importDeck: 'Import',
+    deckImported: 'Deck Imported!',
+    deckImportErr: 'Invalid Deck File',
+    cardAdj_0: 'Bouncy',
+    cardAdj_1: 'Turbo',
+    cardAdj_2: 'Magic',
+    cardAdj_3: 'Cloud',
+    cardAdj_4: 'Starry',
+    cardAdj_5: 'Mega',
+    cardAdj_6: 'Twin',
+    cardAdj_7: 'Cozy',
+    cardNoun_0: 'Frog',
+    cardNoun_1: 'Chili',
+    cardNoun_2: 'Portal',
+    cardNoun_3: 'Crown',
+    cardNoun_4: 'Star',
+    cardNoun_5: 'Spring',
+    cardNoun_6: 'Buddies',
+    cardNoun_7: 'Shroom',
   },
   de: {
     appName: 'PaperBoing',
@@ -335,12 +413,62 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     cardTitle: 'Karten-Name',
     starterPack: 'Starter-Paket',
     ruleHint: 'Regel tippen!',
+    showRules: 'Regeln zeigen',
+    showPad: 'Pad zeigen',
+    inputTitle: 'Steuerung',
+    touchAuto: 'Auto',
+    touchOn: 'Touch',
+    touchOff: 'Aus',
+    p2Mirror: 'P2 Spiegeln',
+    srcPad: 'Pad',
+    srcTouch: 'Touch',
+    srcKeys: 'Tasten',
+    gamepadConnected: 'Controller bereit!',
+    tapForSound: 'Tippen für Ton',
+    stampMover: 'Lift ↔↕',
+    stampPortal: 'Portal A/B',
+    playLocked: 'Spiel-Sperre an',
+    holdToUnlock: '2s halten zum Entsperren',
+    inkColor: 'Farbe',
+    inkCrayon: 'Ausmal',
+    printScale100: '100%',
+    exportDeck: 'Export',
+    importDeck: 'Import',
+    deckImported: 'Deck geladen!',
+    deckImportErr: 'Ungültige Datei',
+    cardAdj_0: 'Hüpf',
+    cardAdj_1: 'Turbo',
+    cardAdj_2: 'Zauber',
+    cardAdj_3: 'Wolken',
+    cardAdj_4: 'Stern',
+    cardAdj_5: 'Mega',
+    cardAdj_6: 'Duo',
+    cardAdj_7: 'Wunder',
+    cardNoun_0: 'Frosch',
+    cardNoun_1: 'Chili',
+    cardNoun_2: 'Portal',
+    cardNoun_3: 'Krone',
+    cardNoun_4: 'Stern',
+    cardNoun_5: 'Feder',
+    cardNoun_6: 'Team',
+    cardNoun_7: 'Pilz',
   },
 };
 
 export function t(lang: Lang, key: StringKey): string {
   const dict = STRINGS[lang] ?? STRINGS.en;
   return dict[key] ?? STRINGS.en[key];
+}
+
+export function formatCardTitle(lang: Lang, iconId: IconId, titleId: TitleId): string {
+  const ic = (iconId | 0) & 7;
+  const ti = (titleId | 0) & 7;
+  if (ic === ti) {
+    return t(lang, `starter_${ti}` as StringKey);
+  }
+  const adj = t(lang, `cardAdj_${ti}` as StringKey);
+  const noun = t(lang, `cardNoun_${ic}` as StringKey);
+  return lang === 'de' ? `${adj}-${noun}` : `${adj} ${noun}`;
 }
 
 export function loadLang(): Lang {

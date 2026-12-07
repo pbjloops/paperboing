@@ -33,8 +33,12 @@ import {
   type TitleId,
 } from '../core/types';
 import { toySynth } from '../audio/synth';
-import { t, type StringKey } from '../i18n/strings';
-import { downloadTradingCardPng, renderTradingCardPngCanvas } from '../qr/cardPng';
+import { formatCardTitle, t, type StringKey } from '../i18n/strings';
+import {
+  convertCanvasToCrayonLineArt,
+  downloadTradingCardPng,
+  renderTradingCardPngCanvas,
+} from '../qr/cardPng';
 import { renderQrSvg } from '../qr/cardSvg';
 import { decodeQrFromFile, startCameraScan, type CameraScanHandle } from '../qr/scanner';
 import {
@@ -56,9 +60,11 @@ import type { StageRenderer } from './renderer';
 export type QrTab = 'print' | 'scan';
 export type PrintMode = 'single' | 'a4-fold' | 'a4-9up';
 export type A4PageSide = 'fronts' | 'backs';
+export type InkMode = 'color' | 'crayon';
 
 const ICON_IDS: readonly IconId[] = [0, 1, 2, 3, 4, 5, 6, 7];
 const TITLE_COUNT = 8;
+const CAMERA_MAX_CODEWORDS = Math.ceil(CAMERA_LINK_LIMITS.HARD_MAX_BITS / 8); // 216 (V10-M)
 
 export interface QrModalCallbacks {
   onImportStage: (stage: StageData, qrText?: string) => void;
@@ -101,6 +107,7 @@ export class QrModal {
   private activeTab: QrTab = 'print';
   private printMode: PrintMode = 'single';
   private qrLinkMode: QrLinkMode = 'offline';
+  private inkMode: InkMode = 'color';
   private a4PageSide: A4PageSide = 'fronts';
   private lang: Lang = 'en';
   private stage: StageData | null = null;
@@ -161,6 +168,7 @@ export class QrModal {
     this.activeTab = tab;
     this.printMode = 'single';
     this.qrLinkMode = 'offline';
+    this.inkMode = 'color';
     this.a4PageSide = 'fronts';
     this.clearAutoClose();
     this.stopCamera();
@@ -178,6 +186,7 @@ export class QrModal {
     this.activeTab = 'print';
     this.printMode = valid.length <= 4 ? 'a4-fold' : 'a4-9up';
     this.qrLinkMode = 'offline';
+    this.inkMode = 'color';
     this.a4PageSide = 'fronts';
     this.clearAutoClose();
     this.stopCamera();
@@ -246,8 +255,8 @@ export class QrModal {
         rawQrText,
         payloadText: urlRes.url,
         effectiveMode: 'camera',
-        byteCount: urlRes.byteLength,
-        maxLimit: CAMERA_LINK_LIMITS.HARD_MAX_BYTES,
+        byteCount: Math.ceil(urlRes.bits / 8),
+        maxLimit: CAMERA_MAX_CODEWORDS,
         fitsRecommended: urlRes.fitsRecommended,
         cameraDisabledReason: null,
       };
@@ -450,6 +459,44 @@ export class QrModal {
 
     toggle.append(offlineBtn, urlBtn);
 
+    // Compact Color | Crayon ink toggle beside Offline | Link
+    const inkToggle = document.createElement('div');
+    inkToggle.className = 'qr-ink-toggle';
+    inkToggle.dataset.testid = 'qr-ink-toggle';
+    inkToggle.setAttribute('role', 'group');
+
+    const colorBtn = document.createElement('button');
+    colorBtn.type = 'button';
+    const colorActive = this.inkMode === 'color';
+    colorBtn.className = `qr-ink-btn ${colorActive ? 'is-selected' : ''}`;
+    colorBtn.dataset.testid = 'qr-ink-color';
+    colorBtn.setAttribute('aria-pressed', String(colorActive));
+    colorBtn.innerHTML = `<span class="qr-payload-ic">${getUiIconSvg('palette')}</span><span>${t(this.lang, 'inkColor')}</span>`;
+    colorBtn.addEventListener('click', () => {
+      if (this.inkMode === 'color') return;
+      toySynth.play('uiPop');
+      this.inkMode = 'color';
+      this.renderModal();
+      this.syncPrintSheet();
+    });
+
+    const crayonBtn = document.createElement('button');
+    crayonBtn.type = 'button';
+    const crayonActive = this.inkMode === 'crayon';
+    crayonBtn.className = `qr-ink-btn ${crayonActive ? 'is-selected is-crayon' : ''}`;
+    crayonBtn.dataset.testid = 'qr-ink-crayon';
+    crayonBtn.setAttribute('aria-pressed', String(crayonActive));
+    crayonBtn.innerHTML = `<span class="qr-payload-ic">${getUiIconSvg('crayon')}</span><span>${t(this.lang, 'inkCrayon')}</span>`;
+    crayonBtn.addEventListener('click', () => {
+      if (this.inkMode === 'crayon') return;
+      toySynth.play('uiPop');
+      this.inkMode = 'crayon';
+      this.renderModal();
+      this.syncPrintSheet();
+    });
+
+    inkToggle.append(colorBtn, crayonBtn);
+
     // Live hint pill
     let hintEl: HTMLElement;
     if (urlActive && !fitsRecommended) {
@@ -489,7 +536,7 @@ export class QrModal {
       hintEl = pill;
     }
 
-    bar.append(toggle, hintEl);
+    bar.append(toggle, inkToggle, hintEl);
     return bar;
   }
 
@@ -555,7 +602,7 @@ export class QrModal {
     cycleBtn.className = 'qr-title-cycle-btn';
     cycleBtn.dataset.testid = 'card-title-cycle';
     cycleBtn.dataset.titleId = String(stage.titleId);
-    cycleBtn.textContent = t(this.lang, `starter_${stage.titleId}` as StringKey);
+    cycleBtn.textContent = formatCardTitle(this.lang, stage.iconId, stage.titleId);
     cycleBtn.addEventListener('click', () => stepTitle(1));
 
     const nextBtn = document.createElement('button');
@@ -588,6 +635,27 @@ export class QrModal {
     `;
   }
 
+  private buildPrintTipsStrip(): HTMLDivElement {
+    const tips = document.createElement('div');
+    tips.className = 'qr-print-tips';
+    tips.dataset.testid = 'qr-print-tips';
+    tips.innerHTML = `
+      <span class="qr-print-tip-item">
+        <span class="qr-print-tip-ic">${getUiIconSvg('scale100')}</span>
+        <span>${t(this.lang, 'printScale100')}</span>
+      </span>
+      <span class="qr-print-tip-dot" aria-hidden="true">·</span>
+      <span class="qr-print-tip-item">
+        <span class="qr-print-tip-ic">${getUiIconSvg('scissors')}</span>
+      </span>
+      <span class="qr-print-tip-dot" aria-hidden="true">·</span>
+      <span class="qr-print-tip-item">
+        <span class="qr-print-tip-ic">${getUiIconSvg('fold')}</span>
+      </span>
+    `;
+    return tips;
+  }
+
   private exportActiveCardPng(stage: StageData, sim: SimState): void {
     const encoded = encodeStage(stage);
     if (!encoded.ok) {
@@ -598,13 +666,14 @@ export class QrModal {
     const qrMatrix = encodeQrMatrix(resolved.payloadText);
     const thumbCanvas = document.createElement('canvas');
     this.renderer.renderThumbnailToCanvas(thumbCanvas, stage, sim, 480, 520);
-    const title = t(this.lang, `starter_${stage.titleId}` as StringKey);
+    const title = formatCardTitle(this.lang, stage.iconId, stage.titleId);
     const pngCanvas = renderTradingCardPngCanvas({
       stage,
       title,
       qrMatrix,
       qrMode: resolved.effectiveMode,
       thumbCanvas,
+      inkSaver: this.inkMode === 'crayon',
     });
     downloadTradingCardPng(pngCanvas, `paperboing-card-${stage.titleId + 1}.png`);
     toySynth.play('cardFlip');
@@ -629,10 +698,12 @@ export class QrModal {
     container.append(payloadBar);
 
     // Row 3: Two-Sided Trading Card Preview
+    const isCrayon = this.inkMode === 'crayon';
     const previewRow = document.createElement('div');
     previewRow.className = 'qr-card-pair';
+    previewRow.dataset.inkMode = this.inkMode;
 
-    const titleText = t(this.lang, `starter_${stage.titleId}` as StringKey);
+    const titleText = formatCardTitle(this.lang, stage.iconId, stage.titleId);
     const iconBg = CARD_ICON_BG[stage.iconId] ?? CARD_ICON_BG[0];
     const iconSvg = getCardIconSvg(stage.iconId);
 
@@ -642,14 +713,21 @@ export class QrModal {
 
     const frontStageBox = document.createElement('div');
     frontStageBox.className = 'card-stage-thumb-wrap';
-    const thumbCanvas = document.createElement('canvas');
-    thumbCanvas.className = 'card-stage-thumb';
-    this.renderer.renderThumbnailToCanvas(thumbCanvas, stage, sim, 372, 392);
-    frontStageBox.append(thumbCanvas);
+    const rawThumbCanvas = document.createElement('canvas');
+    this.renderer.renderThumbnailToCanvas(rawThumbCanvas, stage, sim, 372, 392);
+    const displayThumb = isCrayon
+      ? convertCanvasToCrayonLineArt(rawThumbCanvas)
+      : rawThumbCanvas;
+    displayThumb.className = 'card-stage-thumb';
+    frontStageBox.append(displayThumb);
 
     const frontTitle = document.createElement('div');
-    frontTitle.className = 'card-front-title';
-    frontTitle.innerHTML = `<span class="card-title-emblem" style="background:${iconBg}">${iconSvg}</span><span class="card-title-text">${titleText}</span>`;
+    frontTitle.className = isCrayon ? 'card-front-title is-crayon-ribbon' : 'card-front-title';
+    if (isCrayon) {
+      frontTitle.innerHTML = `<span class="card-title-emblem">${iconSvg}</span><span class="card-crayon-line" style="display:inline-block;width:96px;height:0;margin-top:8px;border-bottom:1.5px dotted #627082;" aria-hidden="true"></span>`;
+    } else {
+      frontTitle.innerHTML = `<span class="card-title-emblem" style="background:${iconBg}">${iconSvg}</span><span class="card-title-text">${titleText}</span>`;
+    }
 
     const ruleStrip = document.createElement('div');
     ruleStrip.className = 'card-rule-preview';
@@ -756,7 +834,7 @@ export class QrModal {
 
     actions.append(savePngBtn, printBtn);
     footer.append(gauge, actions);
-    container.append(previewRow, customizer, footer);
+    container.append(previewRow, customizer, this.buildPrintTipsStrip(), footer);
   }
 
   private buildA4PreviewAndFooter(container: HTMLElement): void {
@@ -828,6 +906,7 @@ export class QrModal {
     sheetEl.dataset.testid = 'qr-a4-preview';
     sheetEl.dataset.printMode = this.printMode;
     sheetEl.dataset.pageSide = this.a4PageSide;
+    sheetEl.dataset.inkMode = this.inkMode;
 
     if (this.printMode === 'a4-fold') {
       const grid = document.createElement('div');
@@ -862,10 +941,16 @@ export class QrModal {
           cell.className = card ? 'qr-mini-9up-cell' : 'qr-mini-9up-cell is-empty';
           cell.dataset.slotIndex = String(i);
           if (card) {
-            cell.innerHTML = `
-              <img class="qr-mini-thumb" src="${card.thumbDataUrl}" alt="" />
-              <span class="qr-mini-title">${card.title}</span>
-            `;
+            cell.innerHTML =
+              this.inkMode === 'crayon'
+                ? `
+                  <img class="qr-mini-thumb" src="${card.thumbDataUrl}" alt="" />
+                  <span class="qr-mini-crayon-line" aria-hidden="true"></span>
+                `
+                : `
+                  <img class="qr-mini-thumb" src="${card.thumbDataUrl}" alt="" />
+                  <span class="qr-mini-title">${card.title}</span>
+                `;
           }
           grid.append(cell);
         }
@@ -905,7 +990,7 @@ export class QrModal {
       if (!c.fitsRecommended) allFitRecommended = false;
     }
 
-    const maxLimit = anyCardCamera ? CAMERA_LINK_LIMITS.HARD_MAX_BYTES : LIMITS.MAX_QR_CHARS;
+    const maxLimit = anyCardCamera ? CAMERA_MAX_CODEWORDS : LIMITS.MAX_QR_CHARS;
 
     const gauge = document.createElement('div');
     gauge.className = 'qr-byte-gauge';
@@ -954,7 +1039,7 @@ export class QrModal {
 
     actions.append(savePngBtn, printBtn);
     footer.append(gauge, actions);
-    container.append(stageWrap, footer);
+    container.append(stageWrap, this.buildPrintTipsStrip(), footer);
   }
 
   private buildScanTab(container: HTMLElement): void {
@@ -1116,8 +1201,10 @@ export class QrModal {
       const qrSvgPrint = renderQrSvg(matrix, { quietZone: 4, sizePx: 260 });
       const qrSvgMini = renderQrSvg(matrix, { quietZone: 4, sizePx: 96 });
       this.renderer.renderThumbnailToCanvas(scratchCanvas, stage, sim, 480, 520);
-      const thumbDataUrl = scratchCanvas.toDataURL('image/png');
-      const title = t(this.lang, `starter_${stage.titleId}` as StringKey);
+      const artCanvas =
+        this.inkMode === 'crayon' ? convertCanvasToCrayonLineArt(scratchCanvas) : scratchCanvas;
+      const thumbDataUrl = artCanvas.toDataURL('image/png');
+      const title = formatCardTitle(this.lang, stage.iconId, stage.titleId);
 
       prepared.push({
         stage,
@@ -1150,8 +1237,13 @@ export class QrModal {
 
     const iconBg = CARD_ICON_BG[card.stage.iconId] ?? CARD_ICON_BG[0];
     const frontTitle = document.createElement('div');
-    frontTitle.className = 'print-card-title';
-    frontTitle.innerHTML = `<span class="print-title-emblem" style="background:${iconBg}">${getCardIconSvg(card.stage.iconId)}</span><span class="print-title-text">${card.title}</span>`;
+    if (this.inkMode === 'crayon') {
+      frontTitle.className = 'print-card-title is-crayon-ribbon';
+      frontTitle.innerHTML = `<span class="print-title-emblem">${getCardIconSvg(card.stage.iconId)}</span><span class="print-crayon-line" aria-hidden="true"></span>`;
+    } else {
+      frontTitle.className = 'print-card-title';
+      frontTitle.innerHTML = `<span class="print-title-emblem" style="background:${iconBg}">${getCardIconSvg(card.stage.iconId)}</span><span class="print-title-text">${card.title}</span>`;
+    }
 
     const frontRules = document.createElement('div');
     frontRules.className = 'print-card-rules';
@@ -1191,8 +1283,17 @@ export class QrModal {
     legend.className = 'print-sheet-legend';
     legend.setAttribute('aria-hidden', 'true');
 
+    const scaleItem = `
+      <span class="print-legend-item">
+        <span class="print-legend-ic">${getUiIconSvg('scale100')}</span>
+        <span>${t(this.lang, 'printScale100')}</span>
+      </span>
+    `;
+
     if (kind === 'fold') {
       legend.innerHTML = `
+        ${scaleItem}
+        <span class="print-legend-sep">·</span>
         <span class="print-legend-item">
           <span class="print-legend-ic">${getUiIconSvg('scissors')}</span>
           <span class="print-legend-dash"></span>
@@ -1206,6 +1307,8 @@ export class QrModal {
     } else {
       const pageLabel = kind === '9up-front' ? '1/2' : '2/2';
       legend.innerHTML = `
+        ${scaleItem}
+        <span class="print-legend-sep">·</span>
         <span class="print-legend-item">
           <span class="print-legend-ic">${getUiIconSvg('scissors')}</span>
           <span class="print-legend-dash"></span>
@@ -1227,6 +1330,8 @@ export class QrModal {
     this.printSheetEl.innerHTML = '';
     this.printSheetEl.dataset.printMode = this.printMode;
     this.printSheetEl.dataset.qrMode = this.qrLinkMode;
+    this.printSheetEl.dataset.inkMode = this.inkMode;
+    this.printSheetEl.classList.toggle('is-crayon-mode', this.inkMode === 'crayon');
 
     const cards = this.prepareDeckCards();
     if (cards.length === 0) return;

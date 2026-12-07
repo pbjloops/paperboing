@@ -1,8 +1,23 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { base45Encode, decodeStage, encodeStage } from '../src/core/codec';
 import { STARTER_STAGES } from '../src/core/presets';
-import { encodeQrMatrix } from '../src/core/qr';
-import { QR_PREFIX, cloneStage, type IconId, type StageData } from '../src/core/types';
+import { encodeQrMatrix, measureQrVersion } from '../src/core/qr';
+import {
+  ACTOR,
+  GRID_W,
+  QR_PREFIX,
+  RULE_ACTION,
+  RULE_SUBJECT,
+  RULE_TRIGGER,
+  SCHEMA_VERSION,
+  THEME,
+  TILE,
+  TILE_COUNT,
+  cloneStage,
+  tileIndex,
+  type IconId,
+  type StageData,
+} from '../src/core/types';
 import { renderQrToRgba } from '../src/qr/cardSvg';
 import {
   CARD_HEIGHT,
@@ -334,7 +349,16 @@ describe('URL QR Codec (urlCodec.ts)', () => {
     expect(decodeQrPayload(null as unknown as string)).toEqual({ ok: false, code: 'BAD_PREFIX' });
   });
 
-  it('enforces exact Camera Link byte thresholds (<=152, 153..213, >213, and NO_BASE)', () => {
+  it('enforces exact Camera Link bit/version thresholds (<=1232 V8-M, 1233..1728 V9-V10-M, >1728 TOO_LONG, and NO_BASE)', () => {
+    expect(CAMERA_LINK_LIMITS).toEqual({
+      RECOMMENDED_MAX_VERSION: 8,
+      HARD_MAX_VERSION: 10,
+      RECOMMENDED_MAX_BITS: 1232,
+      HARD_MAX_BITS: 1728,
+      RECOMMENDED_MAX_BYTES: 152,
+      HARD_MAX_BYTES: 213,
+    });
+
     const starter0 = encodeStage(STARTER_STAGES[0]!);
     expect(starter0.ok).toBe(true);
     if (!starter0.ok) return;
@@ -347,56 +371,190 @@ describe('URL QR Codec (urlCodec.ts)', () => {
       byteLength: 0,
     });
 
-    // Craft exact byteLength tests around 152 and 213 using clean ASCII payload + base
-    const payload = 'PB1:' + 'A'.repeat(96); // 100 bytes
-    // url = base + '#' + payload -> byteLength = base.length + 1 + 100
+    // Prefix 'https://a.example/#' is 19 bytes (Byte segment at V<=9: 4+8+19*8 = 164 bits; at V10: 4+16+19*8 = 172 bits).
+    // Suffix 'PB1:' + 'A'.repeat(N) is all QR-Alphanumeric -> 2-segment [Byte 19, Alnum A]:
+    const shortBase = 'https://a.example/';
 
-    const base152 = 'https://a.example/' + 'x'.repeat(51 - 18); // 51 bytes -> total 152 B
-    const res152 = encodeCameraUrl(payload, base152);
-    expect(res152).toEqual({
+    // Exact V8-M max with B=19: A=191 -> 164 + (4+9+95*11+6) = 1228 <= 1232 bits (210 bytes total!)
+    const payloadV8 = 'PB1:' + 'A'.repeat(187);
+    const resV8 = encodeCameraUrl(payloadV8, shortBase);
+    expect(resV8).toEqual({
       ok: true,
-      url: `${base152}#${payload}`,
-      byteLength: 152,
+      url: `${shortBase}#${payloadV8}`,
+      byteLength: 210,
+      version: 8,
+      bits: 1228,
+      capacityBits: 1232,
       fitsRecommended: true,
       fitsHardCap: true,
     });
-    if (res152.ok) {
-      expect(encodeQrMatrix(res152.url).version).toBe(8);
+    if (resV8.ok) {
+      expect(encodeQrMatrix(resV8.url).version).toBe(8);
     }
 
-    const base153 = base152 + 'y'; // 52 bytes -> total 153 B
-    const res153 = encodeCameraUrl(payload, base153);
-    expect(res153).toEqual({
+    // One char past V8-M: A=192 -> 164 + (4+9+96*11) = 1233 > 1232 bits -> V9-M (1456 bits)
+    const payloadV9 = 'PB1:' + 'A'.repeat(188);
+    const resV9 = encodeCameraUrl(payloadV9, shortBase);
+    expect(resV9).toEqual({
       ok: true,
-      url: `${base153}#${payload}`,
-      byteLength: 153,
+      url: `${shortBase}#${payloadV9}`,
+      byteLength: 211,
+      version: 9,
+      bits: 1233,
+      capacityBits: 1456,
       fitsRecommended: false,
       fitsHardCap: true,
     });
-    if (res153.ok) {
-      expect(encodeQrMatrix(res153.url).version).toBe(9);
+    if (resV9.ok) {
+      expect(encodeQrMatrix(resV9.url).version).toBe(9);
     }
 
-    const base213 = 'https://a.example/' + 'z'.repeat(112 - 18); // 112 bytes -> total 213 B
-    const res213 = encodeCameraUrl(payload, base213);
-    expect(res213).toEqual({
+    // Exact V10-M max with B=19: A=280 -> 172 + (4+11+140*11) = 1727 <= 1728 bits (299 bytes total!)
+    const payloadV10 = 'PB1:' + 'A'.repeat(276);
+    const resV10 = encodeCameraUrl(payloadV10, shortBase);
+    expect(resV10).toEqual({
       ok: true,
-      url: `${base213}#${payload}`,
-      byteLength: 213,
+      url: `${shortBase}#${payloadV10}`,
+      byteLength: 299,
+      version: 10,
+      bits: 1727,
+      capacityBits: 1728,
       fitsRecommended: false,
       fitsHardCap: true,
     });
-    if (res213.ok) {
-      // Exact V10-M Byte-mode ceiling — MUST NOT throw RangeError!
-      expect(encodeQrMatrix(res213.url).version).toBe(10);
+    if (resV10.ok) {
+      // Exact V10-M 2-segment ceiling — MUST NOT throw RangeError!
+      expect(encodeQrMatrix(resV10.url).version).toBe(10);
     }
 
-    const base214 = base213 + 'q'; // 113 bytes -> total 214 B (> HARD_MAX_BYTES)
-    expect(encodeCameraUrl(payload, base214)).toEqual({
+    // One char past V10-M: A=281 -> 172 + (4+11+140*11+6) = 1733 > 1728 bits -> TOO_LONG
+    const payloadTooLong = 'PB1:' + 'A'.repeat(277);
+    expect(measureQrVersion(`${shortBase}#${payloadTooLong}`)).toBeNull();
+    expect(encodeCameraUrl(payloadTooLong, shortBase)).toEqual({
       ok: false,
       reason: 'TOO_LONG',
-      byteLength: 214,
+      byteLength: 300,
     });
+  });
+
+  it('packs >152 B rich Camera Link URL into V8-M via 2-segment [Byte, Alnum] and round-trips through jsQR', () => {
+    // Build a dense playable stage whose PB1: payload is ~145-160 chars so URL > 170 chars (> legacy 152 B)
+    const tiles = new Uint8Array(TILE_COUNT);
+    for (let gx = 0; gx < GRID_W; gx++) {
+      tiles[tileIndex(gx, 8)] = gx % 3 === 0 ? TILE.CRATE : TILE.GRASS;
+      tiles[tileIndex(gx, 9)] = gx % 2 === 0 ? TILE.DIRT : TILE.GRASS;
+    }
+    for (let i = 0; i < 42; i++) {
+      const gx = (i * 3) % GRID_W;
+      const gy = 2 + (i % 5);
+      tiles[tileIndex(gx, gy)] = (i % 7) + 1;
+    }
+
+    const richStage: StageData = {
+      version: SCHEMA_VERSION,
+      themeId: THEME.CANDY,
+      iconId: 4,
+      titleId: 3,
+      twoPlayer: true,
+      seed: 9001,
+      tiles,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 },
+        { kind: ACTOR.FROG2, gx: 2, gy: 7, param: 0 },
+        { kind: ACTOR.SPRING, gx: 4, gy: 7, param: 1 },
+        { kind: ACTOR.STAR, gx: 6, gy: 5, param: 0 },
+        { kind: ACTOR.STAR, gx: 9, gy: 4, param: 0 },
+        { kind: ACTOR.CHILI, gx: 7, gy: 7, param: 0 },
+        { kind: ACTOR.PORTAL_A, gx: 10, gy: 7, param: 0 },
+        { kind: ACTOR.PORTAL_B, gx: 3, gy: 2, param: 0 },
+        { kind: ACTOR.CROWN, gx: 14, gy: 3, param: 1 },
+      ],
+      rules: [
+        { subject: RULE_SUBJECT.FROG, trigger: RULE_TRIGGER.SPRING, action: RULE_ACTION.BOING, enabled: true },
+        { subject: RULE_SUBJECT.FROG, trigger: RULE_TRIGGER.STAR, action: RULE_ACTION.SPARK_POP, enabled: true },
+        { subject: RULE_SUBJECT.FROG, trigger: RULE_TRIGGER.CHILI, action: RULE_ACTION.SPEED_BURST, enabled: true },
+        { subject: RULE_SUBJECT.FROG, trigger: RULE_TRIGGER.PORTAL, action: RULE_ACTION.TELEPORT, enabled: true },
+        { subject: RULE_SUBJECT.BOTH_FROGS, trigger: RULE_TRIGGER.CROWN, action: RULE_ACTION.CONFETTI_WIN, enabled: true },
+      ],
+    };
+
+    const enc = encodeStage(richStage);
+    expect(enc.ok).toBe(true);
+    if (!enc.ok) return;
+
+    const camRes = encodeCameraUrl(enc.qrText, TEST_BASE);
+    expect(camRes.ok).toBe(true);
+    if (!camRes.ok) return;
+
+    // Must exceed legacy 152 B Byte-only V8 limit yet STILL fit V8-M thanks to 2-segment packing!
+    expect(camRes.byteLength).toBeGreaterThan(165);
+    expect(camRes.byteLength).toBeLessThanOrEqual(205);
+    expect(camRes.version).toBe(8);
+    expect(camRes.fitsRecommended).toBe(true);
+    expect(camRes.bits).toBeLessThanOrEqual(CAMERA_LINK_LIMITS.RECOMMENDED_MAX_BITS);
+
+    const measure = measureQrVersion(camRes.url);
+    expect(measure).not.toBeNull();
+    expect(measure!.mode).toBe('byte+alnum');
+    expect(measure!.bytePrefixBytes).toBe(utf8ByteLength(`${TEST_BASE}#`));
+    expect(measure!.alnumSuffixChars).toBe(camRes.url.length - `${TEST_BASE}#`.length);
+
+    // Full QR matrix -> RGBA -> jsQR decode round-trip back to canonical StageData
+    const matrix = encodeQrMatrix(camRes.url);
+    expect(matrix.version).toBe(8);
+    expect(matrix.size).toBe(49);
+
+    const rgba = renderQrToRgba(matrix, { quietZone: 4, scale: 5 });
+    const scan = decodeQrFromImageData(rgba.data, rgba.width, rgba.height);
+    expect(scan.ok).toBe(true);
+    if (!scan.ok) return;
+
+    expect(scan.qrText).toBe(enc.qrText);
+    expectStagesEqual(scan.stage, richStage);
+  });
+
+  it('measures alnum, byte, byte+alnum, and surrogate-pair prefixes accurately without throwing', () => {
+    // Pure Alphanumeric
+    const alnum = measureQrVersion('PB1:HELLO WORLD 123');
+    expect(alnum).toEqual({
+      version: 1,
+      bits: 4 + 9 + 9 * 11 + 6,
+      capacityBits: 128,
+      mode: 'alnum',
+      bytePrefixBytes: 0,
+      alnumSuffixChars: 19,
+    });
+
+    // Short trailing alnum suffix (<=5 chars) stays single Byte segment because split overhead is larger
+    const shortSuffix = measureQrVersion('https://a.de/123');
+    expect(shortSuffix).not.toBeNull();
+    expect(shortSuffix!.mode).toBe('byte');
+    expect(shortSuffix!.bytePrefixBytes).toBe(16);
+    expect(shortSuffix!.alnumSuffixChars).toBe(0);
+
+    // UTF-8 emoji surrogate-pair prefix + Alphanumeric suffix never splits surrogate pairs
+    const emojiUrl = 'https://boing.example/🐸/#PB1:ABCDEF0123456789';
+    const emojiMeasure = measureQrVersion(emojiUrl);
+    expect(emojiMeasure).not.toBeNull();
+    expect(emojiMeasure!.mode).toBe('byte+alnum');
+    expect(emojiMeasure!.bytePrefixBytes).toBe(utf8ByteLength('https://boing.example/🐸/#'));
+    expect(emojiMeasure!.alnumSuffixChars).toBe('PB1:ABCDEF0123456789'.length);
+
+    // Emoji+alnum QR matrix encodes and round-trips through jsQR cleanly
+    const emojiMatrix = encodeQrMatrix(emojiUrl);
+    expect(emojiMatrix.version).toBe(emojiMeasure!.version);
+    const emojiRgba = renderQrToRgba(emojiMatrix, { quietZone: 4, scale: 5 });
+    // decodeQrFromImageData extracts #PB1:... (will fail CRC on fake payload, proving jsQR decoded the full URL)
+    const emojiScan = decodeQrFromImageData(emojiRgba.data, emojiRgba.width, emojiRgba.height);
+    expect(emojiScan.ok).toBe(false);
+    if (!emojiScan.ok) {
+      expect(emojiScan.code).not.toBe('NO_QR_FOUND');
+      expect(emojiScan.code).not.toBe('BAD_PREFIX');
+    }
+
+    // Over V10-M returns null without throwing
+    expect(measureQrVersion('A'.repeat(312))).toBeNull();
+    expect(measureQrVersion('a'.repeat(214))).toBeNull();
   });
 
   it('resolves window.location cleanly for http:/https:, ignores file:, and clears hash safely', () => {

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { INPUT } from '../src/core/types';
-import { InputManager } from '../src/ui/input';
+import { GamepadManager, InputManager, type GamepadLike } from '../src/ui/input';
 import {
   TouchControls,
   createPortraitGuard,
@@ -179,6 +179,7 @@ interface MockBrowserEnv {
   setElementFromPoint: (fn: (x: number, y: number) => MockElement | null) => void;
   setVisibilityState: (state: 'visible' | 'hidden') => void;
   setViewport: (width: number, height: number) => void;
+  setGamepads: (pads: readonly (GamepadLike | null | undefined)[]) => void;
   dispatchWindow: (type: string, event?: Record<string, unknown>) => void;
   dispatchDocument: (type: string, event?: Record<string, unknown>) => void;
   cleanup: () => void;
@@ -202,6 +203,7 @@ function installMockBrowser(opts?: {
   let visibilityState: 'visible' | 'hidden' = 'visible';
   let innerWidth = opts?.innerWidth ?? 1280;
   let innerHeight = opts?.innerHeight ?? 720;
+  let gamepadsList: readonly (GamepadLike | null | undefined)[] = [];
 
   const mockWindow = {
     get innerWidth() {
@@ -251,7 +253,7 @@ function installMockBrowser(opts?: {
 
   const mockNavigator = {
     maxTouchPoints: opts?.maxTouchPoints ?? 0,
-    getGamepads: () => [],
+    getGamepads: () => gamepadsList,
   };
 
   const mockLocalStorage = {
@@ -282,6 +284,9 @@ function installMockBrowser(opts?: {
     setViewport(width, height) {
       innerWidth = width;
       innerHeight = height;
+    },
+    setGamepads(pads) {
+      gamepadsList = pads;
     },
     dispatchWindow(type, event = {}) {
       for (const fn of windowListeners.get(type) ?? []) {
@@ -554,6 +559,296 @@ describe('TouchControls Multi-Touch Overlay', () => {
 
     tc.destroy();
     expect(activeEnv.windowListeners.get('orientationchange')?.size ?? 0).toBe(0);
+  });
+
+  it('supports .play-dock setPref, P2 mirror persistence, and hybrid setGamepadStatus auto-hiding', () => {
+    activeEnv = installMockBrowser({ coarse: true, maxTouchPoints: 5 });
+    const host = new MockElement('div');
+    let latest = { p1: 0, p2: 0 };
+    const tc = new TouchControls(host as unknown as HTMLElement, {
+      onChange: (p1, p2) => {
+        latest = { p1, p2 };
+      },
+    });
+    tc.setVisible(true);
+    tc.setTwoPlayer(true);
+
+    const overlay = host.findByTestId('touch-overlay')!;
+    const clusterP1 = host.findByClass('touch-cluster-p1')!;
+    const clusterP2 = host.findByClass('touch-cluster-p2')!;
+    const p1Right = host.findByTestId('touch-p1-right')!;
+    const p2Jump = host.findByTestId('touch-p2-jump')!;
+
+    // Default P2 DOM order is [dpadP2, jumpP2] ([◀][▶][▲]) and mirror is false
+    expect(tc.getP2Mirrored()).toBe(false);
+    expect(overlay.classList.contains('is-p2-mirrored')).toBe(false);
+    expect(clusterP2.children[0]?.classList.contains('touch-dpad-p2')).toBe(true);
+    expect(clusterP2.children[1]?.classList.contains('touch-jump-p2')).toBe(true);
+
+    // Toggle P2 mirror persists to localStorage and toggles CSS class
+    tc.setP2Mirrored(true);
+    expect(tc.getP2Mirrored()).toBe(true);
+    expect(overlay.classList.contains('is-p2-mirrored')).toBe(true);
+    expect(activeEnv.storage.get('paperboing_p2_mirror')).toBe('1');
+    tc.setP2Mirrored(false);
+    expect(overlay.classList.contains('is-p2-mirrored')).toBe(false);
+    expect(activeEnv.storage.get('paperboing_p2_mirror')).toBe('0');
+
+    // In 'auto' mode on touch device, dock is visible when no pads own players
+    expect(tc.getPref()).toBe('auto');
+    expect(tc.isDockVisible()).toBe(true);
+
+    // Hold P1 touch + P2 touch, then connect P1 gamepad -> hides P1 cluster & clears P1 pointer only!
+    p1Right.dispatch('pointerdown', { pointerId: 41, pointerType: 'touch', button: 0 });
+    p2Jump.dispatch('pointerdown', { pointerId: 42, pointerType: 'touch', button: 0 });
+    expect(latest).toEqual({ p1: INPUT.RIGHT, p2: INPUT.JUMP });
+
+    tc.setGamepadStatus({ p1HasPad: true, p2HasPad: false });
+    expect(clusterP1.classList.contains('is-pad-hidden')).toBe(true);
+    expect(clusterP2.classList.contains('is-pad-hidden')).toBe(false);
+    expect(latest).toEqual({ p1: 0, p2: INPUT.JUMP });
+    expect(tc.isDockVisible()).toBe(true);
+
+    // Both players have pads in 2P -> entire dock hides cleanly
+    tc.setGamepadStatus({ p1HasPad: true, p2HasPad: true });
+    expect(clusterP2.classList.contains('is-pad-hidden')).toBe(true);
+    expect(latest).toEqual({ p1: 0, p2: 0 });
+    expect(tc.isDockVisible()).toBe(false);
+
+    // 1P with P1 pad -> dock hides cleanly
+    tc.setTwoPlayer(false);
+    tc.setGamepadStatus({ p1HasPad: true, p2HasPad: false });
+    expect(tc.isDockVisible()).toBe(false);
+
+    // Explicit setPref('on') NEVER pad-hides clusters even when pads are active
+    tc.setTwoPlayer(true);
+    tc.setPref('on');
+    expect(activeEnv.storage.get('paperboing_touch_pref')).toBe('on');
+    expect(tc.isDockVisible()).toBe(true);
+    expect(clusterP1.classList.contains('is-pad-hidden')).toBe(false);
+    expect(clusterP2.classList.contains('is-pad-hidden')).toBe(false);
+
+    // Explicit setPref('off') hides dock
+    tc.setPref('off');
+    expect(activeEnv.storage.get('paperboing_touch_pref')).toBe('off');
+    expect(tc.isDockVisible()).toBe(false);
+
+    // Back to setPref('auto') removes storage override
+    tc.setPref('auto');
+    expect(activeEnv.storage.has('paperboing_touch_pref')).toBe(false);
+
+    tc.destroy();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 2a. Bluetooth GamepadManager & Hybrid Auto-Routing (Wave 4A)
+// ---------------------------------------------------------------------------
+
+function makeStandardPad(opts?: {
+  id?: string;
+  connected?: boolean;
+  axes?: number[];
+  pressedButtons?: number[];
+  buttonValues?: Record<number, number>;
+}): GamepadLike {
+  const buttons = Array.from({ length: 16 }, (_, idx) => {
+    const val = opts?.buttonValues?.[idx];
+    const pressed = Boolean(opts?.pressedButtons?.includes(idx) || (val !== undefined && val > 0.5));
+    return { pressed, value: val ?? (pressed ? 1 : 0) };
+  });
+  return {
+    id: opts?.id ?? 'Xbox Wireless Controller',
+    connected: opts?.connected ?? true,
+    mapping: 'standard',
+    axes: opts?.axes ?? [0, 0, 0, 0],
+    buttons,
+  };
+}
+
+function makeJoyConPad(
+  side: 'L' | 'R',
+  opts?: {
+    connected?: boolean;
+    hat?: number;
+    axes?: number[];
+    pressedButtons?: number[];
+  },
+): GamepadLike {
+  const axes = opts?.axes ? [...opts.axes] : [0, 0, 0, 0, 0, 0, 0, 0, 0, opts?.hat ?? 3.2857];
+  if (axes.length < 10) {
+    while (axes.length < 9) axes.push(0);
+    axes.push(opts?.hat ?? 3.2857);
+  }
+  const buttons = Array.from({ length: 16 }, (_, idx) => {
+    const pressed = Boolean(opts?.pressedButtons?.includes(idx));
+    return { pressed, value: pressed ? 1 : 0 };
+  });
+  return {
+    id: side === 'L' ? 'Joy-Con (L) (STANDARD GAMEPAD Vendor: 057e)' : 'Joy-Con (R)',
+    connected: opts?.connected ?? true,
+    mapping: '',
+    axes,
+    buttons,
+  };
+}
+
+describe('Bluetooth GamepadManager & Hybrid InputManager', () => {
+  it('handles Safari sparse getGamepads() slots, press-to-wake, immediate waking frame, and clean disconnect', () => {
+    let pads: (GamepadLike | null | undefined)[] = [
+      null,
+      undefined,
+      makeStandardPad({ id: 'Virtual Idle HID' }),
+      null,
+    ];
+    const gm = new GamepadManager(() => pads);
+
+    // Idle connected pad is ignored (not awake yet)
+    const r0 = gm.poll(false);
+    expect(r0.status.connectedCount).toBe(0);
+    expect(r0.status.anyActive).toBe(false);
+    expect(r0.p1Bits).toBe(0);
+
+    // Waking press on sparse slot 2 registers immediately and processes waking frame
+    pads = [null, undefined, makeStandardPad({ pressedButtons: [0] }), null];
+    const r1 = gm.poll(false);
+    expect(r1.status.connectedCount).toBe(1);
+    expect(r1.status.p1PadIndex).toBe(2);
+    expect(r1.status.p1Source).toBe('gamepad');
+    expect(r1.status.justPressedAny).toBe(true);
+    expect(r1.p1Bits).toBe(INPUT.JUMP);
+    expect(r1.couchActions).toEqual(['playAgain']);
+
+    // Holding button on next frame does NOT re-fire rising-edge couch action
+    const r2 = gm.poll(false);
+    expect(r2.p1Bits).toBe(INPUT.JUMP);
+    expect(r2.couchActions).toEqual([]);
+    expect(r2.status.justPressedAny).toBe(false);
+
+    // Clean disconnect prunes slot and zeroes bits (zero stuck inputs)
+    pads = [null, undefined, null, null];
+    const r3 = gm.poll(false);
+    expect(r3.status.connectedCount).toBe(0);
+    expect(r3.status.p1PadIndex).toBeNull();
+    expect(r3.p1Bits).toBe(0);
+  });
+
+  it('enforces per-pad stick deadzone hysteresis (0.28 engage / 0.20 release)', () => {
+    let pad = makeStandardPad({ pressedButtons: [0] });
+    const gm = new GamepadManager(() => [pad]);
+    gm.poll(false); // wake pad
+
+    // Below 0.28 engage threshold stays neutral
+    pad = makeStandardPad({ axes: [0.25, 0, 0, 0] });
+    expect(gm.poll(false).p1Bits).toBe(0);
+
+    // Above 0.28 engages RIGHT
+    pad = makeStandardPad({ axes: [0.3, 0, 0, 0] });
+    expect(gm.poll(false).p1Bits).toBe(INPUT.RIGHT);
+
+    // Dropping to 0.22 stays engaged (hysteresis > 0.20)
+    pad = makeStandardPad({ axes: [0.22, 0, 0, 0] });
+    expect(gm.poll(false).p1Bits).toBe(INPUT.RIGHT);
+
+    // Dropping below 0.20 releases to neutral
+    pad = makeStandardPad({ axes: [0.19, 0, 0, 0] });
+    expect(gm.poll(false).p1Bits).toBe(0);
+
+    // Negative direction: -0.30 engages LEFT, -0.22 holds, -0.19 releases
+    pad = makeStandardPad({ axes: [-0.3, 0, 0, 0] });
+    expect(gm.poll(false).p1Bits).toBe(INPUT.LEFT);
+    pad = makeStandardPad({ axes: [-0.22, 0, 0, 0] });
+    expect(gm.poll(false).p1Bits).toBe(INPUT.LEFT);
+    pad = makeStandardPad({ axes: [-0.19, 0, 0, 0] });
+    expect(gm.poll(false).p1Bits).toBe(0);
+  });
+
+  it('maps Switch single sideways Joy-Con (L) and (R) hat/axes and ignores neutral axes[9] > 1.05', () => {
+    let pads: GamepadLike[] = [makeJoyConPad('L', { hat: 3.2857 }), makeJoyConPad('R', { hat: 3.2857 })];
+    const gm = new GamepadManager(() => pads);
+
+    // Neutral Joy-Con hat (> 1.05) must NOT wake either Joy-Con
+    expect(gm.poll(true).status.connectedCount).toBe(0);
+
+    // Joy-Con (L): portrait North (hat = -1.0 -> step 0) rotates to LEFT; btn[0] -> JUMP
+    // Joy-Con (R): portrait North (hat = -1.0 -> step 0) rotates to RIGHT; btn[2] -> ACTION
+    pads = [
+      makeJoyConPad('L', { hat: -1.0, pressedButtons: [0] }),
+      makeJoyConPad('R', { hat: -1.0, pressedButtons: [2] }),
+    ];
+    const r1 = gm.poll(true);
+    expect(r1.status.connectedCount).toBe(2);
+    expect(r1.p1Bits).toBe(INPUT.LEFT | INPUT.JUMP);
+    expect(r1.p2Bits).toBe(INPUT.RIGHT | INPUT.ACTION);
+
+    // Fallback rotated axes[1] when hat is neutral: ay = 0.8 -> L=RIGHT, R=LEFT
+    pads = [
+      makeJoyConPad('L', { hat: 3.2857, axes: [0, 0.8, 0, 0, 0, 0, 0, 0, 0, 3.2857] }),
+      makeJoyConPad('R', { hat: 3.2857, axes: [0, 0.8, 0, 0, 0, 0, 0, 0, 0, 3.2857] }),
+    ];
+    const r2 = gm.poll(true);
+    expect(r2.p1Bits).toBe(INPUT.RIGHT);
+    expect(r2.p2Bits).toBe(INPUT.LEFT);
+  });
+
+  it('emits all Standard couch actions on rising edge and enforces > 0.65 analog trigger threshold', () => {
+    let pad = makeStandardPad({ buttonValues: { 6: 0.5 } });
+    const gm = new GamepadManager(() => [pad]);
+
+    // Analog trigger at 0.5 (<= 0.65) must NOT wake or fire ACTION
+    expect(gm.poll(false).status.connectedCount).toBe(0);
+
+    // Analog trigger at 0.7 (> 0.65) wakes and fires INPUT.ACTION
+    pad = makeStandardPad({ buttonValues: { 6: 0.7 } });
+    const rTrig = gm.poll(false);
+    expect(rTrig.status.connectedCount).toBe(1);
+    expect(rTrig.p1Bits).toBe(INPUT.ACTION);
+
+    // Check every rising-edge couch action: playAgain(0/1), toggleCoop(3/8), prevCard(4), nextCard(5), restart(9)
+    const cases: Array<{ btn: number; expected: string }> = [
+      { btn: 1, expected: 'playAgain' },
+      { btn: 9, expected: 'restart' },
+      { btn: 4, expected: 'prevCard' },
+      { btn: 5, expected: 'nextCard' },
+      { btn: 3, expected: 'toggleCoop' },
+      { btn: 8, expected: 'toggleCoop' },
+    ];
+    for (const c of cases) {
+      pad = makeStandardPad();
+      gm.poll(false); // release all
+      pad = makeStandardPad({ pressedButtons: [c.btn] });
+      const res = gm.poll(false);
+      expect(res.couchActions).toContain(c.expected);
+    }
+  });
+
+  it('auto-routes single awake gamepad to P2 in 2P mode once P1 uses touch via InputManager', () => {
+    activeEnv = installMockBrowser({ coarse: true, maxTouchPoints: 5 });
+    const input = new InputManager();
+
+    // Wake 1 gamepad on slot 0 -> initially drives P1
+    activeEnv.setGamepads([makeStandardPad({ axes: [0.8, 0, 0, 0], pressedButtons: [0] })]);
+    input.pollGamepads(true);
+    const p1Status = input.getGamepadStatus(true, true);
+    expect(p1Status.p1Source).toBe('gamepad');
+    expect(p1Status.p2Source).toBe('touch');
+    expect(input.sample(true)).toEqual({ p1: INPUT.RIGHT | INPUT.JUMP, p2: 0 });
+
+    // P1 touches the screen -> single gamepad auto-routes smoothly to P2!
+    input.setTouchInput(INPUT.LEFT, 0);
+    activeEnv.setGamepads([makeStandardPad({ axes: [0.8, 0, 0, 0], pressedButtons: [2] })]);
+    input.pollGamepads(true);
+    const hybridStatus = input.getGamepadStatus(true, true);
+    expect(hybridStatus.p1Source).toBe('touch');
+    expect(hybridStatus.p2Source).toBe('gamepad');
+    expect(hybridStatus.p1PadIndex).toBeNull();
+    expect(hybridStatus.p2PadIndex).toBe(0);
+    expect(input.sample(true)).toEqual({
+      p1: INPUT.LEFT,
+      p2: INPUT.RIGHT | INPUT.ACTION,
+    });
+
+    input.destroy();
   });
 });
 

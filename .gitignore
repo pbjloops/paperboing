@@ -3,5 +3,6 @@ dist/
 artifacts/
 playwright-report/
 test-results/
+tests/e2e/screenshots/
 .DS_Store
 *.log

@@ -197,6 +197,17 @@ function executeAction(
     }
 
     case RULE_ACTION.CONFETTI_WIN: {
+      // Defense-in-depth Star-Lock guard for CROWN.param === 1
+      if (
+        touchedEntity &&
+        touchedEntity.kind === ACTOR.CROWN &&
+        touchedEntity.param === 1 &&
+        state.coinsTotal > 0 &&
+        state.coinsCollected < state.coinsTotal
+      ) {
+        return false;
+      }
+
       state.status = 'won';
       state.winTicks = 1;
       player.vy = Math.min(player.vy, -6.5);

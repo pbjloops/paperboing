@@ -1,16 +1,19 @@
 /*
- * PaperBoing Tactile Multi-Touch Overlay Stylesheet (iPad / Tablet / Mobile)
+ * PaperBoing Tactile Multi-Touch Dock Stylesheet (iPad / Tablet / Mobile)
  *
- * - Mounted inside .stage-wrap with pointer-events: none so stage clicks pass through.
- * - 1P layout: bottom-left frosted cream Left/Right capsule (64x64) +
- *              bottom-right translucent emerald circular Jump (74x74).
- * - 2P layout: split-screen couch co-op — bottom-left P1 emerald cluster (56x56 / 62x62),
- *              bottom-right P2 teal cluster mirrored (62x62 / 56x56).
+ * - Mounted inside zero-occlusion `.play-dock` (`84px` default / `68px` compact) below `.stage-wrap`.
+ * - 1P layout: left frosted cream D-pad capsule (60x60) + right emerald circular Jump (68x68).
+ * - 2P layout: split-screen couch co-op — P1 emerald cluster left (56x56 / 62x62),
+ *              P2 teal cluster right (`[◀][▶][▲]` default, CSS-mirrorable via `.is-p2-mirrored`),
+ *              guaranteeing >= 541px center dead-zone at 1024+px.
+ * - Hybrid Gamepad+Touch pin-safety: `.touch-cluster-p1 { margin-right: auto; }` +
+ *   `.touch-cluster-p2 { margin-left: auto; }` + `.touch-cluster.is-pad-hidden { display: none; }`.
  * - Zero external URLs, zero pure black.
  */
 
 .stage-wrap,
 .stage-canvas,
+.play-dock,
 .touch-overlay,
 .touch-cluster,
 .touch-dpad,
@@ -23,80 +26,86 @@
 .touch-overlay {
   position: absolute;
   inset: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
   pointer-events: none;
-  z-index: 6;
+  z-index: 2;
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
 }
 
 .touch-cluster {
-  position: absolute;
-  bottom: 14px;
   display: flex;
-  align-items: flex-end;
+  align-items: center;
+  flex-shrink: 0;
   pointer-events: none;
 }
 
-/* 1P Layout: Left D-pad bottom-left, Jump bottom-right */
+/* 1P Layout: Left D-pad left, Jump right */
 .touch-overlay:not(.is-two-player) .touch-cluster-p1 {
-  left: 14px;
-  right: 14px;
+  width: 100%;
   justify-content: space-between;
+  margin: 0;
 }
 
 .touch-overlay:not(.is-two-player) .touch-cluster-p2 {
   display: none;
 }
 
-/* 2P Split-Screen Co-Op Layout: P1 bottom-left, P2 mirrored bottom-right */
+/* 2P Split-Screen Co-Op Layout: P1 pinned left, P2 pinned right (pad-hide pin-safe!) */
 .touch-overlay.is-two-player .touch-cluster-p1 {
-  left: 12px;
-  right: auto;
+  margin-right: auto;
   justify-content: flex-start;
-  gap: 10px;
+  gap: 8px;
 }
 
 .touch-overlay.is-two-player .touch-cluster-p2 {
-  right: 12px;
-  left: auto;
+  margin-left: auto;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 8px;
 }
 
-/* Frosted Cream D-Pad Capsule */
+.touch-overlay.is-p2-mirrored .touch-cluster-p2 {
+  flex-direction: row-reverse;
+}
+
+.touch-cluster.is-pad-hidden {
+  display: none;
+}
+
+/* Frosted Cream D-Pad Capsule (84px dock: 60px + 4px*2 pad + 2px*2 border = 72px H) */
 .touch-dpad {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 6px;
-  border-radius: 24px;
-  background: rgba(255, 251, 242, 0.28);
-  border: 2px solid rgba(255, 255, 255, 0.48);
+  padding: 4px;
+  border-radius: 20px;
+  background: rgba(255, 251, 242, 0.88);
+  border: 2px solid rgba(218, 206, 186, 0.92);
   box-shadow:
-    0 6px 18px rgba(36, 48, 63, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.65);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+    0 4px 12px rgba(36, 48, 63, 0.1),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
   position: relative;
   pointer-events: auto;
   touch-action: none;
 }
 
-/* 2P Emerald / Teal Trim + Player Color Dot */
+/* 2P Emerald / Teal Trim + Player Color Dot (56px + 4px*2 pad + 2px*2 border = 68px H, 132px W) */
 .touch-overlay.is-two-player .touch-dpad {
   gap: 8px;
-  padding: 5px;
-  border-radius: 20px;
+  padding: 4px;
+  border-radius: 18px;
 }
 
 .touch-overlay.is-two-player .touch-dpad-p1 {
-  background: rgba(235, 252, 240, 0.34);
+  background: rgba(235, 252, 240, 0.85);
   border-color: rgba(57, 192, 94, 0.85);
 }
 
 .touch-overlay.is-two-player .touch-dpad-p2 {
-  background: rgba(232, 250, 253, 0.34);
+  background: rgba(232, 250, 253, 0.85);
   border-color: rgba(41, 182, 201, 0.88);
 }
 
@@ -104,12 +113,12 @@
 .touch-overlay.is-two-player .touch-dpad-p2::after {
   content: '';
   position: absolute;
-  top: -6px;
-  width: 12px;
-  height: 12px;
+  top: -4px;
+  width: 10px;
+  height: 10px;
   border-radius: 999px;
   border: 2px solid #ffffff;
-  box-shadow: 0 2px 4px rgba(36, 48, 63, 0.22);
+  box-shadow: 0 2px 4px rgba(36, 48, 63, 0.2);
   pointer-events: none;
 }
 
@@ -139,7 +148,7 @@
   padding: 0;
   margin: 0;
   cursor: pointer;
-  opacity: 0.76;
+  opacity: 0.96;
   transition:
     transform 0.06s ease,
     opacity 0.06s ease,
@@ -158,58 +167,58 @@
   pointer-events: none;
 }
 
-/* 1P Direction Buttons (64x64) */
+/* 1P Direction Buttons (60x60 inside 84px play-dock) */
 .touch-dir {
-  width: 64px;
-  height: 64px;
-  border-radius: 18px;
-  border: 2px solid rgba(255, 255, 255, 0.82);
+  width: 60px;
+  height: 60px;
+  border-radius: 16px;
+  border: 2px solid rgba(255, 255, 255, 0.92);
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.92) 0%,
-    rgba(255, 248, 234, 0.84) 100%
+    rgba(255, 255, 255, 0.98) 0%,
+    rgba(255, 246, 228, 0.96) 100%
   );
   box-shadow:
-    inset 0 2px 0 rgba(255, 255, 255, 0.9),
-    0 4px 0 rgba(196, 181, 155, 0.88),
-    0 6px 12px rgba(36, 48, 63, 0.14);
+    inset 0 2px 0 rgba(255, 255, 255, 0.95),
+    0 3px 0 rgba(196, 181, 155, 0.92),
+    0 4px 8px rgba(36, 48, 63, 0.12);
   color: #24303f;
 }
 
-/* Gapless D-Pad Hit Extensions (1P: gap 10px, padding 6px) */
+/* Gapless D-Pad Hit Extensions (1P: gap 10px, padding 4px) */
 .touch-left::before {
   content: '';
   position: absolute;
-  top: -6px;
-  bottom: -6px;
-  left: -6px;
+  top: -4px;
+  bottom: -4px;
+  left: -4px;
   right: -5px;
 }
 
 .touch-right::before {
   content: '';
   position: absolute;
-  top: -6px;
-  bottom: -6px;
+  top: -4px;
+  bottom: -4px;
   left: -5px;
-  right: -6px;
+  right: -4px;
 }
 
-/* 1P Circular Emerald Jump Button (74x74) */
+/* 1P Circular Emerald Jump Button (68x68 inside 84px play-dock) */
 .touch-jump {
-  width: 74px;
-  height: 74px;
+  width: 68px;
+  height: 68px;
   border-radius: 999px;
-  border: 2px solid rgba(255, 255, 255, 0.88);
+  border: 2px solid rgba(255, 255, 255, 0.92);
   background: linear-gradient(
     180deg,
-    rgba(92, 224, 140, 0.88) 0%,
-    rgba(48, 197, 103, 0.78) 100%
+    rgba(92, 224, 140, 0.98) 0%,
+    rgba(48, 197, 103, 0.95) 100%
   );
   box-shadow:
-    inset 0 2px 0 rgba(255, 255, 255, 0.55),
-    0 4px 0 rgba(30, 148, 74, 0.82),
-    0 8px 16px rgba(30, 148, 74, 0.22);
+    inset 0 2px 0 rgba(255, 255, 255, 0.6),
+    0 3px 0 rgba(30, 148, 74, 0.92),
+    0 6px 12px rgba(30, 148, 74, 0.2);
   color: #ffffff;
 }
 
@@ -217,20 +226,20 @@
 .touch-jump-p2 {
   background: linear-gradient(
     180deg,
-    rgba(90, 214, 230, 0.88) 0%,
-    rgba(41, 182, 201, 0.82) 100%
+    rgba(90, 214, 230, 0.98) 0%,
+    rgba(41, 182, 201, 0.96) 100%
   );
   box-shadow:
-    inset 0 2px 0 rgba(255, 255, 255, 0.55),
-    0 4px 0 rgba(20, 118, 134, 0.84),
-    0 8px 16px rgba(20, 118, 134, 0.22);
+    inset 0 2px 0 rgba(255, 255, 255, 0.6),
+    0 3px 0 rgba(20, 118, 134, 0.92),
+    0 6px 12px rgba(20, 118, 134, 0.2);
 }
 
-/* 2P Sizing (56x56 dir, 62x62 jump) & Player Accent Trim */
+/* 2P Sizing (56x56 dir, 62x62 jump -> 202px cluster) & Player Accent Trim */
 .touch-overlay.is-two-player .touch-dir {
   width: 56px;
   height: 56px;
-  border-radius: 15px;
+  border-radius: 14px;
 }
 
 .touch-overlay.is-two-player .touch-dir-p1 {
@@ -246,90 +255,93 @@
   height: 62px;
 }
 
-/* Gapless D-Pad Hit Extensions (2P: gap 8px, padding 5px) */
+/* Gapless D-Pad Hit Extensions (2P: gap 8px, padding 4px) */
 .touch-overlay.is-two-player .touch-left::before {
-  top: -5px;
-  bottom: -5px;
-  left: -5px;
+  top: -4px;
+  bottom: -4px;
+  left: -4px;
   right: -4px;
 }
 
 .touch-overlay.is-two-player .touch-right::before {
-  top: -5px;
-  bottom: -5px;
+  top: -4px;
+  bottom: -4px;
   left: -4px;
-  right: -5px;
+  right: -4px;
 }
 
 /* Pressed Tactile Depression */
 .touch-btn.is-pressed {
-  transform: translateY(3px) scale(0.95);
-  opacity: 0.96;
+  transform: translateY(2px) scale(0.95);
+  opacity: 1;
 }
 
 .touch-dir.is-pressed {
   box-shadow:
-    inset 0 2px 0 rgba(255, 255, 255, 0.85),
-    0 1px 0 rgba(196, 181, 155, 0.92),
-    0 2px 6px rgba(36, 48, 63, 0.14);
+    inset 0 2px 0 rgba(255, 255, 255, 0.88),
+    0 1px 0 rgba(196, 181, 155, 0.95),
+    0 2px 5px rgba(36, 48, 63, 0.14);
 }
 
 .touch-jump-p1.is-pressed {
   box-shadow:
-    inset 0 2px 0 rgba(255, 255, 255, 0.48),
-    0 1px 0 rgba(30, 148, 74, 0.9),
-    0 3px 8px rgba(30, 148, 74, 0.2);
+    inset 0 2px 0 rgba(255, 255, 255, 0.52),
+    0 1px 0 rgba(30, 148, 74, 0.95),
+    0 2px 6px rgba(30, 148, 74, 0.22);
 }
 
 .touch-jump-p2.is-pressed {
   box-shadow:
-    inset 0 2px 0 rgba(255, 255, 255, 0.48),
-    0 1px 0 rgba(20, 118, 134, 0.9),
-    0 3px 8px rgba(20, 118, 134, 0.2);
+    inset 0 2px 0 rgba(255, 255, 255, 0.52),
+    0 1px 0 rgba(20, 118, 134, 0.95),
+    0 2px 6px rgba(20, 118, 134, 0.22);
 }
 
-/* Short Viewport Compact Fallback (landscape phones / small split screens) */
+/* Compact 68px Dock (landscape phones / short split screens) */
 @media (max-height: 620px) {
-  .touch-cluster {
-    bottom: 10px;
-  }
-
-  .touch-overlay:not(.is-two-player) .touch-cluster-p1 {
-    left: 10px;
-    right: 10px;
+  .touch-overlay {
+    padding: 0 6px;
   }
 
   .touch-dpad {
     gap: 8px;
-    padding: 5px;
-    border-radius: 20px;
-  }
-
-  .touch-dir {
-    width: 56px;
-    height: 56px;
+    padding: 3px;
     border-radius: 16px;
   }
 
+  .touch-dir {
+    width: 52px;
+    height: 52px;
+    border-radius: 13px;
+  }
+
   .touch-jump {
-    width: 64px;
-    height: 64px;
+    width: 58px;
+    height: 58px;
   }
 
-  .touch-overlay.is-two-player .touch-cluster-p1 {
-    left: 8px;
-    gap: 8px;
-  }
-
+  .touch-overlay.is-two-player .touch-cluster-p1,
   .touch-overlay.is-two-player .touch-cluster-p2 {
-    right: 8px;
-    gap: 8px;
+    gap: 6px;
+  }
+
+  .touch-overlay.is-two-player .touch-dpad {
+    gap: 6px;
+    padding: 3px;
+    border-radius: 15px;
+  }
+
+  .touch-overlay.is-two-player .touch-dpad-p1::after,
+  .touch-overlay.is-two-player .touch-dpad-p2::after {
+    top: -3px;
+    width: 8px;
+    height: 8px;
   }
 
   .touch-overlay.is-two-player .touch-dir {
     width: 48px;
     height: 48px;
-    border-radius: 14px;
+    border-radius: 12px;
   }
 
   .touch-overlay.is-two-player .touch-jump {
@@ -338,17 +350,25 @@
   }
 
   .touch-left::before {
-    top: -5px;
-    bottom: -5px;
-    left: -5px;
+    top: -3px;
+    bottom: -3px;
+    left: -3px;
     right: -4px;
   }
 
   .touch-right::before {
-    top: -5px;
-    bottom: -5px;
+    top: -3px;
+    bottom: -3px;
     left: -4px;
-    right: -5px;
+    right: -3px;
+  }
+
+  .touch-overlay.is-two-player .touch-left::before,
+  .touch-overlay.is-two-player .touch-right::before {
+    top: -3px;
+    bottom: -3px;
+    left: -3px;
+    right: -3px;
   }
 }
 

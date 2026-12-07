@@ -16,6 +16,7 @@ export interface CardPngOptions {
   qrMatrix: QrMatrix;
   qrMode: QrLinkMode;
   thumbCanvas: HTMLCanvasElement;
+  inkSaver?: boolean;
 }
 
 export interface QrPlateGeometry {
@@ -118,9 +119,151 @@ function drawOval(
   ctx.restore();
 }
 
-function drawCardShell(ctx: CanvasRenderingContext2D, x: number, y: number): void {
-  // Soft warm tactile drop shadow (pure geometry, no shadowBlur dependency)
+/**
+ * Converts a color stage thumbnail canvas into crisp B&W coloring-book outlines
+ * on pure `#FFFFFF` using a Sobel + RGB edge-outline filter (~85-95% pure white).
+ * Guards `getImageData` / `putImageData` so headless mock canvases never crash.
+ */
+export function convertCanvasToCrayonLineArt(src: HTMLCanvasElement): HTMLCanvasElement {
+  if (
+    !src ||
+    typeof document === 'undefined' ||
+    !Number.isFinite(src.width) ||
+    !Number.isFinite(src.height) ||
+    src.width <= 0 ||
+    src.height <= 0
+  ) {
+    return src;
+  }
+
+  const w = Math.floor(src.width);
+  const h = Math.floor(src.height);
+  const srcCtx = typeof src.getContext === 'function' ? src.getContext('2d') : null;
+  if (!srcCtx || typeof srcCtx.getImageData !== 'function') {
+    return src;
+  }
+
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  const outCtx = typeof out.getContext === 'function' ? out.getContext('2d') : null;
+  if (
+    !outCtx ||
+    typeof outCtx.createImageData !== 'function' ||
+    typeof outCtx.putImageData !== 'function'
+  ) {
+    return src;
+  }
+
+  let srcImage: ImageData;
+  try {
+    srcImage = srcCtx.getImageData(0, 0, w, h);
+  } catch {
+    return src;
+  }
+
+  const srcData = srcImage.data;
+  const lum = new Uint8Array(w * h);
+  for (let i = 0, p = 0; i < lum.length; i++, p += 4) {
+    const a = srcData[p + 3] ?? 255;
+    if (a < 24) {
+      lum[i] = 255;
+    } else {
+      const r = srcData[p] ?? 255;
+      const g = srcData[p + 1] ?? 255;
+      const b = srcData[p + 2] ?? 255;
+      lum[i] = (77 * r + 150 * g + 29 * b) >> 8;
+    }
+  }
+
+  const outImage = outCtx.createImageData(w, h);
+  const outData = outImage.data;
+  outData.fill(255); // Pure opaque #FFFFFF coloring paper
+
+  const inkR = 30;
+  const inkG = 41;
+  const inkB = 59; // Crisp slate #1E293B
+
+  for (let y = 1; y < h - 1; y++) {
+    const rowPrev = (y - 1) * w;
+    const rowCurr = y * w;
+    const rowNext = (y + 1) * w;
+    for (let x = 1; x < w - 1; x++) {
+      // 3x3 Sobel gradient on luminance
+      const tl = lum[rowPrev + x - 1]!;
+      const tc = lum[rowPrev + x]!;
+      const tr = lum[rowPrev + x + 1]!;
+      const ml = lum[rowCurr + x - 1]!;
+      const mr = lum[rowCurr + x + 1]!;
+      const bl = lum[rowNext + x - 1]!;
+      const bc = lum[rowNext + x]!;
+      const br = lum[rowNext + x + 1]!;
+
+      const gx = -tl + tr - 2 * ml + 2 * mr - bl + br;
+      const gy = -tl - 2 * tc - tr + bl + 2 * bc + br;
+      const magL = Math.abs(gx) + Math.abs(gy);
+
+      // Color-channel edge boost so isoluminant colored shapes still outline crisply
+      const pL = (rowCurr + x - 1) * 4;
+      const pR = (rowCurr + x + 1) * 4;
+      const pT = (rowPrev + x) * 4;
+      const pB = (rowNext + x) * 4;
+      const dr = Math.abs(srcData[pR]! - srcData[pL]!) + Math.abs(srcData[pB]! - srcData[pT]!);
+      const dg =
+        Math.abs(srcData[pR + 1]! - srcData[pL + 1]!) +
+        Math.abs(srcData[pB + 1]! - srcData[pT + 1]!);
+      const db =
+        Math.abs(srcData[pR + 2]! - srcData[pL + 2]!) +
+        Math.abs(srcData[pB + 2]! - srcData[pT + 2]!);
+      const magRgb = Math.max(dr, dg, db) * 2;
+
+      const strength = Math.max(magL, magRgb);
+      if (strength >= 78) {
+        const outOff = (rowCurr + x) * 4;
+        if (strength >= 112) {
+          outData[outOff] = inkR;
+          outData[outOff + 1] = inkG;
+          outData[outOff + 2] = inkB;
+        } else {
+          const t = (strength - 78) / 34;
+          outData[outOff] = Math.round(255 - (255 - inkR) * t);
+          outData[outOff + 1] = Math.round(255 - (255 - inkG) * t);
+          outData[outOff + 2] = Math.round(255 - (255 - inkB) * t);
+        }
+        outData[outOff + 3] = 255;
+      }
+    }
+  }
+
+  outCtx.putImageData(outImage, 0, 0);
+  return out;
+}
+
+function drawCardShell(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  inkSaver: boolean,
+): void {
   ctx.save();
+  if (inkSaver) {
+    // Pure #FFFFFF card stock with crisp #1E293B outline (zero heavy fill/shadow ink)
+    roundedRectPath(ctx, x, y, CARD_WIDTH, CARD_HEIGHT, CARD_RADIUS);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#1E293B';
+    ctx.stroke();
+
+    roundedRectPath(ctx, x + 12, y + 12, CARD_WIDTH - 24, CARD_HEIGHT - 24, CARD_RADIUS - 8);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+
+  // Soft warm tactile drop shadow (pure geometry, no shadowBlur dependency)
   roundedRectPath(ctx, x, y + 10, CARD_WIDTH, CARD_HEIGHT, CARD_RADIUS);
   ctx.fillStyle = 'rgba(72, 54, 34, 0.14)';
   ctx.fill();
@@ -147,18 +290,21 @@ function drawEmblemIcon(
   cx: number,
   cy: number,
   radius: number,
+  inkSaver: boolean,
 ): void {
-  const bg = ICON_PASTEL_BG[iconId] ?? ICON_PASTEL_BG[0];
+  const bg = inkSaver ? '#FFFFFF' : ICON_PASTEL_BG[iconId] ?? ICON_PASTEL_BG[0];
   const scale = radius / 22;
+  const f = (color: string): string => (inkSaver ? '#FFFFFF' : color);
+  const s = (color: string): string => (inkSaver ? '#1E293B' : color);
 
   ctx.save();
-  // Pastel emblem circle
+  // Emblem circle
   ctx.beginPath();
   ctx.arc(cx, cy, radius, 0, Math.PI * 2);
   ctx.fillStyle = bg;
   ctx.fill();
   ctx.lineWidth = Math.max(2, radius * 0.08);
-  ctx.strokeStyle = '#E2D3BC';
+  ctx.strokeStyle = inkSaver ? '#1E293B' : '#E2D3BC';
   ctx.stroke();
 
   // Normalized [-24..24] vector art coordinate space
@@ -173,22 +319,24 @@ function drawEmblemIcon(
       for (const ex of [-8.5, 8.5]) {
         ctx.beginPath();
         ctx.arc(ex, -6.5, 5.8, 0, Math.PI * 2);
-        ctx.fillStyle = '#39C05E';
+        ctx.fillStyle = f('#39C05E');
         ctx.fill();
         ctx.lineWidth = 2.4;
-        ctx.strokeStyle = '#1B4332';
+        ctx.strokeStyle = s('#1B4332');
         ctx.stroke();
       }
       drawOval(ctx, 0, 3.5, 13.8, 10.2);
-      ctx.fillStyle = '#39C05E';
+      ctx.fillStyle = f('#39C05E');
       ctx.fill();
       ctx.lineWidth = 2.4;
-      ctx.strokeStyle = '#1B4332';
+      ctx.strokeStyle = s('#1B4332');
       ctx.stroke();
 
-      drawOval(ctx, 0, 7.2, 9.2, 4.8);
-      ctx.fillStyle = '#FFF6D6';
-      ctx.fill();
+      if (!inkSaver) {
+        drawOval(ctx, 0, 7.2, 9.2, 4.8);
+        ctx.fillStyle = '#FFF6D6';
+        ctx.fill();
+      }
 
       for (const [ex, px] of [
         [-8.5, -7.8],
@@ -200,7 +348,7 @@ function drawEmblemIcon(
         ctx.fill();
         ctx.beginPath();
         ctx.arc(px, -6.3, 1.85, 0, Math.PI * 2);
-        ctx.fillStyle = '#1B4332';
+        ctx.fillStyle = s('#1B4332');
         ctx.fill();
         ctx.beginPath();
         ctx.arc(px - 0.8, -7.2, 0.85, 0, Math.PI * 2);
@@ -208,17 +356,19 @@ function drawEmblemIcon(
         ctx.fill();
       }
 
-      for (const rx of [-9.2, 9.2]) {
-        drawOval(ctx, rx, 4.2, 2.2, 1.3);
-        ctx.fillStyle = 'rgba(249, 168, 155, 0.78)';
-        ctx.fill();
+      if (!inkSaver) {
+        for (const rx of [-9.2, 9.2]) {
+          drawOval(ctx, rx, 4.2, 2.2, 1.3);
+          ctx.fillStyle = 'rgba(249, 168, 155, 0.78)';
+          ctx.fill();
+        }
       }
 
       ctx.beginPath();
       ctx.moveTo(-6, 4.5);
       ctx.quadraticCurveTo(0, 9.6, 6, 4.5);
       ctx.lineWidth = 2.4;
-      ctx.strokeStyle = '#1B4332';
+      ctx.strokeStyle = s('#1B4332');
       ctx.stroke();
       break;
     }
@@ -233,35 +383,37 @@ function drawEmblemIcon(
       ctx.bezierCurveTo(-7.5, 8.5, -4, 5.2, -1.5, 0.5);
       ctx.bezierCurveTo(1, -4, 2, -8.5, 4, -10.5);
       ctx.closePath();
-      ctx.fillStyle = '#EE4236';
+      ctx.fillStyle = f('#EE4236');
       ctx.fill();
       ctx.lineWidth = 2.4;
-      ctx.strokeStyle = '#8A1C16';
+      ctx.strokeStyle = s('#8A1C16');
       ctx.stroke();
 
-      ctx.beginPath();
-      ctx.moveTo(4.2, -5);
-      ctx.quadraticCurveTo(2.4, 2, -3.2, 7.2);
-      ctx.lineWidth = 2.2;
-      ctx.strokeStyle = '#FF9B90';
-      ctx.stroke();
+      if (!inkSaver) {
+        ctx.beginPath();
+        ctx.moveTo(4.2, -5);
+        ctx.quadraticCurveTo(2.4, 2, -3.2, 7.2);
+        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = '#FF9B90';
+        ctx.stroke();
+      }
 
       ctx.beginPath();
       ctx.moveTo(2.5, -10.2);
       ctx.quadraticCurveTo(6.5, -13.5, 9.5, -9.8);
       ctx.lineTo(6.2, -7.2);
       ctx.closePath();
-      ctx.fillStyle = '#39C05E';
+      ctx.fillStyle = f('#39C05E');
       ctx.fill();
       ctx.lineWidth = 2;
-      ctx.strokeStyle = '#1B5E2E';
+      ctx.strokeStyle = s('#1B5E2E');
       ctx.stroke();
 
       ctx.beginPath();
       ctx.moveTo(6.8, -12);
       ctx.quadraticCurveTo(9, -15, 12.2, -14.2);
       ctx.lineWidth = 2.4;
-      ctx.strokeStyle = '#1B5E2E';
+      ctx.strokeStyle = s('#1B5E2E');
       ctx.stroke();
       break;
     }
@@ -269,22 +421,32 @@ function drawEmblemIcon(
     case 2: {
       // Portal
       drawOval(ctx, 0, 0, 11.5, 15.5);
-      ctx.fillStyle = '#3B82F6';
+      ctx.fillStyle = f('#3B82F6');
       ctx.fill();
       ctx.lineWidth = 2.5;
-      ctx.strokeStyle = '#1E40AF';
+      ctx.strokeStyle = s('#1E40AF');
       ctx.stroke();
 
       drawOval(ctx, 0, 0, 7.8, 11.4);
-      ctx.fillStyle = '#45C8F5';
+      ctx.fillStyle = f('#45C8F5');
       ctx.fill();
+      if (inkSaver) {
+        ctx.lineWidth = 1.8;
+        ctx.strokeStyle = '#1E293B';
+        ctx.stroke();
+      }
 
       drawOval(ctx, 0, 0, 4.2, 6.8);
-      ctx.fillStyle = '#EAF7FF';
+      ctx.fillStyle = f('#EAF7FF');
       ctx.fill();
+      if (inkSaver) {
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = '#1E293B';
+        ctx.stroke();
+      }
 
-      // Tiny gold sparkles
-      ctx.fillStyle = '#FFD23F';
+      // Tiny sparkles
+      ctx.fillStyle = s('#FFD23F');
       ctx.beginPath();
       ctx.arc(10.5, -10.5, 2.2, 0, Math.PI * 2);
       ctx.fill();
@@ -305,10 +467,10 @@ function drawEmblemIcon(
       ctx.lineTo(15, -5.5);
       ctx.lineTo(13, 10.5);
       ctx.closePath();
-      ctx.fillStyle = '#FFC933';
+      ctx.fillStyle = f('#FFC933');
       ctx.fill();
       ctx.lineWidth = 2.4;
-      ctx.strokeStyle = '#8A540A';
+      ctx.strokeStyle = s('#8A540A');
       ctx.stroke();
 
       for (const [ox, oy, or] of [
@@ -318,32 +480,47 @@ function drawEmblemIcon(
       ] as const) {
         ctx.beginPath();
         ctx.arc(ox, oy, or, 0, Math.PI * 2);
-        ctx.fillStyle = '#FFD966';
+        ctx.fillStyle = f('#FFD966');
         ctx.fill();
         ctx.lineWidth = 1.8;
-        ctx.strokeStyle = '#8A540A';
+        ctx.strokeStyle = s('#8A540A');
         ctx.stroke();
       }
 
-      // Center ruby diamond + side gems
+      // Center diamond + side gems
       ctx.beginPath();
       ctx.moveTo(0, 0.5);
       ctx.lineTo(3.4, 4.3);
       ctx.lineTo(0, 8.1);
       ctx.lineTo(-3.4, 4.3);
       ctx.closePath();
-      ctx.fillStyle = '#EA483A';
+      ctx.fillStyle = f('#EA483A');
       ctx.fill();
+      if (inkSaver) {
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = '#1E293B';
+        ctx.stroke();
+      }
 
       ctx.beginPath();
       ctx.arc(-7.8, 5.4, 2.1, 0, Math.PI * 2);
-      ctx.fillStyle = '#45C8F5';
+      ctx.fillStyle = f('#45C8F5');
       ctx.fill();
+      if (inkSaver) {
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = '#1E293B';
+        ctx.stroke();
+      }
 
       ctx.beginPath();
       ctx.arc(7.8, 5.4, 2.1, 0, Math.PI * 2);
-      ctx.fillStyle = '#39C05E';
+      ctx.fillStyle = f('#39C05E');
       ctx.fill();
+      if (inkSaver) {
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = '#1E293B';
+        ctx.stroke();
+      }
       break;
     }
 
@@ -359,13 +536,13 @@ function drawEmblemIcon(
         else ctx.lineTo(px, py);
       }
       ctx.closePath();
-      ctx.fillStyle = '#FFD23F';
+      ctx.fillStyle = f('#FFD23F');
       ctx.fill();
       ctx.lineWidth = 2.4;
-      ctx.strokeStyle = '#9C6009';
+      ctx.strokeStyle = s('#9C6009');
       ctx.stroke();
 
-      ctx.fillStyle = '#6E4208';
+      ctx.fillStyle = s('#6E4208');
       ctx.beginPath();
       ctx.arc(-3.2, -0.5, 1.5, 0, Math.PI * 2);
       ctx.fill();
@@ -377,7 +554,7 @@ function drawEmblemIcon(
       ctx.moveTo(-2.5, 3);
       ctx.quadraticCurveTo(0, 5.4, 2.5, 3);
       ctx.lineWidth = 1.9;
-      ctx.strokeStyle = '#6E4208';
+      ctx.strokeStyle = s('#6E4208');
       ctx.stroke();
       break;
     }
@@ -391,24 +568,24 @@ function drawEmblemIcon(
       ctx.lineTo(7.5, 8.5);
       ctx.lineTo(-7.5, 12);
       ctx.lineWidth = 5.4;
-      ctx.strokeStyle = '#94620B';
+      ctx.strokeStyle = s('#94620B');
       ctx.stroke();
       ctx.lineWidth = 2.8;
-      ctx.strokeStyle = '#F7C62E';
+      ctx.strokeStyle = f('#F7C62E');
       ctx.stroke();
 
       roundedRectPath(ctx, -13.5, -14, 27, 8.5, 4.2);
-      ctx.fillStyle = '#EE4D3A';
+      ctx.fillStyle = f('#EE4D3A');
       ctx.fill();
       ctx.lineWidth = 2.4;
-      ctx.strokeStyle = '#8A2218';
+      ctx.strokeStyle = s('#8A2218');
       ctx.stroke();
 
       roundedRectPath(ctx, -11.5, 10.5, 23, 5.4, 2.7);
-      ctx.fillStyle = '#3A4352';
+      ctx.fillStyle = f('#3A4352');
       ctx.fill();
       ctx.lineWidth = 2.2;
-      ctx.strokeStyle = '#24303F';
+      ctx.strokeStyle = s('#24303F');
       ctx.stroke();
       break;
     }
@@ -419,35 +596,35 @@ function drawEmblemIcon(
         { x: -7.5, body: '#39C05E', ink: '#1B4332' },
         { x: 7.5, body: '#29B6C9', ink: '#144A54' },
       ];
-      for (const f of pairs) {
+      for (const frog of pairs) {
         for (const eo of [-4.6, 4.6]) {
           ctx.beginPath();
-          ctx.arc(f.x + eo, -3.5, 3.6, 0, Math.PI * 2);
-          ctx.fillStyle = f.body;
+          ctx.arc(frog.x + eo, -3.5, 3.6, 0, Math.PI * 2);
+          ctx.fillStyle = f(frog.body);
           ctx.fill();
           ctx.lineWidth = 1.9;
-          ctx.strokeStyle = f.ink;
+          ctx.strokeStyle = s(frog.ink);
           ctx.stroke();
         }
-        drawOval(ctx, f.x, 3.8, 8.6, 6.8);
-        ctx.fillStyle = f.body;
+        drawOval(ctx, frog.x, 3.8, 8.6, 6.8);
+        ctx.fillStyle = f(frog.body);
         ctx.fill();
         ctx.lineWidth = 2;
-        ctx.strokeStyle = f.ink;
+        ctx.strokeStyle = s(frog.ink);
         ctx.stroke();
 
         for (const eo of [-4.6, 4.6]) {
           ctx.beginPath();
-          ctx.arc(f.x + eo, -3.5, 1.8, 0, Math.PI * 2);
+          ctx.arc(frog.x + eo, -3.5, 1.8, 0, Math.PI * 2);
           ctx.fillStyle = '#FFFFFF';
           ctx.fill();
           ctx.beginPath();
-          ctx.arc(f.x + eo, -3.4, 1, 0, Math.PI * 2);
-          ctx.fillStyle = f.ink;
+          ctx.arc(frog.x + eo, -3.4, 1, 0, Math.PI * 2);
+          ctx.fillStyle = s(frog.ink);
           ctx.fill();
         }
       }
-      // Gold spark between them
+      // Spark between them
       ctx.beginPath();
       ctx.moveTo(0, -14.5);
       ctx.lineTo(1.8, -11);
@@ -458,8 +635,13 @@ function drawEmblemIcon(
       ctx.lineTo(-5.3, -9.2);
       ctx.lineTo(-1.8, -11);
       ctx.closePath();
-      ctx.fillStyle = '#FFD23F';
+      ctx.fillStyle = f('#FFD23F');
       ctx.fill();
+      if (inkSaver) {
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = '#1E293B';
+        ctx.stroke();
+      }
       break;
     }
 
@@ -467,10 +649,10 @@ function drawEmblemIcon(
     default: {
       // Mushroom
       roundedRectPath(ctx, -6, 1, 12, 13, 5);
-      ctx.fillStyle = '#FFF3D6';
+      ctx.fillStyle = f('#FFF3D6');
       ctx.fill();
       ctx.lineWidth = 2.4;
-      ctx.strokeStyle = '#7D4E32';
+      ctx.strokeStyle = s('#7D4E32');
       ctx.stroke();
 
       ctx.beginPath();
@@ -478,13 +660,12 @@ function drawEmblemIcon(
       ctx.quadraticCurveTo(14.5, 6, 0, 5.5);
       ctx.quadraticCurveTo(-14.5, 6, -14.5, 2);
       ctx.closePath();
-      ctx.fillStyle = '#E94B3C';
+      ctx.fillStyle = f('#E94B3C');
       ctx.fill();
       ctx.lineWidth = 2.4;
-      ctx.strokeStyle = '#8A2218';
+      ctx.strokeStyle = s('#8A2218');
       ctx.stroke();
 
-      ctx.fillStyle = '#FFF9EC';
       for (const [dx, dy, dr] of [
         [-6.5, -3.5, 2.7],
         [0.5, -7.5, 3.1],
@@ -492,7 +673,13 @@ function drawEmblemIcon(
       ] as const) {
         ctx.beginPath();
         ctx.arc(dx, dy, dr, 0, Math.PI * 2);
+        ctx.fillStyle = inkSaver ? '#FFFFFF' : '#FFF9EC';
         ctx.fill();
+        if (inkSaver) {
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = '#1E293B';
+          ctx.stroke();
+        }
       }
       break;
     }
@@ -502,7 +689,8 @@ function drawEmblemIcon(
 }
 
 function drawFrontCard(ctx: CanvasRenderingContext2D, opts: CardPngOptions): void {
-  drawCardShell(ctx, FRONT_CARD_X, CARD_Y);
+  const inkSaver = Boolean(opts.inkSaver);
+  drawCardShell(ctx, FRONT_CARD_X, CARD_Y, inkSaver);
 
   // Stage artwork frame
   const artX = FRONT_CARD_X + 28;
@@ -512,13 +700,16 @@ function drawFrontCard(ctx: CanvasRenderingContext2D, opts: CardPngOptions): voi
 
   ctx.save();
   roundedRectPath(ctx, artX, artY, artW, artH, 22);
-  ctx.fillStyle = '#F4ECDD';
+  ctx.fillStyle = inkSaver ? '#FFFFFF' : '#F4ECDD';
   ctx.fill();
   ctx.clip();
 
   if (opts.thumbCanvas && opts.thumbCanvas.width > 0 && opts.thumbCanvas.height > 0) {
+    const artSource = inkSaver
+      ? convertCanvasToCrayonLineArt(opts.thumbCanvas)
+      : opts.thumbCanvas;
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(opts.thumbCanvas, artX, artY, artW, artH);
+    ctx.drawImage(artSource, artX, artY, artW, artH);
   }
   ctx.restore();
 
@@ -526,7 +717,7 @@ function drawFrontCard(ctx: CanvasRenderingContext2D, opts: CardPngOptions): voi
   ctx.save();
   roundedRectPath(ctx, artX, artY, artW, artH, 22);
   ctx.lineWidth = 4;
-  ctx.strokeStyle = '#DFCEB4';
+  ctx.strokeStyle = inkSaver ? '#1E293B' : '#DFCEB4';
   ctx.stroke();
 
   // Optional 2P pill badge in top-right of stage art
@@ -536,48 +727,82 @@ function drawFrontCard(ctx: CanvasRenderingContext2D, opts: CardPngOptions): voi
     const pillX = artX + artW - pillW - 14;
     const pillY = artY + 14;
     roundedRectPath(ctx, pillX, pillY, pillW, pillH, 19);
-    ctx.fillStyle = '#6B5CE7';
+    ctx.fillStyle = inkSaver ? '#FFFFFF' : '#6B5CE7';
     ctx.fill();
     ctx.lineWidth = 3;
-    ctx.strokeStyle = '#FFFBF2';
+    ctx.strokeStyle = inkSaver ? '#1E293B' : '#FFFBF2';
     ctx.stroke();
 
-    ctx.fillStyle = '#FFFFFF';
+    ctx.fillStyle = inkSaver ? '#1E293B' : '#FFFFFF';
     ctx.font = `800 20px ${CARD_FONT_FAMILY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('2P', pillX + pillW / 2, pillY + pillH / 2 + 1);
   }
 
-  // Pastel iconId medallion straddling lower edge of artwork
+  // Icon medallion straddling lower edge of artwork
   const centerX = FRONT_CARD_X + CARD_WIDTH / 2;
   const emblemY = artY + artH + 14;
   ctx.beginPath();
   ctx.arc(centerX, emblemY, 47, 0, Math.PI * 2);
-  ctx.fillStyle = '#FFFBF2';
+  ctx.fillStyle = inkSaver ? '#FFFFFF' : '#FFFBF2';
   ctx.fill();
-  drawEmblemIcon(ctx, opts.stage.iconId, centerX, emblemY, 41);
+  drawEmblemIcon(ctx, opts.stage.iconId, centerX, emblemY, 41, inkSaver);
 
-  // Bold title
-  const titleText = opts.title.trim() || 'PaperBoing';
-  ctx.fillStyle = '#24303F';
-  ctx.font = `800 34px ${CARD_FONT_FAMILY}`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(titleText, centerX, emblemY + 86, CARD_WIDTH - 64);
-
-  // Decorative tactile accent trio dots
-  const dotsY = emblemY + 136;
-  const dotColors = ['#39C05E', '#F7C62E', '#2E7CF6'];
-  for (let i = 0; i < dotColors.length; i++) {
-    ctx.beginPath();
-    ctx.arc(centerX + (i - 1) * 26, dotsY, 6, 0, Math.PI * 2);
-    ctx.fillStyle = dotColors[i]!;
+  if (inkSaver) {
+    // Blank/colorable crayon title ribbon with crisp outline border & dotted writing line
+    const ribbonW = CARD_WIDTH - 88;
+    const ribbonH = 62;
+    const ribbonX = centerX - ribbonW / 2;
+    const ribbonY = emblemY + 56;
+    roundedRectPath(ctx, ribbonX, ribbonY, ribbonW, ribbonH, 18);
+    ctx.fillStyle = '#FFFFFF';
     ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#1E293B';
+    ctx.stroke();
+
+    const lineY = ribbonY + ribbonH - 16;
+    ctx.fillStyle = '#64748B';
+    for (let dx = ribbonX + 26; dx <= ribbonX + ribbonW - 26; dx += 12) {
+      ctx.beginPath();
+      ctx.arc(dx, lineY, 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Colorable outline trio dots
+    const dotsY = emblemY + 144;
+    for (let i = 0; i < 3; i++) {
+      ctx.beginPath();
+      ctx.arc(centerX + (i - 1) * 28, dotsY, 7, 0, Math.PI * 2);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#1E293B';
+      ctx.stroke();
+    }
+  } else {
+    // Bold title
+    const titleText = opts.title.trim() || 'PaperBoing';
+    ctx.fillStyle = '#24303F';
+    ctx.font = `800 34px ${CARD_FONT_FAMILY}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(titleText, centerX, emblemY + 86, CARD_WIDTH - 64);
+
+    // Decorative tactile accent trio dots
+    const dotsY = emblemY + 136;
+    const dotColors = ['#39C05E', '#F7C62E', '#2E7CF6'];
+    for (let i = 0; i < dotColors.length; i++) {
+      ctx.beginPath();
+      ctx.arc(centerX + (i - 1) * 26, dotsY, 6, 0, Math.PI * 2);
+      ctx.fillStyle = dotColors[i]!;
+      ctx.fill();
+    }
   }
 
   // Minimal PaperBoing footer mark
-  ctx.fillStyle = '#8C7A64';
+  ctx.fillStyle = inkSaver ? '#1E293B' : '#8C7A64';
   ctx.font = `700 20px ${CARD_FONT_FAMILY}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -590,6 +815,7 @@ function drawBackModeBadge(
   centerX: number,
   centerY: number,
   qrMode: QrLinkMode,
+  inkSaver: boolean,
 ): void {
   const pillW = 280;
   const pillH = 64;
@@ -602,10 +828,10 @@ function drawBackModeBadge(
 
   roundedRectPath(ctx, x, y, pillW, pillH, pillH / 2);
   if (qrMode === 'offline') {
-    ctx.fillStyle = '#EAF7EE';
+    ctx.fillStyle = inkSaver ? '#FFFFFF' : '#EAF7EE';
     ctx.fill();
     ctx.lineWidth = 3;
-    ctx.strokeStyle = '#B8E3C6';
+    ctx.strokeStyle = inkSaver ? '#1E293B' : '#B8E3C6';
     ctx.stroke();
 
     // Left icon: Crisp vector paper airplane (Offline)
@@ -617,21 +843,21 @@ function drawBackModeBadge(
     ctx.lineTo(ax + 6, ay + 15);
     ctx.lineTo(ax - 3, ay + 5);
     ctx.closePath();
-    ctx.fillStyle = '#33B462';
+    ctx.fillStyle = inkSaver ? '#FFFFFF' : '#33B462';
     ctx.fill();
     ctx.lineWidth = 2.6;
-    ctx.strokeStyle = '#1B4332';
+    ctx.strokeStyle = inkSaver ? '#1E293B' : '#1B4332';
     ctx.stroke();
 
     ctx.beginPath();
     ctx.moveTo(ax - 3, ay + 5);
     ctx.lineTo(ax + 16, ay - 11);
     ctx.lineWidth = 2.2;
-    ctx.strokeStyle = '#1B4332';
+    ctx.strokeStyle = inkSaver ? '#1E293B' : '#1B4332';
     ctx.stroke();
 
     // Center connector dots
-    ctx.fillStyle = '#6FB98A';
+    ctx.fillStyle = inkSaver ? '#1E293B' : '#6FB98A';
     for (const dx of [-14, 0, 14]) {
       ctx.beginPath();
       ctx.arc(centerX + dx, centerY, 3.6, 0, Math.PI * 2);
@@ -642,8 +868,7 @@ function drawBackModeBadge(
     const rx = centerX + 58;
     const ry = centerY;
     ctx.lineWidth = 3;
-    ctx.strokeStyle = '#24303F';
-    // 4 corner brackets
+    ctx.strokeStyle = inkSaver ? '#1E293B' : '#24303F';
     const b = 12;
     const c = 5;
     for (const [sx, sy] of [
@@ -658,16 +883,16 @@ function drawBackModeBadge(
       ctx.lineTo(rx + sx * (b - c), ry + sy * b);
       ctx.stroke();
     }
-    ctx.fillStyle = '#24303F';
+    ctx.fillStyle = inkSaver ? '#1E293B' : '#24303F';
     ctx.fillRect(rx - 5, ry - 5, 4, 4);
     ctx.fillRect(rx + 1, ry - 5, 4, 4);
     ctx.fillRect(rx - 5, ry + 1, 4, 4);
     ctx.fillRect(rx + 1, ry + 1, 4, 4);
   } else {
-    ctx.fillStyle = '#E6F2FF';
+    ctx.fillStyle = inkSaver ? '#FFFFFF' : '#E6F2FF';
     ctx.fill();
     ctx.lineWidth = 3;
-    ctx.strokeStyle = '#B5D5F8';
+    ctx.strokeStyle = inkSaver ? '#1E293B' : '#B5D5F8';
     ctx.stroke();
 
     // Left icon: Crisp vector chain link (Camera Link)
@@ -677,7 +902,7 @@ function drawBackModeBadge(
     ctx.translate(lx, ly);
     ctx.rotate(-Math.PI / 4);
     ctx.lineWidth = 4;
-    ctx.strokeStyle = '#2B7DE9';
+    ctx.strokeStyle = inkSaver ? '#1E293B' : '#2B7DE9';
     roundedRectPath(ctx, -18, -6.5, 19, 13, 6.5);
     ctx.stroke();
     roundedRectPath(ctx, -1, -6.5, 19, 13, 6.5);
@@ -685,7 +910,7 @@ function drawBackModeBadge(
     ctx.restore();
 
     // Center chain dots
-    ctx.fillStyle = '#6FA7E8';
+    ctx.fillStyle = inkSaver ? '#1E293B' : '#6FA7E8';
     for (const dx of [-14, 0, 14]) {
       ctx.beginPath();
       ctx.arc(centerX + dx, centerY, 3.6, 0, Math.PI * 2);
@@ -696,19 +921,24 @@ function drawBackModeBadge(
     const cx = centerX + 58;
     const cy = centerY;
     roundedRectPath(ctx, cx - 16, cy - 11, 32, 22, 6);
-    ctx.fillStyle = '#2B7DE9';
+    ctx.fillStyle = inkSaver ? '#FFFFFF' : '#2B7DE9';
     ctx.fill();
     ctx.lineWidth = 2.2;
-    ctx.strokeStyle = '#1B4988';
+    ctx.strokeStyle = inkSaver ? '#1E293B' : '#1B4988';
     ctx.stroke();
 
     ctx.beginPath();
     ctx.arc(cx, cy, 6.2, 0, Math.PI * 2);
     ctx.fillStyle = '#FFFFFF';
     ctx.fill();
+    if (inkSaver) {
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#1E293B';
+      ctx.stroke();
+    }
     ctx.beginPath();
     ctx.arc(cx, cy, 3.2, 0, Math.PI * 2);
-    ctx.fillStyle = '#1B4988';
+    ctx.fillStyle = inkSaver ? '#1E293B' : '#1B4988';
     ctx.fill();
   }
 
@@ -716,12 +946,13 @@ function drawBackModeBadge(
 }
 
 function drawBackCard(ctx: CanvasRenderingContext2D, opts: CardPngOptions): void {
-  drawCardShell(ctx, BACK_CARD_X, CARD_Y);
+  const inkSaver = Boolean(opts.inkSaver);
+  drawCardShell(ctx, BACK_CARD_X, CARD_Y, inkSaver);
 
   const centerX = BACK_CARD_X + CARD_WIDTH / 2;
-  const bg = ICON_PASTEL_BG[opts.stage.iconId] ?? ICON_PASTEL_BG[0];
+  const bg = inkSaver ? '#FFFFFF' : ICON_PASTEL_BG[opts.stage.iconId] ?? ICON_PASTEL_BG[0];
 
-  // Top pastel iconId pill header
+  // Top iconId pill header
   ctx.save();
   const pillW = 168;
   const pillH = 68;
@@ -731,9 +962,9 @@ function drawBackCard(ctx: CanvasRenderingContext2D, opts: CardPngOptions): void
   ctx.fillStyle = bg;
   ctx.fill();
   ctx.lineWidth = 3;
-  ctx.strokeStyle = '#E2D3BC';
+  ctx.strokeStyle = inkSaver ? '#1E293B' : '#E2D3BC';
   ctx.stroke();
-  drawEmblemIcon(ctx, opts.stage.iconId, centerX, pillY + pillH / 2, 26);
+  drawEmblemIcon(ctx, opts.stage.iconId, centerX, pillY + pillH / 2, 26, inkSaver);
   ctx.restore();
 
   // Crisp pure #FFFFFF QR plate + >=4-module quiet zone + integer #000000 modules
@@ -751,8 +982,8 @@ function drawBackCard(ctx: CanvasRenderingContext2D, opts: CardPngOptions): void
   );
   ctx.fillStyle = '#FFFFFF';
   ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = '#E2D3BC';
+  ctx.lineWidth = inkSaver ? 2.5 : 3;
+  ctx.strokeStyle = inkSaver ? '#1E293B' : '#E2D3BC';
   ctx.stroke();
 
   // Exact integer pixel QR drawing (zero AA smoothing!)
@@ -785,11 +1016,11 @@ function drawBackCard(ctx: CanvasRenderingContext2D, opts: CardPngOptions): void
   ctx.restore();
 
   // Vector mode badge (Offline airplane / Camera Link chain dots)
-  drawBackModeBadge(ctx, centerX, geom.plateY + geom.plateSize + 82, opts.qrMode);
+  drawBackModeBadge(ctx, centerX, geom.plateY + geom.plateSize + 82, opts.qrMode, inkSaver);
 
   // Minimal PaperBoing footer mark
   ctx.save();
-  ctx.fillStyle = '#8C7A64';
+  ctx.fillStyle = inkSaver ? '#1E293B' : '#8C7A64';
   ctx.font = `700 20px ${CARD_FONT_FAMILY}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -811,14 +1042,16 @@ export function renderTradingCardPngCanvas(opts: CardPngOptions): HTMLCanvasElem
     return canvas;
   }
 
-  // Pale-oak desk backdrop with soft framing
-  ctx.fillStyle = '#F3E7D4';
+  const inkSaver = Boolean(opts.inkSaver);
+
+  // Sheet backdrop: pure #FFFFFF in inkSaver mode, pale-oak desk in color mode
+  ctx.fillStyle = inkSaver ? '#FFFFFF' : '#F3E7D4';
   ctx.fillRect(0, 0, CARD_PNG_WIDTH, CARD_PNG_HEIGHT);
 
   ctx.save();
   roundedRectPath(ctx, 20, 20, CARD_PNG_WIDTH - 40, CARD_PNG_HEIGHT - 40, 36);
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = '#E4D3BA';
+  ctx.lineWidth = inkSaver ? 2 : 4;
+  ctx.strokeStyle = inkSaver ? '#CBD5E1' : '#E4D3BA';
   ctx.stroke();
   ctx.restore();
 

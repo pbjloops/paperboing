@@ -7,7 +7,13 @@ import {
   decodeStage,
   encodeStage,
 } from '../src/core/codec';
-import { encodeQrMatrix } from '../src/core/qr';
+import { encodeQrMatrix, measureQrVersion } from '../src/core/qr';
+import {
+  CARD_PNG_HEIGHT,
+  CARD_PNG_WIDTH,
+  convertCanvasToCrayonLineArt,
+  renderTradingCardPngCanvas,
+} from '../src/qr/cardPng';
 import { STARTER_PACK, STARTER_STAGES } from '../src/core/presets';
 import {
   ACTOR,
@@ -561,6 +567,202 @@ describe('Pure-TS ISO/IEC 18004 QR Encoder (ECC M, V1..V10) verified by jsqr', (
     expect(decoded!.data).toBe(text);
 
     expect(() => encodeQrMatrix('A'.repeat(312))).toThrow(RangeError);
+  });
+
+  it('measureQrVersion reports V1..V8-M (<=1232 bits), V9..V10-M (1233..1728 bits), and null (>1728 bits)', () => {
+    // Pure Alphanumeric PB1: <= 221 chars fits <= V8-M (1232 bits)
+    const v8Alnum = measureQrVersion('PB1:' + 'A'.repeat(217));
+    expect(v8Alnum).not.toBeNull();
+    expect(v8Alnum!.mode).toBe('alnum');
+    expect(v8Alnum!.version).toBe(8);
+    expect(v8Alnum!.bits).toBeLessThanOrEqual(1232);
+    expect(v8Alnum!.capacityBits).toBe(1232);
+    expect(v8Alnum!.bytePrefixBytes).toBe(0);
+    expect(v8Alnum!.alnumSuffixChars).toBe(221);
+
+    // V9..V10-M range (1233..1728 bits): 2-segment Camera Link URL
+    const v9Url = measureQrVersion('https://paperboing.example/play/#' + 'PB1:' + 'A'.repeat(180));
+    expect(v9Url).not.toBeNull();
+    expect(v9Url!.mode).toBe('byte+alnum');
+    expect(v9Url!.version).toBeGreaterThanOrEqual(9);
+    expect(v9Url!.version).toBeLessThanOrEqual(10);
+    expect(v9Url!.bits).toBeGreaterThan(1232);
+    expect(v9Url!.bits).toBeLessThanOrEqual(1728);
+    expect(v9Url!.bytePrefixBytes).toBeGreaterThan(0);
+    expect(v9Url!.alnumSuffixChars).toBeGreaterThan(0);
+
+    // > 1728 bits returns null cleanly without throwing
+    expect(measureQrVersion('A'.repeat(312))).toBeNull();
+    expect(measureQrVersion('https://paperboing.example/' + 'a'.repeat(250))).toBeNull();
+  });
+
+  it('renderTradingCardPngCanvas({ inkSaver: true }) and convertCanvasToCrayonLineArt produce B&W crayon front with pure #000000 QR back', () => {
+    const prevDoc = (globalThis as Record<string, unknown>).document;
+    const fillStyles: string[] = [];
+    const strokeStyles: string[] = [];
+    let smoothingAfterQr = true;
+
+    const makeMockCtx = (opts?: { withImageData?: boolean; w?: number; h?: number }) => {
+      const w = opts?.w ?? 16;
+      const h = opts?.h ?? 16;
+      const pixels = new Uint8ClampedArray(w * h * 4);
+      // Left half bright sky (220, 240, 255), right half dark grass (20, 80, 40) -> strong vertical edge
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          const dark = x >= w / 2;
+          pixels[i] = dark ? 20 : 220;
+          pixels[i + 1] = dark ? 80 : 240;
+          pixels[i + 2] = dark ? 40 : 255;
+          pixels[i + 3] = 255;
+        }
+      }
+      let lastPut: Uint8ClampedArray | null = null;
+      const ctx: Record<string, unknown> = {
+        _fillStyle: '',
+        _strokeStyle: '',
+        imageSmoothingEnabled: true,
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        font: '',
+        textAlign: 'left',
+        textBaseline: 'alphabetic',
+        get fillStyle() {
+          return String(this._fillStyle);
+        },
+        set fillStyle(v: string) {
+          this._fillStyle = v;
+          if (typeof v === 'string') fillStyles.push(v);
+        },
+        get strokeStyle() {
+          return String(this._strokeStyle);
+        },
+        set strokeStyle(v: string) {
+          this._strokeStyle = v;
+          if (typeof v === 'string') strokeStyles.push(v);
+        },
+        save: () => {},
+        restore: () => {},
+        beginPath: () => {},
+        closePath: () => {},
+        moveTo: () => {},
+        lineTo: () => {},
+        quadraticCurveTo: () => {},
+        bezierCurveTo: () => {},
+        arc: () => {},
+        ellipse: () => {},
+        clip: () => {},
+        translate: () => {},
+        rotate: () => {},
+        scale: () => {},
+        setLineDash: () => {},
+        measureText: () => ({ width: 60 }),
+        fill: () => {},
+        stroke: () => {},
+        fillRect: () => {
+          if (ctx._fillStyle === '#000000') {
+            smoothingAfterQr = Boolean(ctx.imageSmoothingEnabled);
+          }
+        },
+        strokeRect: () => {},
+        fillText: () => {},
+        drawImage: () => {},
+        createLinearGradient: () => ({ addColorStop: () => {} }),
+        getLastPut: () => lastPut,
+      };
+      if (opts?.withImageData) {
+        ctx.getImageData = () => ({ data: pixels, width: w, height: h });
+        ctx.createImageData = (cw: number, ch: number) => ({
+          data: new Uint8ClampedArray(cw * ch * 4),
+          width: cw,
+          height: ch,
+        });
+        ctx.putImageData = (img: { data: Uint8ClampedArray }) => {
+          lastPut = img.data;
+        };
+      }
+      return ctx;
+    };
+
+    const createdCanvases: Array<{ width: number; height: number; ctx: Record<string, unknown> }> = [];
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: {
+        createElement: () => {
+          const ctx = makeMockCtx({ withImageData: true, w: 12, h: 12 });
+          const canvas = {
+            width: 0,
+            height: 0,
+            getContext: () => ctx,
+          };
+          createdCanvases.push({ width: 0, height: 0, ctx });
+          return canvas;
+        },
+      },
+    });
+
+    try {
+      // 1. convertCanvasToCrayonLineArt produces pure #FFFFFF background + #1E293B edge ink
+      const srcCtx = makeMockCtx({ withImageData: true, w: 12, h: 12 });
+      const srcCanvas = {
+        width: 12,
+        height: 12,
+        getContext: () => srcCtx,
+      } as unknown as HTMLCanvasElement;
+      const lineArt = convertCanvasToCrayonLineArt(srcCanvas);
+      expect(lineArt.width).toBe(12);
+      expect(lineArt.height).toBe(12);
+      const outPixels = (
+        createdCanvases[createdCanvases.length - 1]!.ctx.getLastPut as () => Uint8ClampedArray | null
+      )();
+      expect(outPixels).not.toBeNull();
+      let whiteCount = 0;
+      let inkCount = 0;
+      for (let i = 0; i < outPixels!.length; i += 4) {
+        const r = outPixels![i];
+        const g = outPixels![i + 1];
+        const b = outPixels![i + 2];
+        if (r === 255 && g === 255 && b === 255) whiteCount++;
+        if (r === 0x1e && g === 0x29 && b === 0x3b) inkCount++;
+      }
+      expect(whiteCount).toBeGreaterThan(20);
+      expect(inkCount).toBeGreaterThan(4);
+
+      // 2. renderTradingCardPngCanvas with inkSaver: true
+      const stage = makeStarterStage();
+      const enc = encodeStage(stage);
+      expect(enc.ok).toBe(true);
+      if (!enc.ok) return;
+      const matrix = encodeQrMatrix(enc.qrText);
+
+      const pngCanvas = renderTradingCardPngCanvas({
+        stage,
+        title: 'Bouncy Crown',
+        qrMatrix: matrix,
+        qrMode: 'offline',
+        thumbCanvas: srcCanvas,
+        inkSaver: true,
+      });
+
+      expect(pngCanvas.width).toBe(CARD_PNG_WIDTH);
+      expect(pngCanvas.height).toBe(CARD_PNG_HEIGHT);
+      expect(fillStyles).toContain('#FFFFFF');
+      expect(fillStyles).toContain('#000000'); // Back QR modules remain pure #000000
+      expect(strokeStyles).toContain('#1E293B'); // Crisp B&W crayon outlines
+      expect(smoothingAfterQr).toBe(false); // Crisp integer QR pixels
+    } finally {
+      if (prevDoc === undefined) {
+        delete (globalThis as Record<string, unknown>).document;
+      } else {
+        Object.defineProperty(globalThis, 'document', {
+          configurable: true,
+          writable: true,
+          value: prevDoc,
+        });
+      }
+    }
   });
 });
 

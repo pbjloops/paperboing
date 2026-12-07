@@ -194,7 +194,10 @@ export class ToySynth {
   }
 
   private maybeResume(ctx: AudioContextLike): void {
-    if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+    if (
+      (ctx.state === 'suspended' || ctx.state === 'interrupted') &&
+      typeof ctx.resume === 'function'
+    ) {
       try {
         const res = ctx.resume();
         if (res && typeof (res as Promise<void>).catch === 'function') {
@@ -204,6 +207,14 @@ export class ToySynth {
         // Ignore resume errors before user gesture.
       }
     }
+  }
+
+  public isAudioLocked(): boolean {
+    if (this.muted) return false;
+    if (!this.ctx) {
+      return getGlobalAudioContextCtor() !== null;
+    }
+    return this.ctx.state === 'suspended' || this.ctx.state === 'interrupted';
   }
 
   unlock(): void {

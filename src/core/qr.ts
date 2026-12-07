@@ -6,8 +6,21 @@ import type { QrMatrix } from './types';
  *
  * Uses Alphanumeric mode (0010) whenever every character is in the 45-char QR
  * Alphanumeric table (which covers 100% of `PB1:` + RFC 9285 Base45 payloads),
- * falling back to UTF-8 Byte mode (0100) for arbitrary strings.
+ * 2-segment ISO/IEC 18004 [Byte prefix + Alphanumeric suffix] packing when it
+ * saves bits (ideal for Camera Link URLs ending in `#PB1:...`), and UTF-8 Byte
+ * mode (0100) otherwise.
  */
+
+export type QrEncodingMode = 'alnum' | 'byte' | 'byte+alnum';
+
+export interface QrVersionMeasure {
+  readonly version: number;
+  readonly bits: number;
+  readonly capacityBits: number;
+  readonly mode: QrEncodingMode;
+  readonly bytePrefixBytes: number;
+  readonly alnumSuffixChars: number;
+}
 
 const ALNUM_CHARSET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:';
 const ALNUM_TABLE = new Int8Array(128).fill(-1);
@@ -190,51 +203,170 @@ function dataCodewordCount(spec: VersionSpecM): number {
   return spec.g1Blocks * spec.g1Data + spec.g2Blocks * spec.g2Data;
 }
 
-function selectVersionAndEncodeData(text: string): { spec: VersionSpecM; dataBytes: Uint8Array } {
-  const useAlnum = isAlphanumeric(text);
-  const utf8 = useAlnum ? null : encodeUtf8(text);
+interface QrEncodingPlan extends QrVersionMeasure {
+  readonly spec: VersionSpecM;
+  readonly prefixUtf8: Uint8Array | null;
+  readonly alnumSuffix: string;
+}
 
-  for (let i = 0; i < VERSION_SPECS_M.length; i++) {
-    const spec = VERSION_SPECS_M[i]!;
-    const capacityBytes = dataCodewordCount(spec);
-    const capacityBits = capacityBytes * 8;
+function alnumSegmentBits(charCount: number, version: number): number {
+  const countBits = version <= 9 ? 9 : 11;
+  return 4 + countBits + Math.floor(charCount / 2) * 11 + ((charCount & 1) !== 0 ? 6 : 0);
+}
 
-    let requiredBits: number;
-    if (useAlnum) {
-      const countBits = spec.version <= 9 ? 9 : 11;
-      requiredBits =
-        4 + countBits + Math.floor(text.length / 2) * 11 + (text.length % 2 === 1 ? 6 : 0);
-    } else {
-      const countBits = spec.version <= 9 ? 8 : 16;
-      requiredBits = 4 + countBits + utf8!.length * 8;
-    }
+function byteSegmentBits(byteCount: number, version: number): number {
+  const countBits = version <= 9 ? 8 : 16;
+  return 4 + countBits + byteCount * 8;
+}
 
-    if (requiredBits <= capacityBits) {
-      const buf = new BitBuffer();
-      if (useAlnum) {
-        buf.append(0b0010, 4);
-        buf.append(text.length, spec.version <= 9 ? 9 : 11);
-        let idx = 0;
-        for (; idx + 1 < text.length; idx += 2) {
-          const v0 = ALNUM_TABLE[text.charCodeAt(idx)]!;
-          const v1 = ALNUM_TABLE[text.charCodeAt(idx + 1)]!;
-          buf.append(v0 * 45 + v1, 11);
-        }
-        if (idx < text.length) {
-          buf.append(ALNUM_TABLE[text.charCodeAt(idx)]!, 6);
-        }
-      } else {
-        buf.append(0b0100, 4);
-        buf.append(utf8!.length, spec.version <= 9 ? 8 : 16);
-        for (let b = 0; b < utf8!.length; b++) {
-          buf.append(utf8![b]!, 8);
-        }
+function encodeAlnumSegment(buf: BitBuffer, str: string, version: number): void {
+  buf.append(0b0010, 4);
+  buf.append(str.length, version <= 9 ? 9 : 11);
+  let idx = 0;
+  for (; idx + 1 < str.length; idx += 2) {
+    const v0 = ALNUM_TABLE[str.charCodeAt(idx)]!;
+    const v1 = ALNUM_TABLE[str.charCodeAt(idx + 1)]!;
+    buf.append(v0 * 45 + v1, 11);
+  }
+  if (idx < str.length) {
+    buf.append(ALNUM_TABLE[str.charCodeAt(idx)]!, 6);
+  }
+}
+
+function encodeByteSegment(buf: BitBuffer, bytes: Uint8Array, version: number): void {
+  buf.append(0b0100, 4);
+  buf.append(bytes.length, version <= 9 ? 8 : 16);
+  for (let b = 0; b < bytes.length; b++) {
+    buf.append(bytes[b]!, 8);
+  }
+}
+
+function planQrEncoding(text: string): QrEncodingPlan | null {
+  if (isAlphanumeric(text)) {
+    const charCount = text.length;
+    for (let i = 0; i < VERSION_SPECS_M.length; i++) {
+      const spec = VERSION_SPECS_M[i]!;
+      const capacityBits = dataCodewordCount(spec) * 8;
+      const bits = alnumSegmentBits(charCount, spec.version);
+      if (bits <= capacityBits) {
+        return {
+          spec,
+          version: spec.version,
+          bits,
+          capacityBits,
+          mode: 'alnum',
+          bytePrefixBytes: 0,
+          alnumSuffixChars: charCount,
+          prefixUtf8: null,
+          alnumSuffix: text,
+        };
       }
-      return { spec, dataBytes: buf.toBytes(capacityBytes) };
+    }
+    return null;
+  }
+
+  // Scan backward from end for longest QR-Alphanumeric suffix (surrogate-safe:
+  // UTF-16 surrogates and all multibyte code points fail `code < 128`).
+  let splitIdx = text.length;
+  while (splitIdx > 0) {
+    const code = text.charCodeAt(splitIdx - 1);
+    if (code < 128 && ALNUM_TABLE[code]! >= 0) {
+      splitIdx -= 1;
+    } else {
+      break;
     }
   }
 
-  throw new RangeError('QR payload exceeds Version 10-M capacity');
+  const prefixUtf8 = encodeUtf8(text.slice(0, splitIdx));
+  const B = prefixUtf8.length;
+  const alnumSuffix = text.slice(splitIdx);
+  const A = alnumSuffix.length;
+  const totalBytes = B + A;
+
+  for (let i = 0; i < VERSION_SPECS_M.length; i++) {
+    const spec = VERSION_SPECS_M[i]!;
+    const capacityBits = dataCodewordCount(spec) * 8;
+    const byteOnlyBits = byteSegmentBits(totalBytes, spec.version);
+    const splitBits =
+      B > 0 && A > 0
+        ? byteSegmentBits(B, spec.version) + alnumSegmentBits(A, spec.version)
+        : Number.POSITIVE_INFINITY;
+    const useSplit = B > 0 && A > 0 && splitBits < byteOnlyBits;
+    const requiredBits = useSplit ? splitBits : byteOnlyBits;
+
+    if (requiredBits <= capacityBits) {
+      if (useSplit) {
+        return {
+          spec,
+          version: spec.version,
+          bits: splitBits,
+          capacityBits,
+          mode: 'byte+alnum',
+          bytePrefixBytes: B,
+          alnumSuffixChars: A,
+          prefixUtf8,
+          alnumSuffix,
+        };
+      }
+      const fullUtf8 = A === 0 ? prefixUtf8 : encodeUtf8(text);
+      return {
+        spec,
+        version: spec.version,
+        bits: byteOnlyBits,
+        capacityBits,
+        mode: 'byte',
+        bytePrefixBytes: fullUtf8.length,
+        alnumSuffixChars: 0,
+        prefixUtf8: fullUtf8,
+        alnumSuffix: '',
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Measures the minimum ISO/IEC 18004 ECC Level M QR version (1..10) and bit budget
+ * for `text`, returning `null` if it exceeds Version 10-M (1728 bits). Never throws.
+ */
+export function measureQrVersion(text: string): QrVersionMeasure | null {
+  if (typeof text !== 'string') {
+    return null;
+  }
+  const plan = planQrEncoding(text);
+  if (!plan) {
+    return null;
+  }
+  return {
+    version: plan.version,
+    bits: plan.bits,
+    capacityBits: plan.capacityBits,
+    mode: plan.mode,
+    bytePrefixBytes: plan.bytePrefixBytes,
+    alnumSuffixChars: plan.alnumSuffixChars,
+  };
+}
+
+function selectVersionAndEncodeData(text: string): { spec: VersionSpecM; dataBytes: Uint8Array } {
+  const plan = planQrEncoding(text);
+  if (!plan) {
+    throw new RangeError('QR payload exceeds Version 10-M capacity');
+  }
+
+  const capacityBytes = dataCodewordCount(plan.spec);
+  const buf = new BitBuffer();
+
+  if (plan.mode === 'alnum') {
+    encodeAlnumSegment(buf, plan.alnumSuffix, plan.spec.version);
+  } else if (plan.mode === 'byte') {
+    encodeByteSegment(buf, plan.prefixUtf8!, plan.spec.version);
+  } else {
+    encodeByteSegment(buf, plan.prefixUtf8!, plan.spec.version);
+    encodeAlnumSegment(buf, plan.alnumSuffix, plan.spec.version);
+  }
+
+  return { spec: plan.spec, dataBytes: buf.toBytes(capacityBytes) };
 }
 
 function interleaveBlocks(spec: VersionSpecM, dataBytes: Uint8Array): Uint8Array {
@@ -618,7 +750,7 @@ function computePenalty(modules: Uint8Array, size: number): number {
 
 /**
  * Encodes `text` into a standard ISO/IEC 18004 QR Code matrix at ECC Level M (Versions 1..10).
- * Automatically uses Alphanumeric mode whenever all chars are QR-Alphanumeric, else Byte mode.
+ * Automatically uses Alphanumeric mode, 2-segment Byte+Alphanumeric packing, or UTF-8 Byte mode.
  */
 export function encodeQrMatrix(text: string): QrMatrix {
   const { spec, dataBytes } = selectVersionAndEncodeData(text);

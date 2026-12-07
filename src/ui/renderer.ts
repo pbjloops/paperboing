@@ -17,6 +17,7 @@ import {
   GRID_H,
   GRID_W,
   LIMITS,
+  RULE_ACTION,
   RULE_SUBJECT,
   RULE_TRIGGER,
   THEME,
@@ -141,7 +142,15 @@ const THEMES: Record<ThemeId, ThemePalette> = {
   },
 };
 
-type ParticleStyle = 'confetti' | 'spark' | 'dust' | 'ring' | 'bubble' | 'boingLine' | 'streak';
+type ParticleStyle =
+  | 'confetti'
+  | 'spark'
+  | 'dust'
+  | 'ring'
+  | 'bubble'
+  | 'boingLine'
+  | 'streak'
+  | 'highFive';
 
 interface FxParticle {
   style: ParticleStyle;
@@ -175,6 +184,9 @@ export class StageRenderer {
   private readonly ctx: CanvasRenderingContext2D;
   private particles: FxParticle[] = [];
   private fxSeed = 1337;
+  private lastTwoPlayer = false;
+  private lastRules: StageData['rules'] = [];
+  private lastPlayerCoords: Array<{ x: number; y: number }> = [];
   private lastVp: StageViewport = {
     cssW: 640,
     cssH: 400,
@@ -205,14 +217,195 @@ export class StageRenderer {
   }
 
   public consumeEvents(events: readonly SimEvent[]): void {
+    const bubbleEvents: Array<{ x: number; y: number }> = [];
+    let hasRespawn = false;
+    let hasBuddyHighFiveRule = false;
+
+    for (const ev of events) {
+      if (ev.type === 'respawn') {
+        hasRespawn = true;
+      } else if (ev.type === 'fx' && ev.kind === 'bubble') {
+        bubbleEvents.push({ x: ev.x, y: ev.y });
+      } else if (ev.type === 'ruleFired' && ev.action === RULE_ACTION.BOING && this.lastTwoPlayer) {
+        const rule = this.lastRules[ev.ruleIndex];
+        if (rule && rule.trigger === RULE_TRIGGER.BUDDY) {
+          hasBuddyHighFiveRule = true;
+        }
+      }
+    }
+
+    const isPairedBuddyWarp = bubbleEvents.length >= 2 && !hasRespawn;
+    if (isPairedBuddyWarp) {
+      for (let i = 0; i + 1 < bubbleEvents.length; i += 2) {
+        const from = bubbleEvents[i];
+        const to = bubbleEvents[i + 1];
+        if (from && to) {
+          this.spawnBuddyWarpFx(from.x, from.y, to.x, to.y);
+        }
+      }
+      if (bubbleEvents.length % 2 === 1) {
+        const last = bubbleEvents[bubbleEvents.length - 1];
+        if (last) {
+          this.spawnFx('bubble', last.x, last.y);
+        }
+      }
+    }
+
     for (const ev of events) {
       if (ev.type === 'fx') {
+        if (isPairedBuddyWarp && ev.kind === 'bubble') {
+          continue;
+        }
         this.spawnFx(ev.kind, ev.x, ev.y);
+        if (
+          ev.kind === 'boingLines' &&
+          this.lastTwoPlayer &&
+          (hasBuddyHighFiveRule || this.isNearBothBuddies(ev.x, ev.y))
+        ) {
+          this.spawnBuddyHighFiveFx(ev.x, ev.y);
+        }
       } else if (ev.type === 'win') {
         this.spawnWinConfetti();
       } else if (ev.type === 'respawn') {
         this.spawnFx('bubble', ev.x, ev.y);
       }
+    }
+  }
+
+  private isNearBothBuddies(x: number, y: number): boolean {
+    if (this.lastPlayerCoords.length < 2) return false;
+    const p0 = this.lastPlayerCoords[0];
+    const p1 = this.lastPlayerCoords[1];
+    if (!p0 || !p1) return false;
+    const d0 = Math.hypot(p0.x + 0.5 - x, p0.y + 0.5 - y);
+    const d1 = Math.hypot(p1.x + 0.5 - x, p1.y + 0.5 - y);
+    return d0 < 1.65 && d1 < 1.65;
+  }
+
+  private spawnBuddyHighFiveFx(x: number, y: number): void {
+    // Expanding sunny gold celebration ring
+    this.pushParticle({
+      style: 'ring',
+      x,
+      y: y - 0.25,
+      vx: 0,
+      vy: 0,
+      size: 0.2,
+      angle: 0,
+      spin: 0,
+      color: '#FFD43B',
+      life: 0,
+      maxLife: 0.44,
+    });
+
+    // Emerald, teal & gold buddy sparkles
+    const buddyColors = ['#39C05E', '#29B6C9', '#FFD43B', '#FF6B7A', '#FFFFFF'];
+    for (let i = 0; i < 8; i++) {
+      const a = (Math.PI * 2 * i) / 8 + this.nextFxRand() * 0.25;
+      const sp = 2.0 + this.nextFxRand() * 2.0;
+      this.pushParticle({
+        style: 'spark',
+        x,
+        y: y - 0.25,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 1.3,
+        size: 0.19 + this.nextFxRand() * 0.08,
+        angle: a,
+        spin: (this.nextFxRand() - 0.5) * 7,
+        color: buddyColors[i % buddyColors.length] ?? '#FFD43B',
+        life: 0,
+        maxLife: 0.52 + this.nextFxRand() * 0.18,
+      });
+    }
+
+    // Floating celebratory high-five heart pop!
+    this.pushParticle({
+      style: 'highFive',
+      x,
+      y: y - 0.45,
+      vx: (this.nextFxRand() - 0.5) * 0.6,
+      vy: -2.1,
+      size: 0.34,
+      angle: 0,
+      spin: 0,
+      color: '#FF6B7A',
+      life: 0,
+      maxLife: 0.68,
+    });
+  }
+
+  private spawnBuddyWarpFx(x0: number, y0: number, x1: number, y1: number): void {
+    const twinColors = ['#59D5E6', '#63DD80', '#A8F3FF'];
+
+    // Shimmering twin rings at departure & arrival
+    this.pushParticle({
+      style: 'ring',
+      x: x0,
+      y: y0,
+      vx: 0,
+      vy: 0,
+      size: 0.24,
+      angle: 0,
+      spin: 0,
+      color: '#59D5E6',
+      life: 0,
+      maxLife: 0.45,
+    });
+    this.pushParticle({
+      style: 'ring',
+      x: x1,
+      y: y1,
+      vx: 0,
+      vy: 0,
+      size: 0.24,
+      angle: 0,
+      spin: 0,
+      color: '#63DD80',
+      life: 0,
+      maxLife: 0.48,
+    });
+
+    // Emerald & teal iridescent bubbles bursting at both endpoints
+    const points: ReadonlyArray<[number, number]> = [
+      [x0, y0],
+      [x1, y1],
+    ];
+    for (const [bx, by] of points) {
+      for (let i = 0; i < 6; i++) {
+        this.pushParticle({
+          style: 'bubble',
+          x: bx + (this.nextFxRand() - 0.5) * 0.65,
+          y: by + (this.nextFxRand() - 0.5) * 0.55,
+          vx: (this.nextFxRand() - 0.5) * 1.6,
+          vy: -1.1 - this.nextFxRand() * 1.6,
+          size: 0.16 + this.nextFxRand() * 0.14,
+          angle: this.nextFxRand() * Math.PI * 2,
+          spin: 0,
+          color: twinColors[i % twinColors.length] ?? '#59D5E6',
+          life: 0,
+          maxLife: 0.66 + this.nextFxRand() * 0.24,
+        });
+      }
+    }
+
+    // Playful shimmering bubble-zip arc connecting departure -> buddy destination
+    const trailSteps = 5;
+    for (let i = 1; i <= trailSteps; i++) {
+      const frac = i / (trailSteps + 1);
+      const arcLift = Math.sin(frac * Math.PI) * 0.45;
+      this.pushParticle({
+        style: 'bubble',
+        x: x0 + (x1 - x0) * frac,
+        y: y0 + (y1 - y0) * frac - arcLift,
+        vx: (this.nextFxRand() - 0.5) * 0.45,
+        vy: -0.7 - this.nextFxRand() * 0.6,
+        size: 0.13 + Math.sin(frac * Math.PI) * 0.08,
+        angle: frac * Math.PI * 2,
+        spin: 0,
+        color: i % 2 === 0 ? '#63DD80' : '#59D5E6',
+        life: 0,
+        maxLife: 0.48 + frac * 0.2,
+      });
     }
   }
 
@@ -238,6 +431,10 @@ export class StageRenderer {
       } else if (p.style === 'bubble') {
         p.vy -= 1.4 * dt;
         p.x += (p.vx + Math.sin(p.life * 10 + p.angle) * 0.4) * dt;
+        p.y += p.vy * dt;
+      } else if (p.style === 'highFive') {
+        p.vy *= 0.94;
+        p.x += p.vx * dt;
         p.y += p.vy * dt;
       } else if (p.style === 'boingLine' || p.style === 'streak') {
         p.x += p.vx * dt;
@@ -446,6 +643,9 @@ export class StageRenderer {
 
     const vp = this.computeViewport(cssW, cssH);
     this.lastVp = vp;
+    this.lastTwoPlayer = stage.twoPlayer;
+    this.lastRules = stage.rules;
+    this.lastPlayerCoords = sim.players.map((p) => ({ x: p.x, y: p.y }));
 
     this.ctx.save();
     this.ctx.scale(dpr, dpr);
@@ -543,8 +743,21 @@ export class StageRenderer {
     // 4. Moving platforms & their subtle tracks
     this.drawMovers(ctx, vp.tileSize, sim.movers);
 
+    // 4b. Edit-mode subtle dashed golden Star -> Star-Locked Crown tethers (behind actors)
+    if (opts.mode === 'edit') {
+      this.drawEditStarTethers(ctx, vp.tileSize, stage, t);
+    }
+
     // 5. Stage Actors (Shroom, Flower, Spring, Portal, Star, Chili, Crown)
-    this.drawEntities(ctx, vp.tileSize, sim.entities, t);
+    this.drawEntities(
+      ctx,
+      vp.tileSize,
+      sim.entities,
+      t,
+      opts.mode,
+      sim.coinsCollected,
+      sim.coinsTotal,
+    );
 
     // 6. Dotted Parabolic Jump Trails (behind frogs)
     for (const player of sim.players) {
@@ -556,6 +769,15 @@ export class StageRenderer {
     const isWon = sim.status === 'won';
     for (const player of sim.players) {
       this.drawFrog(ctx, vp.tileSize, player, crownEnt, t, isWon);
+    }
+
+    // 7a. Top-edge offscreen arrows whenever a frog arcs above the top of the stage (y < 0)
+    if (opts.mode === 'play') {
+      for (const player of sim.players) {
+        if (player.y < 0) {
+          this.drawOffscreenArrow(ctx, vp.tileSize, player, t);
+        }
+      }
     }
 
     // 7b. 2P Half-Triggered BOTH_FROGS Countdown & Waiting-Frog Cue
@@ -1210,11 +1432,66 @@ export class StageRenderer {
     }
   }
 
+  private drawEditStarTethers(
+    ctx: CanvasRenderingContext2D,
+    s: number,
+    stage: StageData,
+    t: number,
+  ): void {
+    const lockedCrown = stage.actors.find((a) => a.kind === ACTOR.CROWN && a.param === 1);
+    if (!lockedCrown) return;
+
+    const crownX = (lockedCrown.gx + 0.5) * s;
+    const crownY = (lockedCrown.gy + 0.5) * s;
+
+    ctx.save();
+    for (const a of stage.actors) {
+      if (a.kind !== ACTOR.STAR) continue;
+      const sx = (a.gx + 0.5) * s;
+      const sy = (a.gy + 0.5) * s;
+      const mx = (sx + crownX) * 0.5;
+      const my = (sy + crownY) * 0.5 - Math.min(s * 0.75, Math.hypot(crownX - sx, crownY - sy) * 0.14);
+
+      // Soft cream backing dash for clarity across light/dark skies
+      ctx.strokeStyle = 'rgba(255, 251, 242, 0.58)';
+      ctx.lineWidth = Math.max(3.5, s * 0.095);
+      ctx.lineCap = 'round';
+      ctx.setLineDash([6, 6]);
+      ctx.lineDashOffset = -t * 16;
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.quadraticCurveTo(mx, my, crownX, crownY);
+      ctx.stroke();
+
+      // Golden animated tether dash flowing Star -> Locked Crown
+      ctx.strokeStyle = 'rgba(235, 165, 24, 0.85)';
+      ctx.lineWidth = Math.max(2, s * 0.055);
+      ctx.beginPath();
+      ctx.moveTo(sx, sy);
+      ctx.quadraticCurveTo(mx, my, crownX, crownY);
+      ctx.stroke();
+
+      // Tiny golden endpoint anchor pip on the Star
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#FFD43B';
+      ctx.strokeStyle = '#995E0E';
+      ctx.lineWidth = Math.max(1.4, s * 0.035);
+      ctx.beginPath();
+      ctx.arc(sx, sy, s * 0.085, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   private drawEntities(
     ctx: CanvasRenderingContext2D,
     s: number,
     entities: readonly EntityState[],
     t: number,
+    mode: 'play' | 'edit',
+    coinsCollected: number,
+    coinsTotal: number,
   ): void {
     for (const ent of entities) {
       const cx = (ent.x + 0.5) * s;
@@ -1252,7 +1529,20 @@ export class StageRenderer {
           break;
         case ACTOR.CROWN:
           if (ent.active) {
-            this.drawCrown(ctx, cx, cy + Math.sin(t * 3.0) * s * 0.09, s, t);
+            const isStarLocked =
+              ent.param === 1 &&
+              (mode === 'edit' || (coinsTotal > 0 && coinsCollected < coinsTotal));
+            this.drawCrown(
+              ctx,
+              cx,
+              cy + Math.sin(t * 3.0) * s * 0.09,
+              s,
+              t,
+              isStarLocked,
+              ent.animTicks,
+              mode === 'play' ? coinsCollected : 0,
+              mode === 'play' ? coinsTotal : 0,
+            );
           }
           break;
         default:
@@ -1456,24 +1746,40 @@ export class StageRenderer {
     cy: number,
     s: number,
     t: number,
+    isStarLocked = false,
+    animTicks = 0,
+    coinsCollected = 0,
+    coinsTotal = 0,
   ): void {
     ctx.save();
-    // Soft warm golden glow halo
+    // Gentle rattle when bumping a Star-Locked Crown
+    const rattleX =
+      isStarLocked && animTicks > 0
+        ? Math.sin(animTicks * 1.65) * s * 0.09 * Math.min(1, animTicks / 18)
+        : 0;
+    const drawCx = cx + rattleX;
+
+    // Soft warm golden glow halo (calmer while Star-Locked)
     const glowR = s * (0.76 + 0.06 * Math.sin(t * 4));
-    const glow = ctx.createRadialGradient(cx, cy, s * 0.1, cx, cy, glowR);
-    glow.addColorStop(0, 'rgba(255, 214, 68, 0.58)');
+    const glow = ctx.createRadialGradient(drawCx, cy, s * 0.1, drawCx, cy, glowR);
+    glow.addColorStop(0, isStarLocked ? 'rgba(245, 182, 35, 0.34)' : 'rgba(255, 214, 68, 0.58)');
     glow.addColorStop(1, 'rgba(255, 214, 68, 0)');
     ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.arc(cx, cy, glowR, 0, Math.PI * 2);
+    ctx.arc(drawCx, cy, glowR, 0, Math.PI * 2);
     ctx.fill();
 
     const w = s * 0.84;
     const h = s * 0.58;
-    const left = cx - w * 0.5;
-    const right = cx + w * 0.5;
+    const left = drawCx - w * 0.5;
+    const right = drawCx + w * 0.5;
     const top = cy - h * 0.45;
     const bot = cy + h * 0.48;
+
+    ctx.save();
+    if (isStarLocked) {
+      ctx.globalAlpha = 0.84;
+    }
 
     // 3-point chunky golden crown body
     ctx.fillStyle = '#FFC933';
@@ -1484,7 +1790,7 @@ export class StageRenderer {
     ctx.moveTo(left + w * 0.08, bot);
     ctx.lineTo(left, top + h * 0.12);
     ctx.lineTo(left + w * 0.27, top + h * 0.48);
-    ctx.lineTo(cx, top);
+    ctx.lineTo(drawCx, top);
     ctx.lineTo(right - w * 0.27, top + h * 0.48);
     ctx.lineTo(right, top + h * 0.12);
     ctx.lineTo(right - w * 0.08, bot);
@@ -1500,7 +1806,7 @@ export class StageRenderer {
     ctx.fillStyle = '#FFF5B8';
     const tips: ReadonlyArray<[number, number]> = [
       [left, top + h * 0.12],
-      [cx, top],
+      [drawCx, top],
       [right, top + h * 0.12],
     ];
     for (const [tx, ty] of tips) {
@@ -1513,23 +1819,169 @@ export class StageRenderer {
     // Center ruby diamond
     ctx.fillStyle = '#EA483A';
     ctx.beginPath();
-    ctx.moveTo(cx, cy - h * 0.06);
-    ctx.lineTo(cx + s * 0.09, cy + h * 0.1);
-    ctx.lineTo(cx, cy + h * 0.26);
-    ctx.lineTo(cx - s * 0.09, cy + h * 0.1);
+    ctx.moveTo(drawCx, cy - h * 0.06);
+    ctx.lineTo(drawCx + s * 0.09, cy + h * 0.1);
+    ctx.lineTo(drawCx, cy + h * 0.26);
+    ctx.lineTo(drawCx - s * 0.09, cy + h * 0.1);
     ctx.closePath();
     ctx.fill();
 
     // Side cyan gems
     ctx.fillStyle = '#45C8F5';
     ctx.beginPath();
-    ctx.arc(cx - w * 0.25, cy + h * 0.14, s * 0.065, 0, Math.PI * 2);
-    ctx.arc(cx + w * 0.25, cy + h * 0.14, s * 0.065, 0, Math.PI * 2);
+    ctx.arc(drawCx - w * 0.25, cy + h * 0.14, s * 0.065, 0, Math.PI * 2);
+    ctx.arc(drawCx + w * 0.25, cy + h * 0.14, s * 0.065, 0, Math.PI * 2);
     ctx.fill();
 
-    // Twinkling 4-point white sparkles around crown
-    this.drawSparkle4(ctx, cx - w * 0.56, cy - h * 0.28, s * 0.13 * (0.7 + 0.3 * Math.sin(t * 5)), '#FFFFFF');
-    this.drawSparkle4(ctx, cx + w * 0.55, cy - h * 0.36, s * 0.11 * (0.7 + 0.3 * Math.cos(t * 5.6)), '#FFF9D6');
+    ctx.restore();
+
+    if (isStarLocked) {
+      // Golden translucent padlock bubble + dashed lock ring
+      const ringR = s * 0.56;
+      ctx.fillStyle = 'rgba(255, 224, 130, 0.22)';
+      ctx.beginPath();
+      ctx.arc(drawCx, cy, ringR, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(224, 152, 24, 0.9)';
+      ctx.lineWidth = Math.max(2.2, s * 0.058);
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.arc(drawCx, cy, ringR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Soft bubble sheen arc
+      ctx.strokeStyle = 'rgba(255, 251, 230, 0.78)';
+      ctx.lineWidth = Math.max(1.8, s * 0.045);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(drawCx, cy, ringR * 0.84, Math.PI * 1.12, Math.PI * 1.48);
+      ctx.stroke();
+
+      // Mini chunky golden padlock badge at bottom-right of ring
+      this.drawMiniPadlock(ctx, drawCx + s * 0.36, cy + s * 0.29, s * 0.36);
+
+      // Star progress pips pill right above the locked Crown in Play mode
+      if (coinsTotal > 0) {
+        this.drawCrownStarPips(ctx, drawCx, cy - ringR - s * 0.18, s, coinsCollected, coinsTotal);
+      }
+    } else {
+      // Twinkling 4-point white sparkles around unlocked crown
+      this.drawSparkle4(
+        ctx,
+        drawCx - w * 0.56,
+        cy - h * 0.28,
+        s * 0.13 * (0.7 + 0.3 * Math.sin(t * 5)),
+        '#FFFFFF',
+      );
+      this.drawSparkle4(
+        ctx,
+        drawCx + w * 0.55,
+        cy - h * 0.36,
+        s * 0.11 * (0.7 + 0.3 * Math.cos(t * 5.6)),
+        '#FFF9D6',
+      );
+    }
+
+    ctx.restore();
+  }
+
+  private drawMiniPadlock(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    size: number,
+  ): void {
+    ctx.save();
+    // Crisp cream backing badge
+    ctx.fillStyle = '#FFFBF2';
+    ctx.strokeStyle = '#995E0E';
+    ctx.lineWidth = Math.max(1.6, size * 0.1);
+    ctx.beginPath();
+    ctx.arc(cx, cy, size * 0.66, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Metal shackle arch
+    const shackleR = size * 0.24;
+    ctx.strokeStyle = '#4C5D73';
+    ctx.lineWidth = Math.max(2, size * 0.15);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(cx, cy - size * 0.14, shackleR, Math.PI, 0);
+    ctx.stroke();
+
+    // Golden padlock body
+    const bw = size * 0.72;
+    const bh = size * 0.52;
+    const bx = cx - bw * 0.5;
+    const by = cy - size * 0.1;
+    ctx.fillStyle = '#F5B623';
+    ctx.strokeStyle = '#8C520B';
+    ctx.lineWidth = Math.max(1.5, size * 0.09);
+    this.roundedRectPath(ctx, bx, by, bw, bh, size * 0.14, size * 0.14, size * 0.14, size * 0.14);
+    ctx.fill();
+    ctx.stroke();
+
+    // Warm espresso keyhole dot (never pure black)
+    ctx.fillStyle = '#5C3B0D';
+    ctx.beginPath();
+    ctx.arc(cx, by + bh * 0.44, size * 0.095, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(cx - size * 0.04, by + bh * 0.46, size * 0.08, bh * 0.28);
+    ctx.restore();
+  }
+
+  private drawCrownStarPips(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    s: number,
+    collected: number,
+    total: number,
+  ): void {
+    const pipCount = Math.min(total, 8);
+    const filledCount =
+      total <= 8
+        ? Math.min(collected, pipCount)
+        : Math.min(pipCount, Math.floor((collected / total) * pipCount));
+    const pipR = s * 0.085;
+    const spacing = s * 0.22;
+    const pillW = pipCount * spacing + s * 0.18;
+    const pillH = s * 0.28;
+    const px = cx - pillW * 0.5;
+    const py = Math.max(3, cy - pillH * 0.5);
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 251, 242, 0.94)';
+    ctx.strokeStyle = '#B87A14';
+    ctx.lineWidth = Math.max(1.5, s * 0.04);
+    this.roundedRectPath(ctx, px, py, pillW, pillH, pillH * 0.5, pillH * 0.5, pillH * 0.5, pillH * 0.5);
+    ctx.fill();
+    ctx.stroke();
+
+    const startX = cx - ((pipCount - 1) * spacing) * 0.5;
+    const dotY = py + pillH * 0.5;
+    for (let i = 0; i < pipCount; i++) {
+      const dx = startX + i * spacing;
+      const isLit = i < filledCount;
+      ctx.beginPath();
+      ctx.arc(dx, dotY, pipR, 0, Math.PI * 2);
+      if (isLit) {
+        ctx.fillStyle = '#FFD43B';
+        ctx.strokeStyle = '#995E0E';
+        ctx.lineWidth = Math.max(1.3, s * 0.032);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = '#EADCC6';
+        ctx.strokeStyle = '#A67C37';
+        ctx.lineWidth = Math.max(1.2, s * 0.028);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
     ctx.restore();
   }
 
@@ -1717,29 +2169,62 @@ export class StageRenderer {
     const pts = player.trail;
     if (pts.length === 0) return;
 
+    const isP2 = player.id === 1;
     ctx.save();
     const len = pts.length;
     for (let i = 0; i < len; i++) {
       const pt = pts[i];
       if (!pt) continue;
-      // Newer points are typically at the end or start depending on core ordering;
-      // use pt.age if available so newer dots are bigger & brighter.
+      // Use pt.age so newer dots are bigger & brighter.
       const freshness = Math.max(0.15, Math.min(1, 1 - pt.age / 22));
       const radius = (2.1 + freshness * 3.5) * (s / 44);
-      const isGold = i % 2 === 1;
+      const isAccent = i % 2 === 1;
+      const px = pt.x * s;
+      const py = pt.y * s;
 
       ctx.globalAlpha = 0.2 + freshness * 0.75;
-      ctx.fillStyle = isGold ? '#FFD644' : '#FFFFFF';
-      ctx.beginPath();
-      ctx.arc(pt.x * s, pt.y * s, radius, 0, Math.PI * 2);
-      ctx.fill();
+      if (isP2) {
+        // CVD-safe P2 teal parabolic trail: alternating bright teal diamonds & crisp white dots
+        if (isAccent) {
+          const dr = radius * 1.18;
+          ctx.fillStyle = '#29B6C9';
+          ctx.strokeStyle = '#144A54';
+          ctx.lineWidth = Math.max(1.1, s * 0.028);
+          ctx.beginPath();
+          ctx.moveTo(px, py - dr);
+          ctx.lineTo(px + dr, py);
+          ctx.lineTo(px, py + dr);
+          ctx.lineTo(px - dr, py);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
 
-      // Tiny crisp white core on gold dots
-      if (isGold) {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+          ctx.beginPath();
+          ctx.arc(px, py - dr * 0.2, dr * 0.28, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = '#E6FBFF';
+          ctx.strokeStyle = 'rgba(20, 74, 84, 0.5)';
+          ctx.lineWidth = Math.max(1, s * 0.022);
+          ctx.beginPath();
+          ctx.arc(px, py, radius * 0.94, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      } else {
+        // Iconic P1 alternating crisp white & warm gold circular dots
+        ctx.fillStyle = isAccent ? '#FFD644' : '#FFFFFF';
         ctx.beginPath();
-        ctx.arc(pt.x * s - radius * 0.25, pt.y * s - radius * 0.25, radius * 0.35, 0, Math.PI * 2);
+        ctx.arc(px, py, radius, 0, Math.PI * 2);
         ctx.fill();
+
+        if (isAccent) {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.65)';
+          ctx.beginPath();
+          ctx.arc(px - radius * 0.25, py - radius * 0.25, radius * 0.35, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     }
     ctx.restore();
@@ -1832,6 +2317,36 @@ export class StageRenderer {
       ctx.restore();
     }
 
+    // P2 trailing sporty headband ribbons behind the head (bold CVD-safe silhouette!)
+    if (isP2) {
+      const flutter = Math.sin(t * 11 + Math.abs(p.vx) * 1.4) * s * 0.045;
+      ctx.save();
+      ctx.strokeStyle = inkColor;
+      ctx.lineWidth = Math.max(1.7, s * 0.045);
+      ctx.lineJoin = 'round';
+      // Upper tangerine-coral ribbon tail
+      ctx.fillStyle = '#FF7A45';
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.28, -s * 0.56);
+      ctx.quadraticCurveTo(-s * 0.44, -s * 0.64 + flutter, -s * 0.55, -s * 0.56 + flutter);
+      ctx.lineTo(-s * 0.48, -s * 0.49 + flutter);
+      ctx.quadraticCurveTo(-s * 0.39, -s * 0.54 + flutter * 0.5, -s * 0.28, -s * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Lower cream ribbon tail
+      ctx.fillStyle = '#FFFBF2';
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.27, -s * 0.51);
+      ctx.quadraticCurveTo(-s * 0.41, -s * 0.48 - flutter * 0.8, -s * 0.5, -s * 0.4 - flutter * 0.8);
+      ctx.lineTo(-s * 0.43, -s * 0.36 - flutter * 0.8);
+      ctx.quadraticCurveTo(-s * 0.35, -s * 0.43, -s * 0.26, -s * 0.46);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Back leg + kicking webbed foot
     ctx.fillStyle = bodyColor;
     ctx.beginPath();
@@ -1891,6 +2406,33 @@ export class StageRenderer {
       }
       ctx.fill();
       ctx.stroke();
+    }
+
+    // P2 bold sporty head tuft between perched eyes (distinct silhouette in all CVD modes!)
+    if (isP2) {
+      ctx.save();
+      ctx.strokeStyle = inkColor;
+      ctx.lineWidth = Math.max(1.8, s * 0.048);
+      ctx.lineJoin = 'round';
+      // Rear coral-orange crest spike
+      ctx.fillStyle = '#FF7A45';
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.05, -s * 0.68);
+      ctx.quadraticCurveTo(-s * 0.14, -s * 0.91, -s * 0.02, -s * 0.96);
+      ctx.quadraticCurveTo(s * 0.05, -s * 0.84, s * 0.06, -s * 0.69);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Front sunny-gold crest spike
+      ctx.fillStyle = '#FFD43B';
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.01, -s * 0.69);
+      ctx.quadraticCurveTo(s * 0.05, -s * 0.93, s * 0.15, -s * 0.9);
+      ctx.quadraticCurveTo(s * 0.12, -s * 0.78, s * 0.11, -s * 0.68);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     }
 
     // Perched glossy eyes on top of head
@@ -1974,9 +2516,46 @@ export class StageRenderer {
       this.drawSparkle4(ctx, s * 0.24, -s * 0.88 - sparkBob * 0.6, sparkR * 0.55, '#FFFFFF');
     }
 
-    // P2 Sibling Frog tiny golden star forehead badge (colorblind-friendly!)
+    // P2 crisp striped sporty headband + golden star buckle (bold CVD-safe identity!)
     if (isP2) {
-      this.drawSparkle4(ctx, s * 0.02, -s * 0.57, s * 0.1, '#FFD43B');
+      ctx.save();
+      const hbX = -s * 0.3;
+      const hbY = -s * 0.61;
+      const hbW = s * 0.58;
+      const hbH = s * 0.12;
+      const hbR = hbH * 0.45;
+
+      // Cream headband base
+      ctx.fillStyle = '#FFFBF2';
+      this.roundedRectPath(ctx, hbX, hbY, hbW, hbH, hbR, hbR, hbR, hbR);
+      ctx.fill();
+
+      // Diagonal tangerine-coral stripes clipped cleanly inside headband
+      ctx.save();
+      this.roundedRectPath(ctx, hbX, hbY, hbW, hbH, hbR, hbR, hbR, hbR);
+      ctx.clip();
+      ctx.fillStyle = '#FF7A45';
+      for (let i = -1; i < 5; i++) {
+        const sx = hbX + i * s * 0.14;
+        ctx.beginPath();
+        ctx.moveTo(sx, hbY + hbH);
+        ctx.lineTo(sx + s * 0.055, hbY);
+        ctx.lineTo(sx + s * 0.115, hbY);
+        ctx.lineTo(sx + s * 0.06, hbY + hbH);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Crisp dark-teal headband outline
+      ctx.strokeStyle = inkColor;
+      ctx.lineWidth = Math.max(1.6, s * 0.042);
+      this.roundedRectPath(ctx, hbX, hbY, hbW, hbH, hbR, hbR, hbR, hbR);
+      ctx.stroke();
+
+      // Center golden star badge on headband
+      this.drawSparkle4(ctx, s * 0.02, hbY + hbH * 0.5, s * 0.095, '#FFD43B');
+      ctx.restore();
     }
 
     // Rosy cheek blush
@@ -2012,6 +2591,74 @@ export class StageRenderer {
       ctx.stroke();
     }
 
+    ctx.restore();
+  }
+
+  /**
+   * Top-edge offscreen indicator arrow whenever a frog arcs above the ceiling (`y < 0`),
+   * pinned cleanly inside the top edge at the frog's X with CVD-safe P1/P2 badges.
+   */
+  private drawOffscreenArrow(
+    ctx: CanvasRenderingContext2D,
+    s: number,
+    p: PlayerState,
+    t: number,
+  ): void {
+    const isP2 = p.id === 1;
+    const fill = isP2 ? '#29B6C9' : '#39C05E';
+    const rim = isP2 ? '#144A54' : '#1B4332';
+
+    const ax = Math.max(s * 0.56, Math.min((GRID_W - 0.56) * s, (p.x + 0.5) * s));
+    const scale = Math.max(0.76, Math.min(1.0, 1 - Math.abs(p.y) * 0.06));
+    const bob = Math.sin(t * 9 + p.id * 1.4) * s * 0.035;
+    const r = s * 0.28 * scale;
+    const cy = s * 0.4 + bob;
+    const tipY = Math.max(3, cy - r * 1.48);
+
+    ctx.save();
+    // Warm cream halo behind badge for contrast on any sky theme
+    ctx.fillStyle = 'rgba(255, 251, 242, 0.92)';
+    ctx.beginPath();
+    ctx.moveTo(ax, tipY - 2.5);
+    ctx.lineTo(ax + r * 0.92, cy - r * 0.18);
+    ctx.arc(ax, cy, r + 2.5, -0.18, Math.PI + 0.18);
+    ctx.closePath();
+    ctx.fill();
+
+    // Teardrop / upward pointer badge body
+    ctx.fillStyle = fill;
+    ctx.strokeStyle = rim;
+    ctx.lineWidth = Math.max(2, s * 0.05);
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(ax, tipY);
+    ctx.lineTo(ax + r * 0.78, cy - r * 0.2);
+    ctx.arc(ax, cy, r, -0.2, Math.PI + 0.2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // P2 tangerine-coral CVD-safe bottom accent bar
+    if (isP2) {
+      ctx.strokeStyle = '#FF7A45';
+      ctx.lineWidth = Math.max(2.2, s * 0.06);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(ax - r * 0.45, cy + r * 0.56);
+      ctx.lineTo(ax + r * 0.45, cy + r * 0.56);
+      ctx.stroke();
+    }
+
+    // Crisp white upward chevron inside badge
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = Math.max(2.2, s * 0.062 * scale);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(ax - r * 0.42, cy + r * 0.1);
+    ctx.lineTo(ax, cy - r * 0.36);
+    ctx.lineTo(ax + r * 0.42, cy + r * 0.1);
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -2228,13 +2875,39 @@ export class StageRenderer {
         ctx.arc(px, py, (p.size + progress * 0.9) * s, 0, Math.PI * 2);
         ctx.stroke();
       } else if (p.style === 'bubble') {
-        ctx.fillStyle = 'rgba(156, 235, 255, 0.42)';
+        ctx.fillStyle = p.color;
+        ctx.globalAlpha = alpha * 0.46;
+        ctx.beginPath();
+        ctx.arc(px, py, p.size * s, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = alpha;
         ctx.strokeStyle = '#FFFFFF';
         ctx.lineWidth = 1.8;
         ctx.beginPath();
         ctx.arc(px, py, p.size * s, 0, Math.PI * 2);
+        ctx.stroke();
+        // Specular shimmer glint on bubble
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.beginPath();
+        ctx.arc(px - p.size * s * 0.32, py - p.size * s * 0.32, p.size * s * 0.22, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.style === 'highFive') {
+        const popScale = Math.min(1.18, 0.55 + progress * 2.4) * (1 - progress * 0.25);
+        const hr = p.size * s * popScale;
+        ctx.translate(px, py);
+        ctx.fillStyle = p.color;
+        ctx.strokeStyle = '#FFFBF2';
+        ctx.lineWidth = Math.max(2, s * 0.055);
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(0, hr * 0.65);
+        ctx.bezierCurveTo(-hr * 1.05, hr * 0.05, -hr * 0.95, -hr * 0.8, 0, -hr * 0.22);
+        ctx.bezierCurveTo(hr * 0.95, -hr * 0.8, hr * 1.05, hr * 0.05, 0, hr * 0.65);
+        ctx.closePath();
         ctx.fill();
         ctx.stroke();
+        // Tiny golden high-five sparkle beside heart
+        this.drawSparkle4(ctx, hr * 0.72, -hr * 0.55, hr * 0.34, '#FFD43B');
       } else if (p.style === 'boingLine' || p.style === 'streak') {
         ctx.strokeStyle = p.color;
         ctx.lineWidth = Math.max(2.4, s * 0.065);
@@ -2360,7 +3033,10 @@ export class StageRenderer {
           const cx = (hoverCell.gx + 0.5) * s;
           const cy = (hoverCell.gy + 0.5) * s;
           if (tool.actor === ACTOR.SPRING) this.drawSpring(ctx, cx, (hoverCell.gy + 1) * s, s, 0);
-          else if (tool.actor === ACTOR.CROWN) this.drawCrown(ctx, cx, cy, s, t);
+          else if (tool.actor === ACTOR.CROWN) {
+            const existingCrown = stage.actors.find((a) => a.kind === ACTOR.CROWN);
+            this.drawCrown(ctx, cx, cy, s, t, existingCrown?.param === 1);
+          }
           else if (tool.actor === ACTOR.STAR) this.drawStar(ctx, cx, cy, s, t);
           else if (tool.actor === ACTOR.CHILI) this.drawChili(ctx, cx, cy, s, 1);
           else if (tool.actor === ACTOR.PORTAL_A) this.drawPortal(ctx, cx, cy, s, '#2E8BE6', '#8AD8FF', t);
@@ -2372,6 +3048,17 @@ export class StageRenderer {
             ctx.beginPath();
             ctx.arc(cx, cy + s * 0.08, s * 0.34, 0, Math.PI * 2);
             ctx.fill();
+            if (tool.actor === ACTOR.FROG2) {
+              ctx.fillStyle = '#FF7A45';
+              ctx.fillRect(cx - s * 0.24, cy - s * 0.14, s * 0.48, s * 0.09);
+              ctx.fillStyle = '#FFD43B';
+              ctx.beginPath();
+              ctx.moveTo(cx - s * 0.05, cy - s * 0.22);
+              ctx.lineTo(cx + s * 0.08, cy - s * 0.44);
+              ctx.lineTo(cx + s * 0.12, cy - s * 0.22);
+              ctx.closePath();
+              ctx.fill();
+            }
           }
         }
       }
