@@ -7,6 +7,7 @@ import {
   TouchControls,
   createPortraitGuard,
   installTouchGestureGuards,
+  isPhonePocketViewport,
 } from '../src/ui/touchControls';
 
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
@@ -975,6 +976,11 @@ describe('iPad Gesture Guards, Portrait Guard & touch.css Contracts', () => {
     guard.setLabel('Bitte quer drehen');
     expect(label.textContent).toBe('Bitte quer drehen');
 
+    // Rotate to portrait phone (390x844) -> aria-hidden stays 'true' (Pocket Player handles phone portrait!)
+    activeEnv.setViewport(390, 844);
+    activeEnv.dispatchWindow('orientationchange');
+    expect(el.getAttribute('aria-hidden')).toBe('true');
+
     // Rotate to portrait tablet (768x1024) -> aria-hidden becomes 'false'
     activeEnv.setViewport(768, 1024);
     activeEnv.dispatchWindow('orientationchange');
@@ -1017,6 +1023,41 @@ describe('iPad Gesture Guards, Portrait Guard & touch.css Contracts', () => {
 
     // Zero pure black anywhere in touch.css
     expect(css.toLowerCase()).not.toMatch(/#000(?:000)?\b/);
+  });
+
+  it('isPhonePocketViewport classifies phones vs tablets/desktops accurately and forces 1P touch controls in phonePocket mode', () => {
+    // Portrait phones
+    expect(isPhonePocketViewport(375, 667)).toBe(true);
+    expect(isPhonePocketViewport(390, 844)).toBe(true);
+    expect(isPhonePocketViewport(430, 932)).toBe(true);
+    // Landscape phones
+    expect(isPhonePocketViewport(667, 375)).toBe(true);
+    expect(isPhonePocketViewport(844, 390)).toBe(true);
+    expect(isPhonePocketViewport(932, 430)).toBe(true);
+    // Portrait & Landscape tablets + desktop
+    expect(isPhonePocketViewport(768, 1024)).toBe(false);
+    expect(isPhonePocketViewport(820, 1180)).toBe(false);
+    expect(isPhonePocketViewport(1024, 768)).toBe(false);
+    expect(isPhonePocketViewport(1180, 820)).toBe(false);
+    expect(isPhonePocketViewport(1280, 720)).toBe(false);
+
+    // TouchControls in phonePocket auto-enables on non-coarse viewports and keeps 1P layout for 2P stages
+    activeEnv = installMockBrowser({ coarse: false, maxTouchPoints: 0, innerWidth: 390, innerHeight: 844 });
+    const host = new MockElement('div');
+    const tc = new TouchControls(host as unknown as HTMLElement, { onChange: () => {} });
+    tc.setVisible(true);
+    tc.setTwoPlayer(true);
+    expect(tc.isDockVisible()).toBe(false);
+
+    tc.setPhonePocket(true);
+    expect(tc.isEnabled()).toBe(true);
+    expect(tc.isDockVisible()).toBe(true);
+    const overlay = host.findByTestId('touch-overlay')!;
+    expect(overlay.classList.contains('is-two-player')).toBe(false);
+
+    tc.setPhonePocket(false);
+    expect(tc.isDockVisible()).toBe(false);
+    tc.destroy();
   });
 });
 

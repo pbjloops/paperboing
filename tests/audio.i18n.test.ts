@@ -110,6 +110,8 @@ const ALL_UI_ICONS: readonly UiIconName[] = [
   'touchHand',
   'keyboard',
   'snowflake',
+  'menu',
+  'tablet',
 ];
 
 const REQUIRED_STRING_KEYS: readonly StringKey[] = [
@@ -277,6 +279,9 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'actorLimitWarn',
   'updateReady',
   'reloadNow',
+  'pocketMenu',
+  'pocketRulesTitle',
+  'tabletStudioHint',
   'cardAdj_0',
   'cardAdj_1',
   'cardAdj_2',

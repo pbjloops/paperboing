@@ -54,7 +54,9 @@ export type UiIconName =
   | 'scale100'
   | 'touchHand'
   | 'keyboard'
-  | 'snowflake';
+  | 'snowflake'
+  | 'menu'
+  | 'tablet';
 
 function svg(body: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
@@ -1007,6 +1009,20 @@ const UI_ICON_SVGS: Record<UiIconName, string> = {
     <path d="M11 21L16.2 19.5L14.5 14.5M37 27L31.8 28.5L33.5 33.5" stroke="currentColor" stroke-width="2.8"/>
     <path d="M33.5 14.5L31.8 19.5L37 21M14.5 33.5L16.2 28.5L11 27" stroke="currentColor" stroke-width="2.8"/>
     <circle cx="24" cy="24" r="3" fill="currentColor"/>
+  `),
+
+  // Chunky 3-bar toy menu icon for Phone Pocket Player
+  menu: svg(`
+    <path d="M10 14.5H38M10 24H38M10 33.5H38" stroke="currentColor" stroke-width="4.4"/>
+  `),
+
+  // Friendly landscape tablet icon for the "Build & print on tablet or laptop" hint
+  tablet: svg(`
+    <rect x="6.5" y="10.5" width="35" height="27" rx="5.5" fill="#E6EEF6" stroke="currentColor" stroke-width="2.8"/>
+    <rect x="11" y="14.5" width="23.5" height="19" rx="2.5" fill="#9AD8FF" stroke="currentColor" stroke-width="1.8"/>
+    <circle cx="38" cy="24" r="1.7" fill="currentColor"/>
+    <path d="M14 29.5C17 26.5 21 26.5 24.5 29.5C27.5 27.5 30.5 27.8 33 29.5V33H14Z" fill="#39C05E"/>
+    <circle cx="17" cy="19.5" r="2.2" fill="#FFD23F"/>
   `),
 };
 

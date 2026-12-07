@@ -167,6 +167,9 @@ export type StringKey =
   | 'actorLimitWarn'
   | 'updateReady'
   | 'reloadNow'
+  | 'pocketMenu'
+  | 'pocketRulesTitle'
+  | 'tabletStudioHint'
   | 'cardAdj_0'
   | 'cardAdj_1'
   | 'cardAdj_2'
@@ -366,6 +369,9 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     actorLimitWarn: 'Max 16 items!',
     updateReady: 'Update ready!',
     reloadNow: 'Reload',
+    pocketMenu: 'Menu',
+    pocketRulesTitle: 'Stage Rules',
+    tabletStudioHint: 'Build on tablet or laptop',
     cardAdj_0: 'Bouncy',
     cardAdj_1: 'Turbo',
     cardAdj_2: 'Magic',
@@ -564,6 +570,9 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     actorLimitWarn: 'Max. 16 Teile!',
     updateReady: 'Update bereit!',
     reloadNow: 'Neu laden',
+    pocketMenu: 'Menü',
+    pocketRulesTitle: 'Spiel-Regeln',
+    tabletStudioHint: 'Bauen auf Tablet / Laptop',
     cardAdj_0: 'Hüpf',
     cardAdj_1: 'Turbo',
     cardAdj_2: 'Zauber',

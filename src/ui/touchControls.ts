@@ -15,6 +15,18 @@ import { INPUT } from '../core/types';
 
 export type TouchPref = 'auto' | 'on' | 'off';
 
+/**
+ * Smartphone Pocket Player viewport detector:
+ * - Portrait phones: width <= 600px (tablets start at 768px portrait)
+ * - Landscape phones: height <= 500px && width <= 960px (excludes tablets & laptops)
+ */
+export function isPhonePocketViewport(width: number, height: number): boolean {
+  if (width <= 0 || height <= 0) return false;
+  if (width <= 600) return true;
+  if (height <= 500 && width <= 960) return true;
+  return false;
+}
+
 export interface TouchGamepadMask {
   p1HasPad: boolean;
   p2HasPad: boolean;
@@ -180,6 +192,7 @@ export class TouchControls {
   private p2Mirrored: boolean;
   private visible = false;
   private twoPlayer = false;
+  private phonePocket = false;
   private p1HasPad = false;
   private p2HasPad = false;
   private lastP1 = 0;
@@ -262,7 +275,17 @@ export class TouchControls {
   public isEnabled(): boolean {
     if (this.pref === 'on') return true;
     if (this.pref === 'off') return false;
+    if (this.phonePocket) return true;
     return this.isTouchDevice();
+  }
+
+  public setPhonePocket(active: boolean): void {
+    const next = Boolean(active);
+    if (this.phonePocket !== next) {
+      this.clear();
+      this.phonePocket = next;
+      this.syncDom();
+    }
   }
 
   public toggleEnabled(): boolean {
@@ -313,7 +336,8 @@ export class TouchControls {
       return false;
     }
     const p1Hidden = this.isClusterPadHidden(0);
-    if (!this.twoPlayer) {
+    const effectiveTwoPlayer = this.twoPlayer && !this.phonePocket;
+    if (!effectiveTwoPlayer) {
       return !p1Hidden;
     }
     const p2Hidden = this.isClusterPadHidden(1);
@@ -462,9 +486,10 @@ export class TouchControls {
     const shown = this.isDockVisible();
     const p1PadHidden = this.isClusterPadHidden(0);
     const p2PadHidden = this.isClusterPadHidden(1);
+    const effectiveTwoPlayer = this.twoPlayer && !this.phonePocket;
 
     this.overlayEl.classList.toggle('is-hidden', !shown);
-    this.overlayEl.classList.toggle('is-two-player', this.twoPlayer);
+    this.overlayEl.classList.toggle('is-two-player', effectiveTwoPlayer);
     this.overlayEl.classList.toggle('is-p2-mirrored', this.p2Mirrored);
     this.overlayEl.setAttribute('aria-hidden', shown ? 'false' : 'true');
 
@@ -608,6 +633,8 @@ const SCROLLABLE_TOUCH_SELECTORS = [
   '.rule-picker',
   '.stamp-palette',
   '.rule-chips',
+  '.pocket-menu-popover',
+  '.pocket-rules-popover',
 ] as const;
 
 const LOCKED_PLAY_SELECTORS = ['.stage-wrap', '.touch-overlay', '.play-dock'] as const;
@@ -729,13 +756,14 @@ export function createPortraitGuard(initialLabel: string): {
   el.appendChild(card);
 
   const syncAria = (): void => {
-    const isPortrait =
+    const isPortraitTablet =
       typeof window !== 'undefined' &&
       typeof window.innerHeight === 'number' &&
       typeof window.innerWidth === 'number' &&
       window.innerHeight > window.innerWidth &&
+      window.innerWidth > 600 &&
       window.innerWidth <= 1050;
-    el.setAttribute('aria-hidden', isPortrait ? 'false' : 'true');
+    el.setAttribute('aria-hidden', isPortraitTablet ? 'false' : 'true');
   };
 
   syncAria();

@@ -448,15 +448,112 @@
   }
 }
 
-@media screen and (orientation: portrait) and (max-width: 900px) {
+@media screen and (orientation: portrait) and (min-width: 601px) and (max-width: 900px) {
   .portrait-guard {
     display: flex;
   }
 }
 
-@media screen and (orientation: portrait) and (pointer: coarse) and (max-width: 1050px) {
+@media screen and (orientation: portrait) and (pointer: coarse) and (min-width: 601px) and (max-width: 1050px) {
   .portrait-guard {
     display: flex;
+  }
+}
+
+/* =========================================================================
+ * Phone Pocket Player Touch Layouts (Portrait Game Boy + Landscape Handheld)
+ * ========================================================================= */
+
+/* Portrait Game Boy Control Deck */
+.studio-board.is-phone-portrait .touch-overlay {
+  position: relative;
+  inset: auto;
+  flex: 1;
+  width: 100%;
+  padding: 8px 6px 14px;
+  align-items: center;
+  order: 2;
+  overflow: visible;
+}
+
+.studio-board.is-phone-portrait .touch-dpad {
+  gap: 10px;
+  padding: 6px;
+  border-radius: 22px;
+}
+
+.studio-board.is-phone-portrait .touch-dir {
+  width: 68px;
+  height: 68px;
+  border-radius: 18px;
+}
+
+.studio-board.is-phone-portrait .touch-jump {
+  width: 82px;
+  height: 82px;
+}
+
+@media (max-height: 700px) {
+  .studio-board.is-phone-portrait .touch-dpad {
+    gap: 8px;
+    padding: 5px;
+    border-radius: 19px;
+  }
+
+  .studio-board.is-phone-portrait .touch-dir {
+    width: 56px;
+    height: 56px;
+    border-radius: 15px;
+  }
+
+  .studio-board.is-phone-portrait .touch-jump {
+    width: 68px;
+    height: 68px;
+  }
+}
+
+/* Landscape Handheld Flanking Rails (Zero Stage Occlusion) */
+.studio-board.is-phone-landscape .touch-overlay {
+  padding: 0 0 4px;
+  align-items: flex-end;
+  overflow: visible;
+}
+
+.studio-board.is-phone-landscape .touch-dpad {
+  gap: 6px;
+  padding: 4px;
+  border-radius: 18px;
+}
+
+.studio-board.is-phone-landscape .touch-dir {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+}
+
+.studio-board.is-phone-landscape .touch-jump {
+  width: 68px;
+  height: 68px;
+  margin-right: 18px;
+}
+
+@media (max-width: 720px) {
+  .studio-board.is-phone-landscape .touch-dpad {
+    gap: 5px;
+    padding: 3px;
+    border-radius: 15px;
+  }
+
+  .studio-board.is-phone-landscape .touch-dir {
+    width: 48px;
+    height: 48px;
+    border-radius: 12px;
+  }
+
+  .studio-board.is-phone-landscape .touch-jump {
+    width: 62px;
+    height: 62px;
+    margin-right: 16px;
   }
 }
 

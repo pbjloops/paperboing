@@ -3194,4 +3194,202 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
 
     guard.assertClean();
   });
+
+  test('23. Phone Pocket Player: Portrait Game Boy (390x844), Landscape Handheld (844x390 & 667x375), Touch Play, Rules, Menu, QR Scan & Tablet Restore', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      deviceScaleFactor: 2,
+    });
+    const page = await context.newPage();
+    const guard = attachCleanSessionGuard(page);
+
+    try {
+      await page.goto('/');
+      await expect(page.getByTestId('studio-board')).toBeVisible();
+      await waitFrames(page, 6);
+
+      // 1. Portrait Game Boy layout at 390x844 (NO portrait-guard block!)
+      await expect(page.getByTestId('studio-board')).toHaveAttribute('data-layout', 'phone-portrait');
+      await expect(page.getByTestId('portrait-guard')).toBeHidden();
+      await expect(page.getByTestId('stamp-btn')).toHaveCount(0);
+      await expect(page.getByTestId('rule-rack')).toBeHidden();
+      await expect(page.getByTestId('play-dock')).toBeVisible();
+      await expect(page.getByTestId('touch-overlay')).toBeVisible();
+      await expect(page.getByTestId('pocket-rule-strip')).toBeVisible();
+
+      const overflowPortrait = await page.evaluate(() => ({
+        docW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+        docH: document.documentElement.scrollHeight,
+        innerH: window.innerHeight,
+      }));
+      expect(overflowPortrait.docW, '0px horizontal overflow in phone portrait').toBeLessThanOrEqual(
+        overflowPortrait.innerW,
+      );
+      expect(overflowPortrait.docH, '0px vertical overflow in phone portrait').toBeLessThanOrEqual(
+        overflowPortrait.innerH + 1,
+      );
+
+      // Verify all primary portrait controls >= 48x48px, inside viewport, and 0 overlap with stage
+      const pStageBox = await mustBoundingBox(page.getByTestId('stage-canvas'), 'phone-p-stage');
+      const pTopIds = ['pocket-menu-btn', 'reset-btn', 'remix-btn', 'card-box-btn', 'qr-btn'] as const;
+      const pTopBoxes: Box[] = [];
+      for (const id of pTopIds) {
+        const box = await mustBoundingBox(page.getByTestId(id), `phone-p:${id}`);
+        assertBoxInViewport(box, 390, 844, `phone-p:${id}`);
+        expect(box.width, `${id} width >= 48px`).toBeGreaterThanOrEqual(47.9);
+        expect(box.height, `${id} height >= 48px`).toBeGreaterThanOrEqual(47.9);
+        expect(boxesOverlap(box, pStageBox), `${id} must not overlap stage`).toBe(false);
+        pTopBoxes.push(box);
+      }
+      for (let i = 0; i < pTopBoxes.length; i++) {
+        for (let j = i + 1; j < pTopBoxes.length; j++) {
+          expect(boxesOverlap(pTopBoxes[i]!, pTopBoxes[j]!), 'phone top buttons must not overlap').toBe(
+            false,
+          );
+        }
+      }
+
+      const pStripBox = await mustBoundingBox(page.getByTestId('pocket-rule-strip'), 'phone-p-strip');
+      const pLeftBox = await mustBoundingBox(page.getByTestId('touch-p1-left'), 'phone-p-left');
+      const pRightBox = await mustBoundingBox(page.getByTestId('touch-p1-right'), 'phone-p-right');
+      const pJumpBox = await mustBoundingBox(page.getByTestId('touch-p1-jump'), 'phone-p-jump');
+      for (const [name, box] of [
+        ['strip', pStripBox],
+        ['left', pLeftBox],
+        ['right', pRightBox],
+        ['jump', pJumpBox],
+      ] as const) {
+        assertBoxInViewport(box, 390, 844, `phone-p:${name}`);
+        expect(boxesOverlap(box, pStageBox), `${name} must not overlap stage`).toBe(false);
+      }
+      expect(boxesOverlap(pStripBox, pLeftBox)).toBe(false);
+      expect(boxesOverlap(pStripBox, pJumpBox)).toBe(false);
+      expect(boxesOverlap(pRightBox, pJumpBox)).toBe(false);
+
+      // Capture Phone Portrait 390x844 screenshot
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, 'phone-390x844-portrait.png'),
+        fullPage: false,
+      });
+
+      // Verify touch play moves P1 frog in portrait mode
+      const beforeTouch = await getDebugSnapshot(page);
+      const rCx = pRightBox.x + pRightBox.width / 2;
+      const rCy = pRightBox.y + pRightBox.height / 2;
+      await page.mouse.move(rCx, rCy);
+      await page.mouse.down();
+      await waitFrames(page, 18);
+      await page.mouse.up();
+      const afterTouch = await getDebugSnapshot(page);
+      expect(afterTouch.players[0]!.x).toBeGreaterThan(beforeTouch.players[0]!.x + 0.3);
+
+      // Verify Read-Only Picture Rules popover via rule strip
+      await page.getByTestId('pocket-rule-strip').click();
+      await expect(page.getByTestId('pocket-rules-popover')).toBeVisible();
+      await page.getByTestId('pocket-rules-close').click();
+      await expect(page.getByTestId('pocket-rules-popover')).toHaveCount(0);
+
+      // Verify Pocket Menu popover (Starters, Remix, EN/DE, Tablet Studio Hint)
+      await page.getByTestId('pocket-menu-btn').click();
+      await expect(page.getByTestId('pocket-menu-popover')).toBeVisible();
+      await expect(page.getByTestId('pocket-studio-note')).toContainText(/tablet|laptop/i);
+      await page.getByTestId('lang-btn').click();
+      await expect(page.getByTestId('pocket-studio-note')).toContainText(/Tablet/i);
+      await page.getByTestId('lang-btn').click();
+      await page.getByTestId('pocket-menu-close').click();
+
+      // Verify QR button on phone opens straight to Scan tab cleanly within 390x844
+      await page.getByTestId('qr-btn').click();
+      await expect(page.getByTestId('qr-modal')).toBeVisible();
+      await expect(page.getByTestId('qr-camera-btn')).toBeVisible();
+      assertBoxInViewport(
+        await mustBoundingBox(page.getByTestId('qr-modal'), 'phone-qr-modal'),
+        390,
+        844,
+        'phone-qr-modal',
+      );
+      await page.getByTestId('qr-close-btn').click();
+      await expect(page.getByTestId('qr-modal')).toHaveCount(0);
+
+      // 2. Landscape Handheld Console at 844x390 (Flanking controls, 0px stage overlap!)
+      await page.setViewportSize({ width: 844, height: 390 });
+      await waitFrames(page, 6);
+      await expect(page.getByTestId('studio-board')).toHaveAttribute('data-layout', 'phone-landscape');
+      await expect(page.getByTestId('portrait-guard')).toBeHidden();
+      await expect(page.getByTestId('touch-overlay')).toBeVisible();
+
+      const overflowLand = await page.evaluate(() => ({
+        docW: document.documentElement.scrollWidth,
+        innerW: window.innerWidth,
+        docH: document.documentElement.scrollHeight,
+        innerH: window.innerHeight,
+      }));
+      expect(overflowLand.docW).toBeLessThanOrEqual(overflowLand.innerW);
+      expect(overflowLand.docH).toBeLessThanOrEqual(overflowLand.innerH + 1);
+
+      const lStageBox = await mustBoundingBox(page.getByTestId('stage-canvas'), 'phone-l-stage');
+      expect(lStageBox.width, 'landscape stage width >= 500px at 844x390').toBeGreaterThanOrEqual(500);
+      expect(lStageBox.height, 'landscape stage height >= 330px at 844x390').toBeGreaterThanOrEqual(330);
+
+      const lCheckIds = [
+        'pocket-menu-btn',
+        'reset-btn',
+        'card-box-btn',
+        'qr-btn',
+        'touch-p1-left',
+        'touch-p1-right',
+        'touch-p1-jump',
+      ] as const;
+      const lBoxes: Array<{ id: string; box: Box }> = [];
+      for (const id of lCheckIds) {
+        const box = await mustBoundingBox(page.getByTestId(id), `phone-l:${id}`);
+        assertBoxInViewport(box, 844, 390, `phone-l:${id}`);
+        expect(box.width, `${id} width >= 48px`).toBeGreaterThanOrEqual(47.9);
+        expect(box.height, `${id} height >= 48px`).toBeGreaterThanOrEqual(47.9);
+        expect(boxesOverlap(box, lStageBox), `${id} must not overlap landscape stage`).toBe(false);
+        lBoxes.push({ id, box });
+      }
+      for (let i = 0; i < lBoxes.length; i++) {
+        for (let j = i + 1; j < lBoxes.length; j++) {
+          expect(
+            boxesOverlap(lBoxes[i]!.box, lBoxes[j]!.box),
+            `landscape controls ${lBoxes[i]!.id} & ${lBoxes[j]!.id} must not overlap`,
+          ).toBe(false);
+        }
+      }
+
+      // Capture Phone Landscape 844x390 Handheld screenshot
+      await page.screenshot({
+        path: path.join(SCREENSHOT_DIR, 'phone-844x390-landscape.png'),
+        fullPage: false,
+      });
+
+      // 3. Compact Landscape Handheld at 667x375 (iPhone SE) -> 0 overflow & 0 overlap
+      await page.setViewportSize({ width: 667, height: 375 });
+      await waitFrames(page, 5);
+      await expect(page.getByTestId('studio-board')).toHaveAttribute('data-layout', 'phone-landscape');
+      const seStage = await mustBoundingBox(page.getByTestId('stage-canvas'), 'phone-se-stage');
+      for (const id of lCheckIds) {
+        const box = await mustBoundingBox(page.getByTestId(id), `phone-se:${id}`);
+        assertBoxInViewport(box, 667, 375, `phone-se:${id}`);
+        expect(boxesOverlap(box, seStage), `iPhone SE ${id} must not overlap stage`).toBe(false);
+      }
+
+      // 4. Resize up to Tablet Landscape (1024x768) -> Full Studio restores cleanly
+      await page.setViewportSize({ width: 1024, height: 768 });
+      await waitFrames(page, 6);
+      await expect(page.getByTestId('studio-board')).toHaveAttribute('data-layout', 'studio');
+      await expect(page.getByTestId('stamp-btn')).toBeVisible();
+      await assertLayoutGate(page, 'Phone-to-Tablet-1024x768');
+
+      guard.assertClean();
+    } finally {
+      await context.close();
+    }
+  });
 });

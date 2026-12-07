@@ -49,13 +49,15 @@ import {
   type TileId,
 } from '../core/types';
 import { toySynth } from '../audio/synth';
-import { loadLang, saveLang, t, type StringKey } from '../i18n/strings';
+import { formatCardTitle, loadLang, saveLang, t, type StringKey } from '../i18n/strings';
 import { clearLocationHashSafely, decodeQrPayload } from '../qr/urlCodec';
 import { cardBox } from '../storage/cardBox';
 import { CardBoxModal } from './CardBoxModal';
 import { InputManager, type CouchAction, type PlayerInputSource } from './input';
 import {
+  getActionSvg,
   getActorStampSvg,
+  getSubjectSvg,
   getTileStampSvg,
   getTriggerSvg,
   getUiIconSvg,
@@ -68,6 +70,7 @@ import {
   TouchControls,
   createPortraitGuard,
   installTouchGestureGuards,
+  isPhonePocketViewport,
   type TouchPref,
 } from './touchControls';
 
@@ -263,6 +266,12 @@ export class PaperBoingApp {
   private lockHoldPointerId: number | null = null;
 
   private dockRulesExpanded = false;
+  private phonePocket = false;
+  private phoneOrientation: 'portrait' | 'landscape' = 'portrait';
+  private pocketMenuOpen = false;
+  private pocketMenuEl: HTMLDivElement | null = null;
+  private pocketRulesOpen = false;
+  private pocketRulesEl: HTMLDivElement | null = null;
   private inputPopoverOpen = false;
   private inputPopoverEl: HTMLDivElement | null = null;
   private themePopoverOpen = false;
@@ -294,6 +303,7 @@ export class PaperBoingApp {
   private readonly disposeGestureGuards: () => void;
 
   // Key DOM refs
+  private readonly deskEl: HTMLElement;
   private readonly boardEl: HTMLElement;
   private readonly topBarEl: HTMLElement;
   private readonly stampBarEl: HTMLDivElement;
@@ -350,6 +360,7 @@ export class PaperBoingApp {
     this.root.innerHTML = '';
     const desk = document.createElement('main');
     desk.className = 'studio-desk';
+    this.deskEl = desk;
 
     const board = document.createElement('section');
     board.className = 'studio-board';
@@ -542,6 +553,14 @@ export class PaperBoingApp {
     this.bindCanvasPointerEvents();
 
     this.onKeyDownBound = (e) => {
+      if (e.key === 'Escape' && this.pocketRulesOpen) {
+        this.closePocketRules();
+        return;
+      }
+      if (e.key === 'Escape' && this.pocketMenuOpen) {
+        this.closePocketMenu();
+        return;
+      }
       if (e.key === 'Escape' && this.themePopoverOpen) {
         this.closeThemePopover();
         return;
@@ -591,14 +610,33 @@ export class PaperBoingApp {
           this.closeThemePopover();
         }
       }
+      if (this.pocketMenuOpen && this.pocketMenuEl) {
+        const anchor = this.topBarEl.querySelector('[data-testid="pocket-menu-btn"]');
+        if (!this.pocketMenuEl.contains(target) && (!anchor || !anchor.contains(target))) {
+          this.closePocketMenu();
+        }
+      }
+      if (this.pocketRulesOpen && this.pocketRulesEl) {
+        const anchor = this.dockRuleStripEl.querySelector('[data-testid="pocket-rule-strip"]');
+        if (!this.pocketRulesEl.contains(target) && (!anchor || !anchor.contains(target))) {
+          this.closePocketRules();
+        }
+      }
     };
     this.onWindowResizeBound = () => {
+      this.syncPhoneViewport(true);
       this.renderer.invalidateViewport();
       if (this.inputPopoverOpen) {
         this.positionInputPopover();
       }
       if (this.themePopoverOpen) {
         this.positionThemePopover();
+      }
+      if (this.pocketMenuOpen) {
+        this.positionPocketMenu();
+      }
+      if (this.pocketRulesOpen) {
+        this.positionPocketRules();
       }
       this.updateStampPaletteFade();
     };
@@ -610,6 +648,7 @@ export class PaperBoingApp {
     window.addEventListener('beforeprint', this.onBeforePrintBound);
     window.addEventListener('hashchange', this.onHashChangeBound);
     window.addEventListener('resize', this.onWindowResizeBound);
+    window.addEventListener('orientationchange', this.onWindowResizeBound);
     window.addEventListener('paperboing-sw-update', this.onSwUpdateBound);
     document.addEventListener('pointerdown', this.onDocPointerDownBound);
 
@@ -638,6 +677,7 @@ export class PaperBoingApp {
 
     // Initial UI render + start 60Hz loop
     document.documentElement.lang = this.lang;
+    this.syncPhoneViewport(false);
     this.syncStageTheme();
     this.syncControlsState();
     this.renderAllChrome();
@@ -651,6 +691,7 @@ export class PaperBoingApp {
     window.removeEventListener('beforeprint', this.onBeforePrintBound);
     window.removeEventListener('hashchange', this.onHashChangeBound);
     window.removeEventListener('resize', this.onWindowResizeBound);
+    window.removeEventListener('orientationchange', this.onWindowResizeBound);
     window.removeEventListener('paperboing-sw-update', this.onSwUpdateBound);
     document.removeEventListener('pointerdown', this.onDocPointerDownBound);
     this.ruleRackEl.removeEventListener('pointerdown', this.onRuleRackInteractBound);
@@ -659,6 +700,8 @@ export class PaperBoingApp {
     this.clearAudioHint();
     this.closeInputPopover();
     this.closeThemePopover();
+    this.closePocketMenu();
+    this.closePocketRules();
     this.dismissScanSaveToast();
     this.dismissHashErrorToast();
     this.dismissNoticeToast();
@@ -670,6 +713,53 @@ export class PaperBoingApp {
     this.ruleRack.destroy();
     this.qrModal.destroy();
     this.cardBoxModal.destroy();
+  }
+
+  private syncPhoneViewport(reRender = true): boolean {
+    const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const h = typeof window !== 'undefined' ? window.innerHeight : 720;
+    const nextPocket = isPhonePocketViewport(w, h);
+    const nextOrient: 'portrait' | 'landscape' = w >= h ? 'landscape' : 'portrait';
+    const changed = nextPocket !== this.phonePocket || nextOrient !== this.phoneOrientation;
+
+    this.phonePocket = nextPocket;
+    this.phoneOrientation = nextOrient;
+
+    this.deskEl.classList.toggle('is-phone-pocket', nextPocket);
+    this.boardEl.classList.toggle('is-phone-pocket', nextPocket);
+    this.boardEl.classList.toggle('is-phone-portrait', nextPocket && nextOrient === 'portrait');
+    this.boardEl.classList.toggle('is-phone-landscape', nextPocket && nextOrient === 'landscape');
+    this.boardEl.dataset.layout = nextPocket
+      ? nextOrient === 'landscape'
+        ? 'phone-landscape'
+        : 'phone-portrait'
+      : 'studio';
+
+    this.touchControls.setPhonePocket(nextPocket);
+
+    if (nextPocket) {
+      if (this.mode === 'edit') {
+        this.mode = 'play';
+        this.hoverCell = null;
+        this.isPainting = false;
+        this.activePaintPointerId = null;
+        this.lastPaintedCell = null;
+        this.activeStrokePortal = null;
+      }
+      this.dockRulesExpanded = false;
+      this.ruleRack.closePicker();
+      this.closeInputPopover();
+      this.closeThemePopover();
+    } else {
+      this.closePocketMenu();
+      this.closePocketRules();
+    }
+
+    if (changed && reRender) {
+      this.syncControlsState();
+      this.renderAllChrome();
+    }
+    return changed;
   }
 
   private syncStageTheme(): void {
@@ -697,9 +787,9 @@ export class PaperBoingApp {
     this.touchControls.setTwoPlayer(this.stage.twoPlayer);
     this.touchControls.setVisible(playActive);
     const dockReady = playActive && this.touchControls.isDockVisible();
-    const showDock = dockReady && !this.dockRulesExpanded;
+    const showDock = this.phonePocket ? playActive : dockReady && !this.dockRulesExpanded;
     this.boardEl.classList.toggle('is-touch-dock', showDock);
-    this.ruleRack.setShowDockCollapse(dockReady && this.dockRulesExpanded);
+    this.ruleRack.setShowDockCollapse(!this.phonePocket && dockReady && this.dockRulesExpanded);
     this.renderRuleHint();
   }
 
@@ -727,10 +817,23 @@ export class PaperBoingApp {
     if (this.themePopoverOpen) {
       this.renderThemePopoverContent();
     }
+    if (this.pocketMenuOpen) {
+      this.renderPocketMenuContent();
+      this.positionPocketMenu();
+    }
+    if (this.pocketRulesOpen) {
+      this.renderPocketRulesContent();
+      this.positionPocketRules();
+    }
   }
 
   private renderTopBar(): void {
     this.topBarEl.innerHTML = '';
+
+    if (this.phonePocket) {
+      this.renderPocketTopBar();
+      return;
+    }
 
     // Left: Brand + Starter Tray (3 Starters + Amber Surprise Remix Dice)
     const leftGroup = document.createElement('div');
@@ -989,6 +1092,116 @@ export class PaperBoingApp {
       langBtn,
       muteBtn,
     );
+    this.topBarEl.append(leftGroup, rightGroup);
+  }
+
+  private renderPocketTopBar(): void {
+    // Left: Frog brand badge (portrait), Pocket Menu (•••), 1-Tap Reset
+    const leftGroup = document.createElement('div');
+    leftGroup.className = 'top-group top-left pocket-top-left';
+
+    const brand = document.createElement('div');
+    brand.className = 'brand-lockup pocket-brand-lockup';
+    brand.innerHTML = `<span class="brand-badge">${getUiIconSvg('frogBadge')}</span>`;
+
+    const menuBtn = document.createElement('button');
+    menuBtn.type = 'button';
+    menuBtn.className = `toy-btn toy-btn-cream icon-toy-btn pocket-menu-btn ${this.pocketMenuOpen ? 'is-active' : ''}`;
+    menuBtn.dataset.testid = 'pocket-menu-btn';
+    menuBtn.title = t(this.lang, 'pocketMenu');
+    menuBtn.setAttribute('aria-label', t(this.lang, 'pocketMenu'));
+    menuBtn.setAttribute('aria-haspopup', 'dialog');
+    menuBtn.setAttribute('aria-expanded', String(this.pocketMenuOpen));
+    menuBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('menu')}</span>`;
+    menuBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toySynth.play('uiPop');
+      if (this.pocketMenuOpen) {
+        this.closePocketMenu();
+      } else {
+        this.openPocketMenu();
+      }
+    });
+
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'toy-btn toy-btn-cream icon-toy-btn';
+    resetBtn.dataset.testid = 'reset-btn';
+    resetBtn.title = t(this.lang, 'reset');
+    resetBtn.setAttribute('aria-label', t(this.lang, 'reset'));
+    resetBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('reset')}</span>`;
+    resetBtn.addEventListener('click', () => {
+      toySynth.play('uiPop');
+      this.closePocketMenu();
+      this.closePocketRules();
+      this.handleReset();
+    });
+
+    leftGroup.append(brand, menuBtn, resetBtn);
+
+    // Right: Surprise Remix (portrait top bar; also inside Pocket Menu), Card Box, QR Scan/Card
+    const rightGroup = document.createElement('div');
+    rightGroup.className = 'top-group top-right pocket-top-right';
+
+    const remixBtn = document.createElement('button');
+    remixBtn.type = 'button';
+    remixBtn.className = 'toy-btn toy-btn-amber remix-btn pocket-portrait-only';
+    remixBtn.dataset.testid = 'remix-btn';
+    remixBtn.title = t(this.lang, 'remix');
+    remixBtn.setAttribute('aria-label', t(this.lang, 'remix'));
+    remixBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('dice')}</span>`;
+    remixBtn.addEventListener('click', () => {
+      this.closePocketMenu();
+      this.closePocketRules();
+      this.handleSurpriseRemix();
+    });
+
+    const boxCount = cardBox.count();
+    const cardBoxBtn = document.createElement('button');
+    cardBoxBtn.type = 'button';
+    cardBoxBtn.className = 'toy-btn toy-btn-cream icon-toy-btn card-box-btn';
+    cardBoxBtn.dataset.testid = 'card-box-btn';
+    cardBoxBtn.title = t(this.lang, 'cardBox');
+    cardBoxBtn.setAttribute('aria-label', t(this.lang, 'cardBox'));
+    cardBoxBtn.innerHTML =
+      `<span class="btn-icon">${getUiIconSvg('cardBox')}</span>` +
+      (boxCount > 0
+        ? `<span class="card-box-badge" data-testid="card-box-badge">${boxCount}</span>`
+        : '');
+    cardBoxBtn.addEventListener('click', () => {
+      toySynth.play('cardFlip');
+      this.closePocketMenu();
+      this.closePocketRules();
+      this.dismissScanSaveToast();
+      this.cardBoxModal.setLocked(this.playLocked);
+      this.cardBoxModal.open(this.stage, this.lang);
+      this.syncControlsState();
+    });
+
+    const qrBtn = document.createElement('button');
+    qrBtn.type = 'button';
+    qrBtn.className = 'toy-btn toy-btn-cobalt icon-toy-btn';
+    qrBtn.dataset.testid = 'qr-btn';
+    qrBtn.title = t(this.lang, 'scanTab');
+    qrBtn.setAttribute('aria-label', t(this.lang, 'qrCard'));
+    qrBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('qr')}</span>`;
+    qrBtn.addEventListener('click', () => {
+      toySynth.play('cardFlip');
+      this.closePocketMenu();
+      this.closePocketRules();
+      this.dismissScanSaveToast();
+      this.qrModalTracksActiveStage = true;
+      this.qrModal.setLocked(this.playLocked);
+      const stageForQr = this.playLocked
+        ? { ...cloneStage(this.stage), locked: true }
+        : this.stage;
+      const previewSim = this.mode === 'play' ? this.sim : createSim(stageForQr);
+      // Phones open straight to the Scan tab so kids can scan a friend's card in 1 tap
+      this.qrModal.open(stageForQr, previewSim, this.lang, 'scan');
+      this.syncControlsState();
+    });
+
+    rightGroup.append(remixBtn, cardBoxBtn, qrBtn);
     this.topBarEl.append(leftGroup, rightGroup);
   }
 
@@ -1390,6 +1603,35 @@ export class PaperBoingApp {
       iconsWrap.append(badge);
     }
 
+    if (this.phonePocket) {
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = `pocket-rule-strip-btn ${this.pocketRulesOpen ? 'is-active' : ''}`;
+      pill.dataset.testid = 'pocket-rule-strip';
+      pill.setAttribute('aria-haspopup', 'dialog');
+      pill.setAttribute('aria-expanded', String(this.pocketRulesOpen));
+      pill.title = t(this.lang, 'pocketRulesTitle');
+
+      const titleEl = document.createElement('span');
+      titleEl.className = 'pocket-stage-title';
+      titleEl.dataset.testid = 'pocket-stage-title';
+      titleEl.textContent = formatCardTitle(this.lang, this.stage.iconId, this.stage.titleId);
+
+      pill.append(titleEl, iconsWrap);
+      pill.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toySynth.play('uiPop');
+        if (this.pocketRulesOpen) {
+          this.closePocketRules();
+        } else {
+          this.openPocketRules();
+        }
+      });
+
+      this.dockRuleStripEl.append(pill);
+      return;
+    }
+
     const expandBtn = document.createElement('button');
     expandBtn.type = 'button';
     expandBtn.className = 'toy-btn toy-btn-cream dock-expand-btn';
@@ -1576,6 +1818,287 @@ export class PaperBoingApp {
 
     this.inputPopoverEl.style.left = `${Math.round(left)}px`;
     this.inputPopoverEl.style.top = `${Math.round(top)}px`;
+  }
+
+  private openPocketMenu(): void {
+    this.closePocketRules();
+    this.pocketMenuOpen = true;
+    if (!this.pocketMenuEl) {
+      const pop = document.createElement('div');
+      pop.className = 'pocket-menu-popover';
+      pop.dataset.testid = 'pocket-menu-popover';
+      pop.setAttribute('role', 'dialog');
+      document.body.append(pop);
+      this.pocketMenuEl = pop;
+    }
+    this.renderPocketMenuContent();
+    this.positionPocketMenu();
+    this.syncPocketMenuButtonAria();
+  }
+
+  private closePocketMenu(): void {
+    if (!this.pocketMenuOpen && !this.pocketMenuEl) return;
+    this.pocketMenuOpen = false;
+    if (this.pocketMenuEl) {
+      this.pocketMenuEl.remove();
+      this.pocketMenuEl = null;
+    }
+    this.syncPocketMenuButtonAria();
+  }
+
+  private syncPocketMenuButtonAria(): void {
+    const btn = this.topBarEl.querySelector<HTMLButtonElement>('[data-testid="pocket-menu-btn"]');
+    if (!btn) return;
+    btn.setAttribute('aria-expanded', String(this.pocketMenuOpen));
+    btn.classList.toggle('is-active', this.pocketMenuOpen);
+  }
+
+  private renderPocketMenuContent(): void {
+    if (!this.pocketMenuEl) return;
+    const pop = this.pocketMenuEl;
+    pop.setAttribute('aria-label', t(this.lang, 'pocketMenu'));
+    pop.innerHTML = '';
+
+    // Header: Stage title + Close button
+    const header = document.createElement('div');
+    header.className = 'pocket-popover-header';
+
+    const title = document.createElement('span');
+    title.className = 'pocket-popover-title';
+    title.textContent = formatCardTitle(this.lang, this.stage.iconId, this.stage.titleId);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'toy-btn toy-btn-cream icon-toy-btn';
+    closeBtn.dataset.testid = 'pocket-menu-close';
+    closeBtn.title = t(this.lang, 'close');
+    closeBtn.setAttribute('aria-label', t(this.lang, 'close'));
+    closeBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('close')}</span>`;
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toySynth.play('uiPop');
+      this.closePocketMenu();
+    });
+    header.append(title, closeBtn);
+
+    // Row 1: 3 Quick Starters + Surprise Remix Dice
+    const starterRow = document.createElement('div');
+    starterRow.className = 'pocket-starter-row';
+    const starterTriggers = [0, 3, 5] as const;
+    for (let i = 0; i < 3; i++) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toy-btn toy-btn-cream starter-pill';
+      if (this.activeStarterIdx === i) btn.classList.add('is-starter-active');
+      btn.dataset.testid = `starter-${i}`;
+      const titleKey = `starter_${i}` as StringKey;
+      btn.title = t(this.lang, titleKey);
+      btn.setAttribute('aria-label', t(this.lang, titleKey));
+      const trigId = starterTriggers[i] ?? 0;
+      btn.innerHTML = `<span class="starter-icon">${getTriggerSvg(trigId)}</span><span class="starter-num">${i + 1}</span>`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.closePocketMenu();
+        this.selectStarter(i);
+      });
+      starterRow.append(btn);
+    }
+
+    const remixBtn = document.createElement('button');
+    remixBtn.type = 'button';
+    remixBtn.className = 'toy-btn toy-btn-amber remix-btn';
+    remixBtn.dataset.testid = 'pocket-remix-btn';
+    remixBtn.title = t(this.lang, 'remix');
+    remixBtn.setAttribute('aria-label', t(this.lang, 'remix'));
+    remixBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('dice')}</span>`;
+    remixBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closePocketMenu();
+      this.handleSurpriseRemix();
+    });
+    starterRow.append(remixBtn);
+
+    // Row 2: View Rules + EN/DE + Sound Mute
+    const utilRow = document.createElement('div');
+    utilRow.className = 'pocket-util-row';
+
+    const rulesBtn = document.createElement('button');
+    rulesBtn.type = 'button';
+    rulesBtn.className = 'toy-btn toy-btn-cream pocket-rules-trigger-btn';
+    rulesBtn.dataset.testid = 'pocket-rules-btn';
+    rulesBtn.innerHTML =
+      `<span class="btn-icon">${getTriggerSvg(this.stage.rules[0]?.trigger ?? 0)}</span>` +
+      `<span class="btn-label">${t(this.lang, 'pocketRulesTitle')}</span>`;
+    rulesBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toySynth.play('uiPop');
+      this.closePocketMenu();
+      this.openPocketRules();
+    });
+
+    const langBtn = document.createElement('button');
+    langBtn.type = 'button';
+    langBtn.className = 'toy-btn toy-btn-cream lang-btn';
+    langBtn.dataset.testid = 'lang-btn';
+    langBtn.setAttribute('aria-label', this.lang === 'en' ? 'Deutsch' : 'English');
+    langBtn.textContent = this.lang.toUpperCase();
+    langBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toySynth.play('uiPop');
+      this.lang = this.lang === 'en' ? 'de' : 'en';
+      saveLang(this.lang);
+      document.documentElement.lang = this.lang;
+      this.portraitGuard.setLabel(t(this.lang, 'rotateLandscape'));
+      this.renderAllChrome();
+      this.qrModal.setLang(this.lang);
+      this.cardBoxModal.setLang(this.lang);
+    });
+
+    const muted = toySynth.isMuted();
+    const muteBtn = document.createElement('button');
+    muteBtn.type = 'button';
+    muteBtn.className = `toy-btn toy-btn-cream icon-toy-btn ${muted ? 'is-muted-ctrl' : ''}`;
+    muteBtn.dataset.testid = 'mute-btn';
+    muteBtn.title = t(this.lang, muted ? 'unmute' : 'mute');
+    muteBtn.setAttribute('aria-label', t(this.lang, muted ? 'unmute' : 'mute'));
+    muteBtn.setAttribute('aria-pressed', String(muted));
+    muteBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg(muted ? 'soundOff' : 'soundOn')}</span>`;
+    muteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.clearAudioHint();
+      const nextMuted = toySynth.toggleMute();
+      if (!nextMuted) toySynth.play('uiPop');
+      this.renderPocketMenuContent();
+    });
+
+    utilRow.append(rulesBtn, langBtn, muteBtn);
+
+    // Row 3: Calm non-blocking "Build & print on tablet or laptop" badge
+    const studioNote = document.createElement('div');
+    studioNote.className = 'pocket-studio-note';
+    studioNote.dataset.testid = 'pocket-studio-note';
+    studioNote.innerHTML =
+      `<span class="pocket-studio-note-ic">${getUiIconSvg('tablet')}</span>` +
+      `<span class="pocket-studio-note-text">${t(this.lang, 'tabletStudioHint')}</span>`;
+
+    pop.append(header, starterRow, utilRow, studioNote);
+  }
+
+  private positionPocketMenu(): void {
+    if (!this.pocketMenuEl) return;
+    const anchor = this.topBarEl.querySelector<HTMLElement>('[data-testid="pocket-menu-btn"]');
+    const pRect = this.pocketMenuEl.getBoundingClientRect();
+    const margin = 10;
+
+    let left = margin;
+    let top = 66;
+    if (anchor) {
+      const aRect = anchor.getBoundingClientRect();
+      left = Math.max(margin, Math.min(window.innerWidth - pRect.width - margin, aRect.left));
+      top = aRect.bottom + 8;
+      if (top + pRect.height > window.innerHeight - margin) {
+        top = Math.max(margin, window.innerHeight - pRect.height - margin);
+      }
+    }
+
+    this.pocketMenuEl.style.left = `${Math.round(left)}px`;
+    this.pocketMenuEl.style.top = `${Math.round(top)}px`;
+  }
+
+  private openPocketRules(): void {
+    this.closePocketMenu();
+    this.pocketRulesOpen = true;
+    if (!this.pocketRulesEl) {
+      const pop = document.createElement('div');
+      pop.className = 'pocket-rules-popover';
+      pop.dataset.testid = 'pocket-rules-popover';
+      pop.setAttribute('role', 'dialog');
+      document.body.append(pop);
+      this.pocketRulesEl = pop;
+    }
+    this.renderPocketRulesContent();
+    this.positionPocketRules();
+    this.syncPocketRuleStripAria();
+  }
+
+  private closePocketRules(): void {
+    if (!this.pocketRulesOpen && !this.pocketRulesEl) return;
+    this.pocketRulesOpen = false;
+    if (this.pocketRulesEl) {
+      this.pocketRulesEl.remove();
+      this.pocketRulesEl = null;
+    }
+    this.syncPocketRuleStripAria();
+  }
+
+  private syncPocketRuleStripAria(): void {
+    const btn = this.dockRuleStripEl.querySelector<HTMLButtonElement>('[data-testid="pocket-rule-strip"]');
+    if (!btn) return;
+    btn.setAttribute('aria-expanded', String(this.pocketRulesOpen));
+    btn.classList.toggle('is-active', this.pocketRulesOpen);
+  }
+
+  private renderPocketRulesContent(): void {
+    if (!this.pocketRulesEl) return;
+    const pop = this.pocketRulesEl;
+    pop.setAttribute('aria-label', t(this.lang, 'pocketRulesTitle'));
+    pop.innerHTML = '';
+
+    const header = document.createElement('div');
+    header.className = 'pocket-popover-header';
+
+    const title = document.createElement('span');
+    title.className = 'pocket-popover-title';
+    title.textContent = t(this.lang, 'pocketRulesTitle');
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'toy-btn toy-btn-cream icon-toy-btn';
+    closeBtn.dataset.testid = 'pocket-rules-close';
+    closeBtn.title = t(this.lang, 'close');
+    closeBtn.setAttribute('aria-label', t(this.lang, 'close'));
+    closeBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('close')}</span>`;
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toySynth.play('uiPop');
+      this.closePocketRules();
+    });
+    header.append(title, closeBtn);
+
+    const list = document.createElement('div');
+    list.className = 'pocket-rules-list';
+
+    for (let i = 0; i < this.stage.rules.length; i++) {
+      const rule = this.stage.rules[i];
+      if (!rule) continue;
+      const row = document.createElement('div');
+      row.className = `pocket-rule-row ${rule.enabled ? '' : 'is-muted'}`;
+      row.innerHTML =
+        `<span class="pocket-rule-slot">${getSubjectSvg(rule.subject)}<span class="pocket-rule-lbl">${t(this.lang, `subject_${rule.subject}` as StringKey)}</span></span>` +
+        `<span class="pocket-rule-op">+</span>` +
+        `<span class="pocket-rule-slot">${getTriggerSvg(rule.trigger)}<span class="pocket-rule-lbl">${t(this.lang, `trigger_${rule.trigger}` as StringKey)}</span></span>` +
+        `<span class="pocket-rule-op">→</span>` +
+        `<span class="pocket-rule-slot">${getActionSvg(rule.action)}<span class="pocket-rule-lbl">${t(this.lang, `action_${rule.action}` as StringKey)}</span></span>`;
+      list.append(row);
+    }
+
+    const studioNote = document.createElement('div');
+    studioNote.className = 'pocket-studio-note';
+    studioNote.innerHTML =
+      `<span class="pocket-studio-note-ic">${getUiIconSvg('tablet')}</span>` +
+      `<span class="pocket-studio-note-text">${t(this.lang, 'tabletStudioHint')}</span>`;
+
+    pop.append(header, list, studioNote);
+  }
+
+  private positionPocketRules(): void {
+    if (!this.pocketRulesEl) return;
+    const pRect = this.pocketRulesEl.getBoundingClientRect();
+    const margin = 10;
+    const left = Math.max(margin, Math.round((window.innerWidth - pRect.width) / 2));
+    const top = Math.max(margin, Math.round((window.innerHeight - pRect.height) / 2));
+    this.pocketRulesEl.style.left = `${left}px`;
+    this.pocketRulesEl.style.top = `${top}px`;
   }
 
   private startLockHold(stampBtn: HTMLButtonElement, pointerId: number): void {
@@ -1998,6 +2521,7 @@ export class PaperBoingApp {
     const pickerOpen = document.querySelector('[data-testid="rule-picker"]') !== null;
     const dockShowing = this.boardEl.classList.contains('is-touch-dock');
     const show =
+      !this.phonePocket &&
       !this.ruleHintDismissed &&
       !this.playLocked &&
       this.mode === 'play' &&
@@ -2082,6 +2606,10 @@ export class PaperBoingApp {
   }
 
   private enterEditMode(): void {
+    if (this.phonePocket) {
+      this.showNoticeToast(t(this.lang, 'tabletStudioHint'));
+      return;
+    }
     if (this.playLocked) return;
     this.mode = 'edit';
     this.dockRulesExpanded = false;
