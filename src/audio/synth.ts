@@ -1,4 +1,4 @@
-import type { SfxId, SimEvent } from '../core/types';
+import { THEME, type SfxId, type SimEvent, type ThemeId } from '../core/types';
 
 const MUTE_STORAGE_KEY = 'paperboing_muted';
 
@@ -23,12 +23,14 @@ const SFX_PRIORITY: Record<ToySfxId, number> = {
   jump: 4,
   cardFlip: 4,
   stamp: 3,
+  skate: 2,
   uiPop: 2,
   step: 1,
 };
 
 const EVENT_COOLDOWN_MS: Record<ToySfxId, number> = {
   step: 90,
+  skate: 95,
   jump: 60,
   boing: 70,
   speed: 120,
@@ -151,6 +153,7 @@ export class ToySynth {
   private masterGain: GainNodeLike | null = null;
   private noiseBuffer: AudioBufferLike | null = null;
   private muted: boolean;
+  private themeId: ThemeId = THEME.MEADOW;
   private stepParity = 0;
   private sparkStreak = 0;
   private lastSparkTimeMs = 0;
@@ -239,6 +242,14 @@ export class ToySynth {
   toggleMute(): boolean {
     this.setMuted(!this.muted);
     return this.muted;
+  }
+
+  setTheme(themeId: ThemeId): void {
+    this.themeId = themeId;
+  }
+
+  getTheme(): ThemeId {
+    return this.themeId;
   }
 
   play(sound: ToySfxId, pitch?: number): void {
@@ -438,11 +449,29 @@ export class ToySynth {
     pitch?: number,
   ): void {
     const mult = resolvePitchMultiplier(pitch);
+    const isWinter = this.themeId === THEME.WINTER;
 
     switch (sound) {
       case 'step': {
-        // Soft 35ms hollow woodblock tick with subtle left/right alternation
         this.stepParity = this.stepParity === 0 ? 1 : 0;
+        if (isWinter) {
+          // Crisp snow-crunch step (~4200Hz filtered LCG noise + soft muted snow thud)
+          const crunchFreq = (this.stepParity === 0 ? 4100 : 4400) * Math.min(1.25, mult);
+          this.playNoiseBurst(ctx, t, 0.048, 0.11, crunchFreq);
+          const thud = (this.stepParity === 0 ? 205 : 228) * mult;
+          this.playTone(ctx, {
+            type: 'triangle',
+            startTime: t,
+            duration: 0.036,
+            startFreq: thud,
+            endFreq: thud * 0.62,
+            peakGain: 0.08,
+            attack: 0.003,
+            cutoffHz: 900,
+          });
+          break;
+        }
+        // Soft 35ms hollow woodblock tick with subtle left/right alternation
         const base = (this.stepParity === 0 ? 330 : 362) * mult;
         this.playTone(ctx, {
           type: 'triangle',
@@ -454,6 +483,33 @@ export class ToySynth {
           attack: 0.002,
           cutoffHz: 1400,
         });
+        break;
+      }
+
+      case 'skate': {
+        // Glassy ice-skate crystalline tap + subtle high ice-edge shimmer (works in any theme on TILE.ICE)
+        this.stepParity = this.stepParity === 0 ? 1 : 0;
+        const skateBase = (this.stepParity === 0 ? 1046.5 : 1174.66) * mult;
+        this.playTone(ctx, {
+          type: 'sine',
+          startTime: t,
+          duration: 0.065,
+          startFreq: skateBase,
+          endFreq: skateBase * 1.12,
+          peakGain: 0.11,
+          attack: 0.002,
+          cutoffHz: 4600,
+        });
+        this.playTone(ctx, {
+          type: 'sine',
+          startTime: t,
+          duration: 0.042,
+          startFreq: skateBase * 2.76,
+          endFreq: skateBase * 2.76,
+          peakGain: 0.045,
+          attack: 0.001,
+        });
+        this.playNoiseBurst(ctx, t, 0.04, 0.065, 5200);
         break;
       }
 
@@ -516,6 +572,28 @@ export class ToySynth {
         gain.connect(target);
         osc.start(t);
         osc.stop(t + 0.43);
+
+        // Soft sleigh-bell bounce shimmer in Winter theme
+        if (isWinter) {
+          this.playTone(ctx, {
+            type: 'sine',
+            startTime: t + 0.015,
+            duration: 0.14,
+            startFreq: 2093.0 * mult,
+            endFreq: 2093.0 * mult,
+            peakGain: 0.055,
+            attack: 0.002,
+          });
+          this.playTone(ctx, {
+            type: 'sine',
+            startTime: t + 0.04,
+            duration: 0.12,
+            startFreq: 2637.02 * mult,
+            endFreq: 2637.02 * mult,
+            peakGain: 0.045,
+            attack: 0.002,
+          });
+        }
         break;
       }
 
@@ -595,6 +673,34 @@ export class ToySynth {
       }
 
       case 'crumble': {
+        if (isWinter) {
+          // Crisp cracking-ice crystalline taps + frosty drop
+          const iceTaps = [880, 740, 622];
+          for (let i = 0; i < iceTaps.length; i++) {
+            const f = (iceTaps[i] ?? 740) * mult;
+            this.playTone(ctx, {
+              type: 'sine',
+              startTime: t + i * 0.048,
+              duration: 0.045,
+              startFreq: f,
+              endFreq: f * 0.82,
+              peakGain: 0.13,
+              attack: 0.002,
+              cutoffHz: 3800,
+            });
+            this.playTone(ctx, {
+              type: 'sine',
+              startTime: t + i * 0.048,
+              duration: 0.032,
+              startFreq: f * 2.76,
+              endFreq: f * 2.4,
+              peakGain: 0.045,
+              attack: 0.001,
+            });
+          }
+          this.playNoiseBurst(ctx, t + 0.09, 0.09, 0.08, 4600);
+          break;
+        }
         // 3 rapid wooden rattle taps + soft hollow drop
         const taps = [415, 365, 310];
         for (let i = 0; i < taps.length; i++) {
@@ -637,6 +743,39 @@ export class ToySynth {
           }
           this.lastSparkTimeMs = nowMs;
           baseFreq = PENTATONIC_SPARK[this.sparkStreak] ?? PENTATONIC_SPARK[0];
+        }
+
+        if (isWinter) {
+          // Original C-major pentatonic celesta / ice-chime (sine + 2.76x bell partial + 3x shimmer)
+          this.playTone(ctx, {
+            type: 'sine',
+            startTime: t,
+            duration: 0.28,
+            startFreq: baseFreq,
+            endFreq: baseFreq,
+            peakGain: 0.19,
+            attack: 0.003,
+            cutoffHz: 4600,
+          });
+          this.playTone(ctx, {
+            type: 'sine',
+            startTime: t,
+            duration: 0.15,
+            startFreq: baseFreq * 2.76,
+            endFreq: baseFreq * 2.76,
+            peakGain: 0.075,
+            attack: 0.002,
+          });
+          this.playTone(ctx, {
+            type: 'sine',
+            startTime: t + 0.012,
+            duration: 0.19,
+            startFreq: baseFreq * 3.0,
+            endFreq: baseFreq * 3.0,
+            peakGain: 0.045,
+            attack: 0.003,
+          });
+          break;
         }
 
         // Fundamental kalimba body
@@ -696,6 +835,70 @@ export class ToySynth {
       }
 
       case 'win': {
+        if (isWinter) {
+          // Original C-major pentatonic winter celesta & ice-chime ascending fanfare (C5-D5-E5-G5-C6)
+          const winterFanfare = [
+            { freq: 523.25, offset: 0.0, dur: 0.2 },
+            { freq: 587.33, offset: 0.075, dur: 0.2 },
+            { freq: 659.25, offset: 0.15, dur: 0.2 },
+            { freq: 783.99, offset: 0.225, dur: 0.22 },
+            { freq: 1046.5, offset: 0.3, dur: 0.52 },
+          ];
+          for (let i = 0; i < winterFanfare.length; i++) {
+            const n = winterFanfare[i];
+            if (!n) continue;
+            const nt = t + n.offset;
+            const f = n.freq * mult;
+            this.playTone(ctx, {
+              type: 'sine',
+              startTime: nt,
+              duration: n.dur,
+              startFreq: f,
+              endFreq: f,
+              peakGain: 0.18,
+              attack: 0.003,
+              cutoffHz: 4600,
+            });
+            // Celesta 2.76x bell partial
+            this.playTone(ctx, {
+              type: 'sine',
+              startTime: nt,
+              duration: Math.min(0.18, n.dur * 0.65),
+              startFreq: f * 2.76,
+              endFreq: f * 2.76,
+              peakGain: 0.06,
+              attack: 0.002,
+            });
+            // Sparkling 3x ice chime harmonic
+            this.playTone(ctx, {
+              type: 'sine',
+              startTime: nt + 0.008,
+              duration: Math.min(0.22, n.dur * 0.72),
+              startFreq: f * 3.0,
+              endFreq: f * 3.0,
+              peakGain: 0.04,
+              attack: 0.003,
+            });
+          }
+          // Warm C-major celesta triad (C5-E5-G5) + soft snow-confetti shimmer
+          for (const note of [
+            { freq: 523.25, gain: 0.09 },
+            { freq: 659.25, gain: 0.08 },
+            { freq: 783.99, gain: 0.075 },
+          ]) {
+            this.playTone(ctx, {
+              type: 'sine',
+              startTime: t + 0.3,
+              duration: 0.48,
+              startFreq: note.freq * mult,
+              endFreq: note.freq * mult,
+              peakGain: note.gain,
+              attack: 0.008,
+            });
+          }
+          this.playNoiseBurst(ctx, t + 0.28, 0.24, 0.075, 4200);
+          break;
+        }
         // Joyful warm wooden marimba + glockenspiel ascending fanfare (C5-E5-G5-B5-C6)
         const fanfare = [
           { freq: 523.25, offset: 0.0, dur: 0.16 },

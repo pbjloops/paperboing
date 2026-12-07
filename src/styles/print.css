@@ -42,10 +42,13 @@
   .rule-picker,
   .play-dock,
   .input-popover,
+  .theme-popover,
   .touch-overlay,
   .touch-controls,
   .scan-save-toast,
   .hash-error-toast,
+  .stage-notice-toast,
+  .sw-update-toast,
   .rule-rack-hint,
   .portrait-guard {
     display: none !important;
@@ -287,6 +290,7 @@
    * ========================================================================= */
 
   .print-card {
+    position: relative;
     width: 55mm !important;
     height: 85mm !important;
     box-sizing: border-box;
@@ -302,6 +306,48 @@
     break-inside: avoid;
     print-color-adjust: exact !important;
     -webkit-print-color-adjust: exact !important;
+  }
+
+  /* Ink-light Winter card styling: bright #FFFBF2 cream + 0.4mm frost hairline + 4x 3mm corner snowflakes */
+  .print-card.is-winter-card {
+    background: #fffbf2 !important;
+    box-shadow: inset 0 0 0 0.4mm #7eb8e6 !important;
+  }
+
+  .print-winter-flake {
+    position: absolute;
+    width: 3mm;
+    height: 3mm;
+    color: #7eb8e6;
+    display: inline-flex;
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .print-winter-flake svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .print-winter-flake.is-tl {
+    top: 1.2mm;
+    left: 1.2mm;
+  }
+
+  .print-winter-flake.is-tr {
+    top: 1.2mm;
+    right: 1.2mm;
+  }
+
+  .print-winter-flake.is-bl {
+    bottom: 1.2mm;
+    left: 1.2mm;
+  }
+
+  .print-winter-flake.is-br {
+    bottom: 1.2mm;
+    right: 1.2mm;
   }
 
   .print-stage-img {
@@ -445,6 +491,15 @@
   .print-sheet.is-crayon-mode .print-card {
     background: #ffffff !important;
     border-color: #1e293b;
+  }
+
+  .print-sheet.is-crayon-mode .print-card.is-winter-card {
+    background: #ffffff !important;
+    box-shadow: inset 0 0 0 0.4mm #1e293b !important;
+  }
+
+  .print-sheet.is-crayon-mode .print-winter-flake {
+    color: #1e293b !important;
   }
 
   .print-sheet.is-crayon-mode .print-stage-img {

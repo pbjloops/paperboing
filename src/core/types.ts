@@ -13,7 +13,11 @@ export const FIXED_DT = 1 / TICK_HZ;
 
 export const SCHEMA_VERSION = 1 as const;
 export const SCHEMA_VERSION_V2 = 2 as const;
-export type StageVersion = typeof SCHEMA_VERSION | typeof SCHEMA_VERSION_V2;
+export const SCHEMA_VERSION_V3 = 3 as const;
+export type StageVersion =
+  | typeof SCHEMA_VERSION
+  | typeof SCHEMA_VERSION_V2
+  | typeof SCHEMA_VERSION_V3;
 export const QR_PREFIX = 'PB1:' as const;
 
 export const LIMITS = {
@@ -44,10 +48,11 @@ export const TILE = {
   MOVER_V: 5,
   SPIKE: 6,
   BRIDGE: 7,
+  ICE: 8,
 } as const;
 
 export type TileId = (typeof TILE)[keyof typeof TILE];
-export const TILE_IDS: readonly TileId[] = [0, 1, 2, 3, 4, 5, 6, 7];
+export const TILE_IDS: readonly TileId[] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 
 export const ACTOR = {
   FROG1: 0,
@@ -73,10 +78,11 @@ export const THEME = {
   SUNSET: 1,
   NIGHT: 2,
   CANDY: 3,
+  WINTER: 4,
 } as const;
 
 export type ThemeId = (typeof THEME)[keyof typeof THEME];
-export const THEME_IDS: readonly ThemeId[] = [0, 1, 2, 3];
+export const THEME_IDS: readonly ThemeId[] = [0, 1, 2, 3, 4];
 
 export type IconId = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15;
 export const ICON_IDS: readonly IconId[] = [
@@ -111,10 +117,11 @@ export const RULE_TRIGGER = {
   SWITCH: 8,
   ALL_STARS: 9,
   CRITTER: 10,
+  ICE: 11,
 } as const;
 
 export type RuleTrigger = (typeof RULE_TRIGGER)[keyof typeof RULE_TRIGGER];
-export const RULE_TRIGGERS: readonly RuleTrigger[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+export const RULE_TRIGGERS: readonly RuleTrigger[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 
 export const RULE_ACTION = {
   BOING: 0,
@@ -248,7 +255,8 @@ export type SfxId =
   | 'scanOk'
   | 'scanErr'
   | 'switchClick'
-  | 'critterBoop';
+  | 'critterBoop'
+  | 'skate';
 
 export type FxKind =
   | 'spark'

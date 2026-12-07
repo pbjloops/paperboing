@@ -6,6 +6,8 @@ import {
   RULE_ACTIONS,
   RULE_SUBJECTS,
   RULE_TRIGGERS,
+  THEME,
+  TILE,
   TILE_IDS,
   TITLE_IDS,
   type IconId,
@@ -55,6 +57,7 @@ const ALL_SFX: readonly SfxId[] = [
   'scanErr',
   'switchClick',
   'critterBoop',
+  'skate',
 ];
 
 const ALL_TOY_SFX: readonly ToySfxId[] = [...ALL_SFX, 'cardFlip', 'diceRattle'];
@@ -106,6 +109,7 @@ const ALL_UI_ICONS: readonly UiIconName[] = [
   'scale100',
   'touchHand',
   'keyboard',
+  'snowflake',
 ];
 
 const REQUIRED_STRING_KEYS: readonly StringKey[] = [
@@ -146,6 +150,7 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'theme_1',
   'theme_2',
   'theme_3',
+  'theme_4',
   'starter_0',
   'starter_1',
   'starter_2',
@@ -158,6 +163,10 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'starter_9',
   'starter_10',
   'starter_11',
+  'starter_12',
+  'starter_13',
+  'starter_14',
+  'starter_15',
   'subject_0',
   'subject_1',
   'trigger_0',
@@ -171,6 +180,7 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'trigger_8',
   'trigger_9',
   'trigger_10',
+  'trigger_11',
   'action_0',
   'action_1',
   'action_2',
@@ -187,6 +197,7 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'tile_5',
   'tile_6',
   'tile_7',
+  'tile_8',
   'actor_0',
   'actor_1',
   'actor_2',
@@ -253,6 +264,19 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'importDeck',
   'deckImported',
   'deckImportErr',
+  'themeTitle',
+  'snowOn',
+  'snowOff',
+  'filterAll',
+  'filterClassic',
+  'filterWinter',
+  'winterSpecial',
+  'nextCard',
+  'sessionOnlyWarn',
+  'deckFullWarn',
+  'actorLimitWarn',
+  'updateReady',
+  'reloadNow',
   'cardAdj_0',
   'cardAdj_1',
   'cardAdj_2',
@@ -496,7 +520,7 @@ describe('i18n EN/DE dictionary', () => {
     expect(loadLang()).toBe('en');
   });
 
-  it('formatCardTitle preserves starter_0..11 on diagonal and produces 256 unique compact titles in EN and DE', () => {
+  it('formatCardTitle preserves starter_0..15 on diagonal and produces 256 unique compact titles in EN and DE', () => {
     expect(ICON_IDS.length).toBe(16);
     expect(TITLE_IDS.length).toBe(16);
 
@@ -509,7 +533,7 @@ describe('i18n EN/DE dictionary', () => {
           expect(title).not.toContain('\n');
           expect(title.length, `${lang} "${title}" <= 28 chars`).toBeLessThanOrEqual(28);
 
-          if (iconId === titleId && titleId < 12) {
+          if (iconId === titleId && titleId < 16) {
             expect(title).toBe(t(lang, `starter_${titleId}` as StringKey));
           } else {
             const adj = t(lang, `cardAdj_${titleId}` as StringKey);
@@ -729,6 +753,46 @@ describe('ToySynth procedural WebAudio synthesizer', () => {
     intSynth.unlock();
     expect(intSynth.isAudioLocked()).toBe(false);
   });
+
+  it('synthesizes Winter theme celesta chimes, snow-crunch steps, sleigh-bell boing, and glassy skate cleanly', () => {
+    const env = createMockAudioContext();
+    const synth = new ToySynth(env.ctx);
+    synth.setMuted(false);
+    synth.setTheme(THEME.WINTER);
+    expect(synth.getTheme()).toBe(THEME.WINTER);
+
+    // Every SfxId works in Winter theme with valid oscillators
+    for (const sfx of ALL_TOY_SFX) {
+      env.resetCounts();
+      expect(() => synth.play(sfx)).not.toThrow();
+      expect(env.oscillators.length, `winter "${sfx}" oscillators`).toBeGreaterThan(0);
+    }
+
+    // Winter step uses snow-crunch noise burst + soft thump
+    env.resetCounts();
+    synth.play('step');
+    expect(env.bufferSourceCreates).toBe(1);
+    expect(env.oscillators.length).toBe(1);
+
+    // Winter spark uses glassy celesta harmonics (fundamental + ~2.76x bell partial + 3x shimmer)
+    env.resetCounts();
+    synth.play('spark');
+    expect(env.oscillators.length).toBe(3);
+    expect(env.oscillators[1]!.initialFreq!).toBeCloseTo(env.oscillators[0]!.initialFreq! * 2.76, 0);
+
+    // Winter win fanfare uses celesta chimes + shimmer noise
+    env.resetCounts();
+    synth.play('win');
+    expect(env.oscillators.length).toBe(18);
+    expect(env.bufferSourceCreates).toBe(1);
+
+    // Glassy skate SFX works in both default and Winter themes
+    synth.setTheme(THEME.MEADOW);
+    env.resetCounts();
+    synth.play('skate');
+    expect(env.oscillators.length).toBe(2);
+    expect(env.bufferSourceCreates).toBe(1);
+  });
 });
 
 describe('Handmade tactile SVG pictograms', () => {
@@ -748,8 +812,8 @@ describe('Handmade tactile SVG pictograms', () => {
     expect(trimmed.toLowerCase(), `${label} must not contain scripts`).not.toContain('<script');
   }
 
-  it('returns valid SVG for every RuleSubject, RuleTrigger (0..10), and RuleAction (0..7)', () => {
-    expect(RULE_TRIGGERS.length).toBe(11);
+  it('returns valid SVG for every RuleSubject, RuleTrigger (0..11), and RuleAction (0..7)', () => {
+    expect(RULE_TRIGGERS.length).toBe(12);
     expect(RULE_ACTIONS.length).toBe(8);
     for (const s of RULE_SUBJECTS) {
       assertValidSvg(getSubjectSvg(s), `subject_${s}`);
@@ -767,6 +831,10 @@ describe('Handmade tactile SVG pictograms', () => {
     for (const tile of TILE_IDS) {
       assertValidSvg(getTileStampSvg(tile), `tile_${tile}`);
     }
+    // Mover stamp SVGs match canvas tangerine (#FF9F43), and Ice stamp is crisp frost cyan
+    expect(getTileStampSvg(TILE.MOVER_H)).toContain('#FF9F43');
+    expect(getTileStampSvg(TILE.MOVER_V)).toContain('#FF9F43');
+    expect(getTileStampSvg(TILE.ICE)).toContain('#7AD7F7');
     for (const actor of ACTOR_KINDS) {
       assertValidSvg(getActorStampSvg(actor), `actor_${actor}`);
     }

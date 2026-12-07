@@ -255,8 +255,8 @@ describe('URL QR Codec (urlCodec.ts)', () => {
     }
   });
 
-  it('round-trips all 12 STARTER_PACK levels (including v2 #9..#12, V<=8-M safe) and a v2 locked:true stage through Camera Link QR -> RGBA -> scanner', () => {
-    expect(STARTER_PACK.length).toBe(12);
+  it('round-trips all 16 STARTER_PACK levels (including v2 #9..#12 & v3 Winter #13..#16, V<=8-M safe) and a v2 locked:true stage through Camera Link QR -> RGBA -> scanner', () => {
+    expect(STARTER_PACK.length).toBe(16);
 
     for (let i = 0; i < STARTER_PACK.length; i++) {
       const stage = STARTER_PACK[i]!;

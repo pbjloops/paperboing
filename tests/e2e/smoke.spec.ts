@@ -591,7 +591,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
       const el = document.querySelector<HTMLElement>('.stamp-palette');
       return el ? el.scrollWidth - el.clientWidth : 999;
     });
-    expect(paletteOverflow, 'All 16 desktop stamps must fit without horizontal clipping at >=1024px').toBeLessThanOrEqual(
+    expect(paletteOverflow, 'All 17 desktop stamps must fit without horizontal clipping at 1280x720').toBeLessThanOrEqual(
       2,
     );
 
@@ -1731,13 +1731,13 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     await expect(page.getByTestId('card-box-modal')).toBeVisible();
     await expect(
       page.locator('[data-testid="cardbox-tab-starters"] .cardbox-tab-pill'),
-    ).toHaveText('12');
+    ).toHaveText('16');
     await page.getByTestId('cardbox-tab-starters').click();
     await expect(page.getByTestId('starter-pack-grid')).toBeVisible();
     await waitFrames(page, 4);
 
-    // Verify all 12 starter pack items render with zero horizontal overflow
-    for (let i = 0; i < 12; i++) {
+    // Verify all 16 starter pack items (12 Classic + 4 Winter) render with zero horizontal overflow
+    for (let i = 0; i < 16; i++) {
       await expect(page.getByTestId(`starter-pack-item-${i}`)).toBeAttached();
     }
     const shelfOverflow = await page.evaluate(() => {
@@ -2094,7 +2094,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     }
   });
 
-  test('14. Wave 4A/4B: Smart Stamps (16 x 48px, 19 total, 0px scroll at 1024x768), GRASS/DIRT, MOVER, PORTAL, Star-Lock Crown & Safe Edit-Reset', async ({
+  test('14. Wave 4A/4B + v2.1: Smart Stamps (17 x 48px, 20 total, edge-fade scroll cue at 1024x768), GRASS/DIRT, MOVER, PORTAL, Star-Lock Crown & Safe Edit-Reset', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1024, height: 768 });
@@ -2113,36 +2113,66 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     await expect(page.getByTestId('stamp-bar')).toBeVisible();
     await waitFrames(page, 3);
 
-    // Verify exact 16 palette stamps + 3 utils = 19 buttons, every button >= 48x48px, 0px scroll & 0 overlap at 1024x768
+    // Verify exact 17 palette stamps (including TILE.ICE) + 3 utils = 20 buttons, every button >= 48x48px & 0 overlap at 1024x768
     const paletteBtns = page.locator('.stamp-palette button');
-    expect(await paletteBtns.count(), 'Exact 16 palette stamps').toBe(16);
+    expect(await paletteBtns.count(), 'Exact 17 palette stamps').toBe(17);
+    const utilBtns = page.locator('.stamp-utils button');
+    expect(await utilBtns.count(), 'Exact 3 stamp utility buttons').toBe(3);
     const allStampBarBtns = page.locator('[data-testid="stamp-bar"] button');
-    expect(await allStampBarBtns.count(), '16 stamps + 3 utils = 19 buttons').toBe(19);
+    expect(await allStampBarBtns.count(), '17 stamps + 3 utils = 20 buttons').toBe(20);
 
-    const totalBtns = await allStampBarBtns.count();
-    const stampBoxes: Box[] = [];
-    for (let i = 0; i < totalBtns; i++) {
-      const box = await mustBoundingBox(allStampBarBtns.nth(i), `stamp-bar-btn-${i}`);
-      expect(box.width, `stamp-bar-btn-${i} width >= 48px`).toBeGreaterThanOrEqual(47.9);
-      expect(box.height, `stamp-bar-btn-${i} height >= 48px`).toBeGreaterThanOrEqual(47.9);
-      stampBoxes.push(box);
+    const paletteBoxes: Box[] = [];
+    for (let i = 0; i < 17; i++) {
+      const box = await mustBoundingBox(paletteBtns.nth(i), `stamp-palette-btn-${i}`);
+      expect(box.width, `stamp-palette-btn-${i} width >= 48px`).toBeGreaterThanOrEqual(47.9);
+      expect(box.height, `stamp-palette-btn-${i} height >= 48px`).toBeGreaterThanOrEqual(47.9);
+      paletteBoxes.push(box);
     }
-    for (let i = 0; i < stampBoxes.length; i++) {
-      for (let j = i + 1; j < stampBoxes.length; j++) {
+    for (let i = 0; i < paletteBoxes.length; i++) {
+      for (let j = i + 1; j < paletteBoxes.length; j++) {
         expect(
-          boxesOverlap(stampBoxes[i]!, stampBoxes[j]!),
-          `stamp-bar buttons ${i} and ${j} must not overlap at 1024x768`,
+          boxesOverlap(paletteBoxes[i]!, paletteBoxes[j]!),
+          `palette buttons ${i} and ${j} must not overlap at 1024x768`,
         ).toBe(false);
       }
     }
+    const utilBoxes: Box[] = [];
+    for (let i = 0; i < 3; i++) {
+      const box = await mustBoundingBox(utilBtns.nth(i), `stamp-util-btn-${i}`);
+      expect(box.width, `stamp-util-btn-${i} width >= 48px`).toBeGreaterThanOrEqual(47.9);
+      expect(box.height, `stamp-util-btn-${i} height >= 48px`).toBeGreaterThanOrEqual(47.9);
+      utilBoxes.push(box);
+    }
+    for (let i = 0; i < utilBoxes.length; i++) {
+      for (let j = i + 1; j < utilBoxes.length; j++) {
+        expect(
+          boxesOverlap(utilBoxes[i]!, utilBoxes[j]!),
+          `util buttons ${i} and ${j} must not overlap at 1024x768`,
+        ).toBe(false);
+      }
+    }
+    const paletteWrapBox = await mustBoundingBox(page.locator('.stamp-palette'), 'stamp-palette');
+    const utilsWrapBox = await mustBoundingBox(page.locator('.stamp-utils'), 'stamp-utils');
+    expect(
+      boxesOverlap(paletteWrapBox, utilsWrapBox),
+      'stamp-palette container and stamp-utils container must not overlap at 1024x768',
+    ).toBe(false);
 
-    const paletteScroll = await page.evaluate(() => {
-      const el = document.querySelector<HTMLElement>('.stamp-palette');
-      return el ? el.scrollWidth - el.clientWidth : 999;
-    });
-    expect(paletteScroll, '0px horizontal scroll in stamp-palette at 1024x768').toBeLessThanOrEqual(
-      1,
+    // At 1024x768, page has 0 horizontal overflow and .stamp-palette shows edge-fade cue if scrollable
+    const pageOverflow1024 = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
     );
+    expect(pageOverflow1024, '0px document horizontal overflow at 1024x768').toBeLessThanOrEqual(0);
+    const paletteState = await page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>('.stamp-palette');
+      return {
+        overflow: el ? el.scrollWidth - el.clientWidth : 999,
+        hasFadeRight: el ? el.classList.contains('has-fade-right') : false,
+      };
+    });
+    if (paletteState.overflow > 2) {
+      expect(paletteState.hasFadeRight, 'Scrollable 1024px palette must show right edge-fade cue').toBe(true);
+    }
 
     const canvasBox = await mustBoundingBox(page.getByTestId('stage-canvas'), 'edit-canvas');
     const tileSize = Math.min(canvasBox.width / 16, canvasBox.height / 10);
@@ -2639,28 +2669,61 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
       await waitFrames(page, 4);
       const topBtns = await page.locator('[data-testid="top-bar"] button').count();
       expect(topBtns, `${vw}x${vh} top-bar <= 13 buttons`).toBeLessThanOrEqual(13);
-      const allBtns = page.locator('[data-testid="stamp-bar"] button');
-      expect(await allBtns.count(), `${vw}x${vh} 19 stamp-bar buttons`).toBe(19);
-      const boxes: Box[] = [];
-      for (let i = 0; i < 19; i++) {
-        const b = await mustBoundingBox(allBtns.nth(i), `${vw}x${vh}:stamp-${i}`);
+      const palBtns = page.locator('.stamp-palette button');
+      const utlBtns = page.locator('.stamp-utils button');
+      expect(await palBtns.count(), `${vw}x${vh} 17 palette stamps`).toBe(17);
+      expect(await utlBtns.count(), `${vw}x${vh} 3 utility buttons`).toBe(3);
+
+      const palBoxes: Box[] = [];
+      for (let i = 0; i < 17; i++) {
+        const b = await mustBoundingBox(palBtns.nth(i), `${vw}x${vh}:pal-${i}`);
         expect(b.width).toBeGreaterThanOrEqual(47.9);
         expect(b.height).toBeGreaterThanOrEqual(47.9);
-        assertBoxInViewport(b, vw, vh, `${vw}x${vh}:stamp-${i}`);
-        boxes.push(b);
+        if (vw >= 1180) {
+          assertBoxInViewport(b, vw, vh, `${vw}x${vh}:pal-${i}`);
+        }
+        palBoxes.push(b);
       }
-      for (let i = 0; i < boxes.length; i++) {
-        for (let j = i + 1; j < boxes.length; j++) {
-          expect(boxesOverlap(boxes[i]!, boxes[j]!), `${vw}x${vh} stamp ${i}/${j} overlap`).toBe(
+      for (let i = 0; i < palBoxes.length; i++) {
+        for (let j = i + 1; j < palBoxes.length; j++) {
+          expect(boxesOverlap(palBoxes[i]!, palBoxes[j]!), `${vw}x${vh} pal ${i}/${j} overlap`).toBe(
             false,
           );
         }
       }
-      const overflow = await page.evaluate(() => {
+      const utlBoxes: Box[] = [];
+      for (let i = 0; i < 3; i++) {
+        const b = await mustBoundingBox(utlBtns.nth(i), `${vw}x${vh}:util-${i}`);
+        expect(b.width).toBeGreaterThanOrEqual(47.9);
+        expect(b.height).toBeGreaterThanOrEqual(47.9);
+        assertBoxInViewport(b, vw, vh, `${vw}x${vh}:util-${i}`);
+        utlBoxes.push(b);
+      }
+      for (let i = 0; i < utlBoxes.length; i++) {
+        for (let j = i + 1; j < utlBoxes.length; j++) {
+          expect(boxesOverlap(utlBoxes[i]!, utlBoxes[j]!), `${vw}x${vh} util ${i}/${j} overlap`).toBe(
+            false,
+          );
+        }
+      }
+      const palWrap = await mustBoundingBox(page.locator('.stamp-palette'), `${vw}x${vh}:pal-wrap`);
+      const utlWrap = await mustBoundingBox(page.locator('.stamp-utils'), `${vw}x${vh}:util-wrap`);
+      expect(boxesOverlap(palWrap, utlWrap), `${vw}x${vh} pal/util container overlap`).toBe(false);
+
+      const metrics = await page.evaluate(() => {
         const el = document.querySelector<HTMLElement>('.stamp-palette');
-        return el ? el.scrollWidth - el.clientWidth : 999;
+        return {
+          docOverflow: document.documentElement.scrollWidth - window.innerWidth,
+          paletteOverflow: el ? el.scrollWidth - el.clientWidth : 999,
+          hasFadeRight: el ? el.classList.contains('has-fade-right') : false,
+        };
       });
-      expect(overflow, `${vw}x${vh} stamp-palette 0px horizontal scroll`).toBeLessThanOrEqual(1);
+      expect(metrics.docOverflow, `${vw}x${vh} zero document overflow`).toBeLessThanOrEqual(0);
+      if (vw >= 1180) {
+        expect(metrics.paletteOverflow, `${vw}x${vh} stamp-palette 0px horizontal scroll`).toBeLessThanOrEqual(1);
+      } else if (metrics.paletteOverflow > 2) {
+        expect(metrics.hasFadeRight, `${vw}x${vh} scrollable palette shows right edge-fade`).toBe(true);
+      }
     };
 
     // Check 1180x820 and 1024x768 (with Edit screenshot at 1024x768), then return to 1280x720
@@ -2962,6 +3025,172 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     expect(scannedLockedFlag, 'Card printed under Play-Lock must decode with locked:true').toBe(
       true,
     );
+
+    guard.assertClean();
+  });
+
+  test('22. Winter Special v2.1: Starter Filter, Frost Slide -> Win Next, Theme & Snow Popover, Ice Tile/Rule, Winter Print Cards & 1024x768 Edit', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const guard = attachCleanSessionGuard(page);
+
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+
+    // 1. Open CardBox -> empty Saved tab shows gentle Winter Cards shortcut -> jumps straight to 4 Winter cards
+    await page.getByTestId('card-box-btn').click();
+    await expect(page.getByTestId('card-box-modal')).toBeVisible();
+    await expect(page.getByTestId('cardbox-empty-winter-btn')).toBeVisible();
+    await page.getByTestId('cardbox-empty-winter-btn').click();
+    await expect(page.getByTestId('starter-pack-grid')).toBeVisible();
+    await expect(page.getByTestId('starter-filter-winter')).toHaveAttribute('aria-pressed', 'true');
+    for (let i = 12; i < 16; i++) {
+      await expect(page.getByTestId(`starter-pack-item-${i}`)).toBeVisible();
+    }
+    await expect(page.getByTestId('starter-pack-item-0')).toHaveCount(0);
+
+    // Filter pills cycle cleanly: Classic (12) -> All (16) -> Winter (4)
+    await page.getByTestId('starter-filter-classic').click();
+    await expect(page.getByTestId('starter-pack-item-0')).toBeVisible();
+    await expect(page.getByTestId('starter-pack-item-12')).toHaveCount(0);
+    await page.getByTestId('starter-filter-all').click();
+    await expect(page.getByTestId('starter-pack-item-0')).toBeVisible();
+    await expect(page.getByTestId('starter-pack-item-15')).toBeAttached();
+    await page.getByTestId('starter-filter-winter').click();
+
+    // 2. Launch Frost Slide (#13, index 12) and capture Winter Play screenshot
+    await page.getByTestId('starter-pack-play-12').click();
+    await expect(page.getByTestId('card-box-modal')).toBeHidden();
+    await waitFrames(page, 6);
+
+    const frostSnap = await getDebugSnapshot(page);
+    expect(frostSnap.titleId).toBe(12);
+    expect(frostSnap.qrText.startsWith('PB1:')).toBe(true);
+    expect(frostSnap.qrText.length).toBeLessThanOrEqual(120);
+    await expect(page.locator('.stage-wrap')).toHaveClass(/is-winter-theme/);
+    await assertCanvasNonBlank(page);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'desktop-1280x720-winter-play.png'),
+      fullPage: false,
+    });
+
+    // 3. Play Frost Slide to win & verify compact Next button advances to Cracking Lake (#14, titleId 13)
+    await page.getByTestId('stage-canvas').click({ position: { x: 40, y: 40 } });
+    await page.keyboard.down('ArrowRight');
+    try {
+      await expect
+        .poll(
+          async () => {
+            const winVisible = await page.getByTestId('win-overlay').isVisible().catch(() => false);
+            const snap = await getDebugSnapshot(page);
+            return winVisible || snap.status === 'won';
+          },
+          { timeout: 6500, intervals: [100] },
+        )
+        .toBe(true);
+    } finally {
+      await page.keyboard.up('ArrowRight');
+    }
+    await expect(page.getByTestId('win-overlay')).toBeVisible();
+    await expect(page.getByTestId('win-next-btn')).toBeVisible();
+    await page.getByTestId('win-next-btn').click();
+    await waitFrames(page, 5);
+    const crackingSnap = await getDebugSnapshot(page);
+    expect(crackingSnap.titleId).toBe(13);
+    expect(crackingSnap.status).toBe('playing');
+
+    // 4. Open QR Modal on Winter stage -> verify `ch` label, ink-light Winter card + corner snowflakes + Color & Crayon screenshots
+    await page.getByTestId('qr-btn').click();
+    await expect(page.getByTestId('qr-modal')).toBeVisible();
+    const gaugeText = (await page.getByTestId('qr-byte-gauge').textContent()) ?? '';
+    expect(gaugeText, 'Offline QR budget gauge must show ch (not B)').toContain('ch');
+    await expect(page.locator('.trading-card-front.is-winter-card')).toBeVisible();
+    await expect(page.locator('.trading-card-front.is-winter-card .card-winter-flake')).toHaveCount(4);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'desktop-1280x720-winter-qr.png'),
+      fullPage: false,
+    });
+
+    // Toggle Crayon B&W mode on Winter card & verify crisp B&W styling
+    await page.getByTestId('qr-ink-crayon').click();
+    await waitFrames(page, 3);
+    await expect(page.locator('.trading-card-front.is-winter-card')).toBeVisible();
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'desktop-1280x720-winter-qr-crayon.png'),
+      fullPage: false,
+    });
+    await page.getByTestId('qr-ink-color').click();
+    await page.getByTestId('qr-close-btn').click();
+    await expect(page.getByTestId('qr-modal')).toBeHidden();
+
+    // 5. Enter Edit mode -> Theme & Snow Popover, Ice Tile stamp & 12-option (4x3) Trigger picker
+    await page.getByTestId('stamp-btn').click();
+    await expect(page.getByTestId('stamp-bar')).toBeVisible();
+    await expect(page.getByTestId('stamp-tile-8')).toBeVisible();
+
+    // Open Theme & Snow Popover
+    await page.getByTestId('theme-btn').click();
+    await expect(page.getByTestId('theme-popover')).toBeVisible();
+    for (let tIdx = 0; tIdx <= 4; tIdx++) {
+      await expect(page.getByTestId(`theme-opt-${tIdx}`)).toBeVisible();
+    }
+    await expect(page.getByTestId('theme-opt-4')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('snow-toggle-btn')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('snow-toggle-btn').click();
+    await expect(page.getByTestId('snow-toggle-btn')).toHaveAttribute('aria-pressed', 'false');
+    await page.getByTestId('snow-toggle-btn').click();
+    await expect(page.getByTestId('snow-toggle-btn')).toHaveAttribute('aria-pressed', 'true');
+    // Close popover by clicking theme-btn again
+    await page.getByTestId('theme-btn').click();
+    await expect(page.getByTestId('theme-popover')).toBeHidden();
+
+    // Stamp TILE.ICE (8) and open Trigger picker to verify all 12 triggers (including Ice trigger 11)
+    const beforeIceStamp = await getDebugSnapshot(page);
+    await page.getByTestId('stamp-tile-8').click();
+    const canvasBox = await mustBoundingBox(page.getByTestId('stage-canvas'), 'winter-canvas');
+    await page.getByTestId('stage-canvas').click({
+      position: {
+        x: Math.round(canvasBox.width * 0.28),
+        y: Math.round(canvasBox.height * 0.25),
+      },
+    });
+    await waitFrames(page, 3);
+    const afterIceStamp = await getDebugSnapshot(page);
+    expect(afterIceStamp.tiles.filter((v) => v === 8).length).toBeGreaterThan(
+      beforeIceStamp.tiles.filter((v) => v === 8).length,
+    );
+
+    await page.getByTestId('rule-slot-trigger').click();
+    const picker = page.getByTestId('rule-picker');
+    await expect(picker).toBeVisible();
+    await expect(picker.locator('button')).toHaveCount(12);
+    await page.waitForTimeout(180);
+    // Pick the 12th trigger (Ice = 11)
+    await picker.locator('button').nth(11).click();
+    await waitFrames(page, 2);
+    const afterIceTrigger = await getDebugSnapshot(page);
+    expect(afterIceTrigger.rules.some((r) => r.trigger === 11)).toBe(true);
+
+    // 6. Verify 1024x768 Edit layout with 17 stamps has zero page overflow & >= 48x48px stamp targets
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await waitFrames(page, 5);
+    const overflow1024 = await page.evaluate(() => ({
+      docScrollW: document.documentElement.scrollWidth,
+      innerW: window.innerWidth,
+    }));
+    expect(overflow1024.docScrollW).toBeLessThanOrEqual(overflow1024.innerW);
+    const iceStampBox = await mustBoundingBox(page.getByTestId('stamp-tile-8'), '1024-stamp-ice');
+    expect(iceStampBox.height).toBeGreaterThanOrEqual(47.9);
+    expect(iceStampBox.width).toBeGreaterThanOrEqual(47.9);
+
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, 'tablet-1024x768-winter-edit.png'),
+      fullPage: false,
+    });
 
     guard.assertClean();
   });

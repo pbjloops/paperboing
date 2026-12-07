@@ -13,7 +13,7 @@
  * - Compact Wire Format v1 payload fitting `<= LIMITS.STARTER_TARGET_CHARS` (160 QR chars).
  */
 
-import { encodeStage, needsV2Encoding } from './codec';
+import { encodeStage, resolveWireVersion } from './codec';
 import { getStarterStage } from './presets';
 import { nextRng, rngFloat } from './rng';
 import {
@@ -25,7 +25,7 @@ import {
   RULE_SUBJECT,
   RULE_TRIGGER,
   SCHEMA_VERSION,
-  SCHEMA_VERSION_V2,
+  THEME,
   THEME_IDS,
   TILE,
   TILE_COUNT,
@@ -134,7 +134,8 @@ function isSolidSupportTile(tile: number): boolean {
     tile === TILE.CRATE ||
     tile === TILE.BRIDGE ||
     tile === TILE.MOVER_H ||
-    tile === TILE.MOVER_V
+    tile === TILE.MOVER_V ||
+    tile === TILE.ICE
   );
 }
 
@@ -235,6 +236,9 @@ function addDecorOnGrass(
 }
 
 function pickTheme(baseThemeId: number, rng: RngCursor): ThemeId {
+  if (baseThemeId === THEME.WINTER && rng.chance(0.55)) {
+    return THEME.WINTER;
+  }
   const candidates = THEME_IDS.filter((id) => id !== baseThemeId);
   if (candidates.length > 0 && rng.chance(0.85)) {
     return rng.pick(candidates);
@@ -755,12 +759,106 @@ function buildStarHuntRemix(twoPlayer: boolean, rng: RngCursor): ArchetypeOutput
   return { titleId, iconId, tiles, actors, rules };
 }
 
+/** Archetype 9 (v3): Frost Slide — snowbanks, wide ice speedway, optional cracking ice & spring arc. */
+function buildFrostSlideRemix(twoPlayer: boolean, rng: RngCursor): ArchetypeOutput {
+  const tiles = new Uint8Array(TILE_COUNT);
+  const actors: ActorSpawn[] = [];
+  const rules: Rule[] = [];
+
+  const groundY = rng.pick([7, 8]);
+  fillGrassIsland(tiles, 0, 3, groundY);
+  fillRect(tiles, 4, groundY, 11, groundY, TILE.ICE);
+  if (groundY + 1 < GRID_H) {
+    fillRect(tiles, 4, groundY + 1, 11, GRID_H - 1, TILE.DIRT);
+  }
+  if (rng.chance(0.45)) {
+    // Optional cracking-ice center patch
+    fillRect(tiles, 6, groundY, 7, groundY, TILE.CRATE);
+  }
+  fillGrassIsland(tiles, 12, 15, groundY);
+
+  const upperY = Math.max(3, groundY - 3);
+  fillRect(tiles, 11, upperY, 15, upperY, TILE.BRIDGE);
+
+  pushActorUnique(actors, ACTOR.FROG1, 1, groundY - 1);
+  pushActorUnique(actors, ACTOR.FROG2, 0, groundY - 1);
+  pushActorUnique(actors, ACTOR.CHILI, 2, groundY - 1);
+  const springX = rng.pick([8, 9]);
+  pushActorUnique(actors, ACTOR.SPRING, springX, groundY - 1, 1);
+  pushActorUnique(actors, ACTOR.STAR, 5, groundY - 1);
+  pushActorUnique(actors, ACTOR.STAR, 10, upperY - 1);
+  pushActorUnique(actors, ACTOR.CROWN, rng.pick([13, 14]), upperY - 1, 0);
+  addDecorOnGrass(tiles, actors, rng, [12, 14, 15], 1);
+
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.CHILI, RULE_ACTION.SPEED_BURST);
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SPRING, RULE_ACTION.BOING);
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.STAR, RULE_ACTION.SPARK_POP);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer, rng), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.BUDDY, RULE_ACTION.BOING);
+  if (tiles.includes(TILE.CRATE)) {
+    pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.CRATE, RULE_ACTION.CRUMBLE_DROP);
+  } else if (rng.chance(0.4)) {
+    pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.ICE, RULE_ACTION.SPARK_POP);
+  }
+
+  const iconId = rng.pick<IconId>([12, 13, 14, 5]);
+  const titleId = rng.pick<TitleId>([12, 13, 14, 15]);
+  return { titleId, iconId, tiles, actors, rules };
+}
+
+/** Archetype 10 (v3): Glacier Bridge — icy skating runway + toggle/2P pressure-hold Ice Bridges across canyon. */
+function buildGlacierBridgeRemix(twoPlayer: boolean, rng: RngCursor): ArchetypeOutput {
+  const tiles = new Uint8Array(TILE_COUNT);
+  const actors: ActorSpawn[] = [];
+  const rules: Rule[] = [];
+
+  fillGrassIsland(tiles, 0, 2, 8);
+  fillRect(tiles, 3, 8, 6, 8, TILE.ICE);
+  fillRect(tiles, 3, 9, 6, 9, TILE.DIRT);
+  fillGrassIsland(tiles, 13, 15, 6);
+
+  const usePressureHold = twoPlayer && rng.chance(0.65);
+  pushActorUnique(actors, ACTOR.FROG1, 1, 7);
+  pushActorUnique(actors, ACTOR.FROG2, 2, 7);
+
+  if (usePressureHold) {
+    // 2P Pressure-Hold relay across frozen canyon drawbridges
+    pushActorUnique(actors, ACTOR.SWITCH, 4, 7, 1);
+    pushActorUnique(actors, ACTOR.GATE, 7, 7, 12);
+    pushActorUnique(actors, ACTOR.GATE, 10, 6, 12);
+    pushActorUnique(actors, ACTOR.SWITCH, 13, 5, 1);
+    pushActorUnique(actors, ACTOR.STAR, 8, 5);
+    pushActorUnique(actors, ACTOR.STAR, 11, 4);
+    pushActorUnique(actors, ACTOR.CROWN, 14, 5, 0);
+  } else {
+    // Skating critter + upper switch terrace freezes two Ice Bridges
+    fillRect(tiles, 2, 5, 6, 5, TILE.BRIDGE);
+    pushActorUnique(actors, ACTOR.CRITTER, 5, 7, 1);
+    pushActorUnique(actors, ACTOR.SWITCH, 4, 4, 0);
+    pushActorUnique(actors, ACTOR.GATE, 7, 6, 12);
+    pushActorUnique(actors, ACTOR.GATE, 10, 6, 12);
+    pushActorUnique(actors, ACTOR.STAR, 6, 4);
+    pushActorUnique(actors, ACTOR.STAR, 11, 5);
+    pushActorUnique(actors, ACTOR.CROWN, 14, 5, 0);
+    pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.CRITTER, RULE_ACTION.BOING);
+  }
+
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SWITCH, RULE_ACTION.FLIP_SWITCH);
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.STAR, RULE_ACTION.SPARK_POP);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer, rng), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.BUDDY, RULE_ACTION.BOING);
+
+  const iconId = rng.pick<IconId>([14, 15, 10, 8]);
+  const titleId = rng.pick<TitleId>([14, 15, 10, 11]);
+  return { titleId, iconId, tiles, actors, rules };
+}
+
 function isStageWithinInvariants(stage: StageData): boolean {
   if (stage.actors.length > LIMITS.MAX_ACTORS || stage.rules.length > LIMITS.MAX_RULES) {
     return false;
   }
 
-  const expectedVersion = needsV2Encoding(stage) ? SCHEMA_VERSION_V2 : SCHEMA_VERSION;
+  const expectedVersion = resolveWireVersion(stage);
   if (stage.version !== expectedVersion) {
     return false;
   }
@@ -852,7 +950,7 @@ function simplifyStageForBudget(stage: StageData): StageData {
     actors: trimmedActors.slice(0, LIMITS.MAX_ACTORS),
     rules: essentialRules.slice(0, LIMITS.MAX_RULES),
   };
-  next.version = needsV2Encoding(next) ? SCHEMA_VERSION_V2 : SCHEMA_VERSION;
+  next.version = resolveWireVersion(next);
   return next;
 }
 
@@ -882,7 +980,8 @@ export function remixStage(base: StageData, seed: number): StageData {
 
   const rng = createRngCursor(mixedSeed);
   const themeId = pickTheme(baseThemeId, rng);
-  const archetypeIndex = rng.int(0, 8);
+  const archetypeIndex =
+    themeId === THEME.WINTER && rng.chance(0.65) ? rng.pick([9, 10]) : rng.int(0, 10);
 
   let built: ArchetypeOutput;
   switch (archetypeIndex) {
@@ -910,8 +1009,14 @@ export function remixStage(base: StageData, seed: number): StageData {
     case 7:
       built = buildCritterBounceRemix(twoPlayer, rng);
       break;
-    default:
+    case 8:
       built = buildStarHuntRemix(twoPlayer, rng);
+      break;
+    case 9:
+      built = buildFrostSlideRemix(twoPlayer, rng);
+      break;
+    default:
+      built = buildGlacierBridgeRemix(twoPlayer, rng);
       break;
   }
 
@@ -926,7 +1031,7 @@ export function remixStage(base: StageData, seed: number): StageData {
     actors: built.actors,
     rules: built.rules,
   };
-  candidate.version = needsV2Encoding(candidate) ? SCHEMA_VERSION_V2 : SCHEMA_VERSION;
+  candidate.version = resolveWireVersion(candidate);
 
   if (isStageWithinInvariants(candidate)) {
     return candidate;
@@ -945,6 +1050,6 @@ export function remixStage(base: StageData, seed: number): StageData {
   fallback.iconId = built.iconId;
   fallback.twoPlayer = twoPlayer;
   fallback.seed = normalizedSeed;
-  fallback.version = needsV2Encoding(fallback) ? SCHEMA_VERSION_V2 : SCHEMA_VERSION;
+  fallback.version = resolveWireVersion(fallback);
   return fallback;
 }

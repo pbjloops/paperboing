@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { decodeStage, encodeStage, needsV2Encoding } from '../src/core/codec';
+import { decodeStage, encodeStage, resolveWireVersion } from '../src/core/codec';
 import { createSim, stepSim } from '../src/core/physics';
-import { STARTER_STAGES, getStarterStage } from '../src/core/presets';
+import { STARTER_STAGES, getStarterPackStage, getStarterStage } from '../src/core/presets';
 import { encodeQrMatrix } from '../src/core/qr';
 import { remixStage } from '../src/core/remix';
 import {
@@ -19,6 +19,8 @@ import {
   RULE_TRIGGERS,
   SCHEMA_VERSION,
   SCHEMA_VERSION_V2,
+  SCHEMA_VERSION_V3,
+  THEME,
   THEME_IDS,
   TILE,
   TILE_COUNT,
@@ -37,7 +39,8 @@ function isSolidSupportTile(tile: number): boolean {
     tile === TILE.CRATE ||
     tile === TILE.BRIDGE ||
     tile === TILE.MOVER_H ||
-    tile === TILE.MOVER_V
+    tile === TILE.MOVER_V ||
+    tile === TILE.ICE
   );
 }
 
@@ -86,7 +89,7 @@ function snapshotSim(state: SimState): string {
 }
 
 function assertStageInvariants(stage: StageData): void {
-  const expectedVersion = needsV2Encoding(stage) ? SCHEMA_VERSION_V2 : SCHEMA_VERSION;
+  const expectedVersion = resolveWireVersion(stage);
   expect(stage.version).toBe(expectedVersion);
   expect(THEME_IDS).toContain(stage.themeId);
   expect(Number.isInteger(stage.iconId) && stage.iconId >= 0 && stage.iconId <= 15).toBe(true);
@@ -255,6 +258,7 @@ describe('Pure-Core Surprise Remix Generator (src/core/remix.ts)', () => {
     let sawSwitchVault = false;
     let sawCritterBounce = false;
     let sawStarHunt = false;
+    let sawIceTile = false;
     let maxQrChars = 0;
 
     for (let starterIdx = 0; starterIdx < STARTER_STAGES.length; starterIdx += 1) {
@@ -276,6 +280,7 @@ describe('Pure-Core Surprise Remix Generator (src/core/remix.ts)', () => {
         if (hasSwitch && hasGate) sawSwitchVault = true;
         if (hasCritter) sawCritterBounce = true;
         if (hasAllStars && hasGate) sawStarHunt = true;
+        if (remixed.tiles.includes(TILE.ICE)) sawIceTile = true;
 
         const encoded = encodeStage(remixed);
         expect(encoded.ok).toBe(true);
@@ -312,9 +317,38 @@ describe('Pure-Core Surprise Remix Generator (src/core/remix.ts)', () => {
     expect(seenQrPayloads.size).toBe(180);
     expect(seenVersions.has(SCHEMA_VERSION)).toBe(true);
     expect(seenVersions.has(SCHEMA_VERSION_V2)).toBe(true);
+    expect(seenVersions.has(SCHEMA_VERSION_V3)).toBe(true);
     expect(sawSwitchVault).toBe(true);
     expect(sawCritterBounce).toBe(true);
     expect(sawStarHunt).toBe(true);
+    expect(sawIceTile).toBe(true);
+  });
+
+  it('retains Winter theme frequently when remixing a Winter starter and supports 2P icy glacier bridges', () => {
+    const winterBase = getStarterPackStage(12);
+    const winterCoop = getStarterPackStage(15);
+    let winterThemeHits = 0;
+    let iceHits = 0;
+    let coopIceBridgeHits = 0;
+
+    for (let i = 0; i < 40; i += 1) {
+      const seed = (i * 271 + 41) & 0xffff;
+      const r1 = remixStage(winterBase, seed);
+      assertStageInvariants(r1);
+      if (r1.themeId === THEME.WINTER) winterThemeHits += 1;
+      if (r1.tiles.includes(TILE.ICE)) iceHits += 1;
+
+      const r2 = remixStage(winterCoop, seed);
+      assertStageInvariants(r2);
+      expect(r2.twoPlayer).toBe(true);
+      if (r2.tiles.includes(TILE.ICE) && r2.actors.some((a) => a.kind === ACTOR.GATE)) {
+        coopIceBridgeHits += 1;
+      }
+    }
+
+    expect(winterThemeHits).toBeGreaterThanOrEqual(12);
+    expect(iceHits).toBeGreaterThan(0);
+    expect(coopIceBridgeHits).toBeGreaterThan(0);
   });
 
   it('passes 180-tick deterministic stepSim smoke test with 0 throws and 0 NaN across remixed stages', () => {

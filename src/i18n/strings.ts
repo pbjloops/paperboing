@@ -40,6 +40,7 @@ export type StringKey =
   | 'theme_1'
   | 'theme_2'
   | 'theme_3'
+  | 'theme_4'
   | 'starter_0'
   | 'starter_1'
   | 'starter_2'
@@ -52,6 +53,10 @@ export type StringKey =
   | 'starter_9'
   | 'starter_10'
   | 'starter_11'
+  | 'starter_12'
+  | 'starter_13'
+  | 'starter_14'
+  | 'starter_15'
   | 'subject_0'
   | 'subject_1'
   | 'trigger_0'
@@ -65,6 +70,7 @@ export type StringKey =
   | 'trigger_8'
   | 'trigger_9'
   | 'trigger_10'
+  | 'trigger_11'
   | 'action_0'
   | 'action_1'
   | 'action_2'
@@ -81,6 +87,7 @@ export type StringKey =
   | 'tile_5'
   | 'tile_6'
   | 'tile_7'
+  | 'tile_8'
   | 'actor_0'
   | 'actor_1'
   | 'actor_2'
@@ -147,6 +154,19 @@ export type StringKey =
   | 'importDeck'
   | 'deckImported'
   | 'deckImportErr'
+  | 'themeTitle'
+  | 'snowOn'
+  | 'snowOff'
+  | 'filterAll'
+  | 'filterClassic'
+  | 'filterWinter'
+  | 'winterSpecial'
+  | 'nextCard'
+  | 'sessionOnlyWarn'
+  | 'deckFullWarn'
+  | 'actorLimitWarn'
+  | 'updateReady'
+  | 'reloadNow'
   | 'cardAdj_0'
   | 'cardAdj_1'
   | 'cardAdj_2'
@@ -219,6 +239,7 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     theme_1: 'Sunset',
     theme_2: 'Starlight',
     theme_3: 'Candy',
+    theme_4: 'Winter',
     starter_0: 'Spring Crown',
     starter_1: 'Chili Dash',
     starter_2: 'Portal Buddies',
@@ -231,6 +252,10 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     starter_9: 'Critter Boing',
     starter_10: 'Star Bridge',
     starter_11: 'Hold the Bridge',
+    starter_12: 'Frost Slide',
+    starter_13: 'Cracking Lake',
+    starter_14: 'Freeze the Bridge',
+    starter_15: 'Sled Buddies',
     subject_0: 'Frog',
     subject_1: 'Both',
     trigger_0: 'Spring',
@@ -244,6 +269,7 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     trigger_8: 'Switch',
     trigger_9: 'All Stars',
     trigger_10: 'Critter',
+    trigger_11: 'Ice',
     action_0: 'Boing!',
     action_1: 'Win!',
     action_2: 'Zoom!',
@@ -260,6 +286,7 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     tile_5: 'Slide V',
     tile_6: 'Spike',
     tile_7: 'Bridge',
+    tile_8: 'Ice',
     actor_0: 'Frog 1',
     actor_1: 'Frog 2',
     actor_2: 'Spring',
@@ -326,6 +353,19 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     importDeck: 'Import',
     deckImported: 'Deck Imported!',
     deckImportErr: 'Invalid Deck File',
+    themeTitle: 'World Theme',
+    snowOn: 'Snow: On',
+    snowOff: 'Snow: Off',
+    filterAll: 'All',
+    filterClassic: 'Classic',
+    filterWinter: 'Winter',
+    winterSpecial: 'Winter Cards',
+    nextCard: 'Next',
+    sessionOnlyWarn: 'Session only (Private)',
+    deckFullWarn: 'Box full (36/36)',
+    actorLimitWarn: 'Max 16 items!',
+    updateReady: 'Update ready!',
+    reloadNow: 'Reload',
     cardAdj_0: 'Bouncy',
     cardAdj_1: 'Turbo',
     cardAdj_2: 'Magic',
@@ -397,6 +437,7 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     theme_1: 'Abendrot',
     theme_2: 'Sternennacht',
     theme_3: 'Bonbon',
+    theme_4: 'Winter',
     starter_0: 'Sprung-Krone',
     starter_1: 'Chili-Sprint',
     starter_2: 'Portal-Team',
@@ -409,6 +450,10 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     starter_9: 'Käfer-Boing',
     starter_10: 'Sternen-Brücke',
     starter_11: 'Halte die Brücke',
+    starter_12: 'Eisrutsche',
+    starter_13: 'Knack-Eis',
+    starter_14: 'Eisbrücke',
+    starter_15: 'Schlitten-Duo',
     subject_0: 'Frosch',
     subject_1: 'Beide',
     trigger_0: 'Feder',
@@ -422,6 +467,7 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     trigger_8: 'Schalter',
     trigger_9: 'Alle Sterne',
     trigger_10: 'Käfer',
+    trigger_11: 'Eis',
     action_0: 'Boing!',
     action_1: 'Sieg!',
     action_2: 'Turbo!',
@@ -438,6 +484,7 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     tile_5: 'Lift ↕',
     tile_6: 'Zacken',
     tile_7: 'Brücke',
+    tile_8: 'Eis',
     actor_0: 'Frosch 1',
     actor_1: 'Frosch 2',
     actor_2: 'Feder',
@@ -504,6 +551,19 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     importDeck: 'Import',
     deckImported: 'Deck geladen!',
     deckImportErr: 'Ungültige Datei',
+    themeTitle: 'Welt-Thema',
+    snowOn: 'Schnee: An',
+    snowOff: 'Schnee: Aus',
+    filterAll: 'Alle',
+    filterClassic: 'Klassik',
+    filterWinter: 'Winter',
+    winterSpecial: 'Winter-Karten',
+    nextCard: 'Weiter',
+    sessionOnlyWarn: 'Nur Sitzung (Privat)',
+    deckFullWarn: 'Box voll (36/36)',
+    actorLimitWarn: 'Max. 16 Teile!',
+    updateReady: 'Update bereit!',
+    reloadNow: 'Neu laden',
     cardAdj_0: 'Hüpf',
     cardAdj_1: 'Turbo',
     cardAdj_2: 'Zauber',
@@ -547,7 +607,7 @@ export function t(lang: Lang, key: StringKey): string {
 export function formatCardTitle(lang: Lang, iconId: IconId, titleId: TitleId): string {
   const ic = (iconId | 0) & 15;
   const ti = (titleId | 0) & 15;
-  if (ic === ti && ti < 12) {
+  if (ic === ti && ti < 16) {
     return t(lang, `starter_${ti}` as StringKey);
   }
   const adj = t(lang, `cardAdj_${ti}` as StringKey);

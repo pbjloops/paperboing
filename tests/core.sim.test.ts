@@ -10,6 +10,7 @@ import {
   RULE_TRIGGER,
   SCHEMA_VERSION,
   SCHEMA_VERSION_V2,
+  SCHEMA_VERSION_V3,
   THEME,
   TILE,
   TILE_COUNT,
@@ -1720,5 +1721,126 @@ describe('adversarial fuzz gate (240 stages x 300 ticks, full v1+v2 enums)', () 
       }
       assertStateFiniteAndBounded(sim);
     }
+  });
+});
+
+describe('Winter Special v2.1: TILE.ICE Physics, Skating Critters & RULE_TRIGGER.ICE', () => {
+  function makeFlatRunwayStage(floorTile: number, extraRules: StageData['rules'] = []): StageData {
+    const tiles = new Uint8Array(TILE_COUNT);
+    for (let gx = 0; gx < GRID_W; gx += 1) {
+      tiles[tileIndex(gx, 8)] = floorTile;
+      tiles[tileIndex(gx, 9)] = TILE.DIRT;
+    }
+    return {
+      version: SCHEMA_VERSION_V3,
+      themeId: THEME.WINTER,
+      iconId: 12,
+      titleId: 12,
+      twoPlayer: false,
+      seed: 1313,
+      tiles,
+      actors: [{ kind: ACTOR.FROG1, gx: 1, gy: 7, param: 0 }],
+      rules: extraRules,
+    };
+  }
+
+  it('gives TILE.ICE smooth low-friction glide compared to snappy GRASS braking, and emits skate SFX', () => {
+    const grassStage = makeFlatRunwayStage(TILE.GRASS);
+    const iceStage = makeFlatRunwayStage(TILE.ICE);
+    const grassSim = createSim(grassStage);
+    const iceSim = createSim(iceStage);
+
+    // Accelerate right for 30 ticks
+    for (let t = 0; t < 30; t += 1) {
+      stepSim(grassSim, grassStage, { p1: INPUT.RIGHT, p2: 0 });
+      stepSim(iceSim, iceStage, { p1: INPUT.RIGHT, p2: 0 });
+    }
+    const grassXAtRelease = grassSim.players[0]!.x;
+    const iceXAtRelease = iceSim.players[0]!.x;
+
+    // Release input and coast for 30 ticks
+    let sawSkate = false;
+    for (let t = 0; t < 30; t += 1) {
+      stepSim(grassSim, grassStage, { p1: 0, p2: 0 });
+      stepSim(iceSim, iceStage, { p1: 0, p2: 0 });
+      if (iceSim.events.some((e) => e.type === 'sfx' && e.sound === 'skate')) {
+        sawSkate = true;
+      }
+    }
+
+    const grassSlideDist = grassSim.players[0]!.x - grassXAtRelease;
+    const iceSlideDist = iceSim.players[0]!.x - iceXAtRelease;
+    expect(iceSlideDist).toBeGreaterThan(grassSlideDist * 2.5);
+    expect(iceSlideDist).toBeGreaterThan(1.0);
+    expect(sawSkate).toBe(true);
+  });
+
+  it('boosts patrolling Critter speed by ~1.5x when walking on TILE.ICE', () => {
+    const grassStage = makeFlatRunwayStage(TILE.GRASS);
+    grassStage.actors.push({ kind: ACTOR.CRITTER, gx: 4, gy: 7, param: 0 });
+    const iceStage = makeFlatRunwayStage(TILE.ICE);
+    iceStage.actors.push({ kind: ACTOR.CRITTER, gx: 4, gy: 7, param: 0 });
+
+    const grassSim = createSim(grassStage);
+    const iceSim = createSim(iceStage);
+
+    for (let t = 0; t < 60; t += 1) {
+      stepSim(grassSim, grassStage, { p1: 0, p2: 0 });
+      stepSim(iceSim, iceStage, { p1: 0, p2: 0 });
+    }
+
+    const grassCritter = grassSim.entities.find((e) => e.kind === ACTOR.CRITTER)!;
+    const iceCritter = iceSim.entities.find((e) => e.kind === ACTOR.CRITTER)!;
+    const grassDx = grassCritter.x - 4;
+    const iceDx = iceCritter.x - 4;
+
+    expect(iceDx).toBeGreaterThan(grassDx * 1.4);
+    expect(iceDx).toBeLessThan(grassDx * 1.6);
+  });
+
+  it('fires RULE_TRIGGER.ICE (11) cleanly with SPEED_BURST, BOING, and SPARK_POP (bounded by cooldown)', () => {
+    const stage = makeFlatRunwayStage(TILE.ICE, [
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.ICE,
+        action: RULE_ACTION.SPEED_BURST,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.ICE,
+        action: RULE_ACTION.BOING,
+        enabled: true,
+      },
+      {
+        subject: RULE_SUBJECT.FROG,
+        trigger: RULE_TRIGGER.ICE,
+        action: RULE_ACTION.SPARK_POP,
+        enabled: true,
+      },
+    ]);
+
+    const sim = createSim(stage);
+    let firedRules = 0;
+    let sawSpeed = false;
+    let sawBoing = false;
+    let sawSpark = false;
+
+    for (let t = 0; t < 20; t += 1) {
+      stepSim(sim, stage, { p1: INPUT.RIGHT, p2: 0 });
+      for (const ev of sim.events) {
+        if (ev.type === 'ruleFired') firedRules += 1;
+        if (ev.type === 'sfx' && ev.sound === 'speed') sawSpeed = true;
+        if (ev.type === 'sfx' && ev.sound === 'boing') sawBoing = true;
+        if (ev.type === 'sfx' && ev.sound === 'spark') sawSpark = true;
+      }
+    }
+
+    expect(firedRules).toBeGreaterThanOrEqual(3);
+    expect(sawSpeed).toBe(true);
+    expect(sawBoing).toBe(true);
+    expect(sawSpark).toBe(true);
+    expect(sim.players[0]!.speedTicks).toBeGreaterThan(0);
+    expect(sim.players[0]!.vy).toBeLessThan(0);
   });
 });

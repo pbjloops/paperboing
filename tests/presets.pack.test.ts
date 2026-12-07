@@ -8,6 +8,7 @@ import {
   RULE_TRIGGER,
   SCHEMA_VERSION,
   SCHEMA_VERSION_V2,
+  SCHEMA_VERSION_V3,
   THEME,
   TILE,
   TILE_COUNT,
@@ -158,10 +159,10 @@ function createMockAudio(opts?: { minimal?: boolean }) {
   };
 }
 
-describe('12-Level Starter Pack invariants & QR budgets', () => {
+describe('16-Level Starter Pack (12 Classic + 4 Winter) invariants & QR budgets', () => {
   it('keeps STARTER_STAGES length 3 and byte-identical to STARTER_PACK[0..2]', () => {
     expect(STARTER_STAGES.length).toBe(3);
-    expect(STARTER_PACK.length).toBe(12);
+    expect(STARTER_PACK.length).toBe(16);
 
     for (let i = 0; i < 3; i += 1) {
       const sLegacy = getStarterStage(i);
@@ -179,8 +180,8 @@ describe('12-Level Starter Pack invariants & QR budgets', () => {
     }
 
     // Safe modulo wrap & mutation isolation
-    expect(getStarterPackStage(-1).titleId).toBe(11);
-    expect(getStarterPackStage(12).titleId).toBe(0);
+    expect(getStarterPackStage(-1).titleId).toBe(15);
+    expect(getStarterPackStage(16).titleId).toBe(0);
     expect(getStarterPackStage(NaN).titleId).toBe(0);
 
     const cloned = getStarterPackStage(8);
@@ -188,11 +189,13 @@ describe('12-Level Starter Pack invariants & QR budgets', () => {
     expect(STARTER_PACK[8]?.tiles[0]).toBe(TILE.EMPTY);
   });
 
-  it('validates metadata, QR V<=7-M & Camera Link V<=8-M round-trip, safe spawns, gate footprints, and 600-tick stability for all 12 stages', () => {
+  it('validates metadata, QR V<=7-M & Camera Link V<=8-M round-trip, safe spawns, gate footprints, and 600-tick stability for all 16 stages', () => {
     const sampleBase = 'https://paperboing.example/play/';
     for (let i = 0; i < STARTER_PACK.length; i += 1) {
       const stage = getStarterPackStage(i);
-      expect(stage.version).toBe(i < 8 ? SCHEMA_VERSION : SCHEMA_VERSION_V2);
+      expect(stage.version).toBe(
+        i < 8 ? SCHEMA_VERSION : i < 12 ? SCHEMA_VERSION_V2 : SCHEMA_VERSION_V3,
+      );
       expect(stage.titleId).toBe(i);
       expect(stage.iconId).toBe(i);
       expect(stage.tiles.length).toBe(TILE_COUNT);
@@ -356,7 +359,10 @@ describe('Deterministic playthrough proofs for all 5 new levels (STARTER_PACK[3.
     expect(sawSpeed).toBe(true);
     expect(sawCrumble).toBe(true);
     expect(sawBoing).toBe(true);
-    expect(sim.status).toBe('won');
+    expect(
+      sim.status,
+      `Cracking Lake ended at x=${sim.players[0]!.x.toFixed(2)}, y=${sim.players[0]!.y.toFixed(2)}, respawn=${sim.players[0]!.respawnTicks}`,
+    ).toBe('won');
     expect(winTick).toBeGreaterThan(0);
     expect(winTick).toBeLessThanOrEqual(360);
   });
@@ -707,6 +713,240 @@ describe('Deterministic playthrough proofs for v2.0 levels (STARTER_PACK[8..11],
     }
 
     expect(stayedLatchedAfterStepOff).toBe(true);
+    expect(sim1p.status).toBe('won');
+    expect(win1pTick).toBeGreaterThan(0);
+    expect(win1pTick).toBeLessThanOrEqual(360);
+  });
+});
+
+describe('Deterministic playthrough proofs for Winter Special v2.1 levels (STARTER_PACK[12..15], #13..#16)', () => {
+  it('Index 12 (#13 "Frost Slide"): chili glide over ice pond + right-arc spring reaches Crown within <= 360 ticks', () => {
+    const stage = getStarterPackStage(12);
+    expect(stage.version).toBe(SCHEMA_VERSION_V3);
+    expect(stage.themeId).toBe(THEME.WINTER);
+    expect(stage.twoPlayer).toBe(false);
+    expect(stage.tiles.includes(TILE.ICE)).toBe(true);
+
+    const sim = createSim(stage);
+    let sawSpeed = false;
+    let sawBoing = false;
+    let sawSkate = false;
+    let winTick = -1;
+
+    for (let t = 0; t < 360; t += 1) {
+      const p1 = sim.players[0]!;
+      const mask = p1.x > 14.3 ? INPUT.LEFT : INPUT.RIGHT;
+      stepSim(sim, stage, { p1: mask, p2: 0 });
+      for (const ev of sim.events) {
+        if (ev.type === 'sfx' && ev.sound === 'speed') sawSpeed = true;
+        if (ev.type === 'sfx' && ev.sound === 'boing') sawBoing = true;
+        if (ev.type === 'sfx' && ev.sound === 'skate') sawSkate = true;
+      }
+      if (sim.status === 'won') {
+        winTick = sim.tick;
+        break;
+      }
+    }
+
+    expect(sawSpeed).toBe(true);
+    expect(sawBoing).toBe(true);
+    expect(sawSkate).toBe(true);
+    expect(sim.status).toBe('won');
+    expect(winTick).toBeGreaterThan(0);
+    expect(winTick).toBeLessThanOrEqual(360);
+  });
+
+  it('Index 13 (#14 "Cracking Lake"): chili sprint across cracking thin ice & icy spring reaches Crown within <= 360 ticks', () => {
+    const stage = getStarterPackStage(13);
+    expect(stage.version).toBe(SCHEMA_VERSION_V3);
+    expect(stage.themeId).toBe(THEME.WINTER);
+    expect(stage.twoPlayer).toBe(false);
+    expect(stage.tiles.includes(TILE.ICE)).toBe(true);
+    expect(stage.tiles.includes(TILE.CRATE)).toBe(true);
+
+    const sim = createSim(stage);
+    let sawSpeed = false;
+    let sawCrumble = false;
+    let sawBoing = false;
+    let winTick = -1;
+
+    for (let t = 0; t < 360; t += 1) {
+      const p1 = sim.players[0]!;
+      let mask: number = p1.x > 14.3 ? INPUT.LEFT : INPUT.RIGHT;
+      // Full jump up from y=7 ice onto y=6 finish snowbank at x=12 (hold JUMP while ascending)
+      if (
+        (p1.grounded && p1.x >= 10.2 && p1.x <= 11.9 && p1.y >= 5.5) ||
+        (!p1.grounded && p1.vy < 0 && p1.x >= 10.2 && p1.x <= 12.2)
+      ) {
+        mask |= INPUT.JUMP;
+      }
+      stepSim(sim, stage, { p1: mask, p2: 0 });
+      for (const ev of sim.events) {
+        if (ev.type === 'sfx' && ev.sound === 'speed') sawSpeed = true;
+        if (ev.type === 'sfx' && ev.sound === 'crumble') sawCrumble = true;
+        if (ev.type === 'sfx' && ev.sound === 'boing') sawBoing = true;
+      }
+      if (sim.status === 'won') {
+        winTick = sim.tick;
+        break;
+      }
+    }
+
+    expect(sawSpeed).toBe(true);
+    expect(sawCrumble).toBe(true);
+    expect(sawBoing).toBe(true);
+    expect(
+      sim.status,
+      `Cracking Lake ended at x=${sim.players[0]!.x.toFixed(2)}, y=${sim.players[0]!.y.toFixed(2)}, respawn=${sim.players[0]!.respawnTicks}`,
+    ).toBe('won');
+    expect(winTick).toBeGreaterThan(0);
+    expect(winTick).toBeLessThanOrEqual(360);
+  });
+
+  it('Index 14 (#15 "Freeze the Bridge"): bounces off skating Critter -> flips Switch -> freezes Ice Bridges -> collects all Stars -> wins within <= 360 ticks', () => {
+    const stage = getStarterPackStage(14);
+    expect(stage.version).toBe(SCHEMA_VERSION_V3);
+    expect(stage.themeId).toBe(THEME.WINTER);
+    expect(stage.twoPlayer).toBe(false);
+    expect(stage.tiles.includes(TILE.ICE)).toBe(true);
+
+    const sim = createSim(stage);
+    let sawCritterBoop = false;
+    let sawSwitchClick = false;
+    let winTick = -1;
+
+    for (let t = 0; t < 360; t += 1) {
+      const p1 = sim.players[0]!;
+      const critter = sim.entities.find((e) => e.kind === ACTOR.CRITTER)!;
+      let mask = 0;
+
+      if (!sim.switchOn) {
+        if (p1.y <= 4.3 && p1.grounded) {
+          // On Switch terrace y=5 -> walk toward Switch at (4,4)
+          mask = p1.x < 3.9 ? INPUT.RIGHT : p1.x > 4.2 ? INPUT.LEFT : 0;
+        } else if (p1.y < 5.2 && p1.vy < 0) {
+          // Rising from critter boing -> steer onto Switch terrace x:2..6
+          mask = p1.x < 4.0 ? INPUT.RIGHT : p1.x > 4.6 ? INPUT.LEFT : 0;
+        } else {
+          // Intercept skating Critter on ice rink x:3..7
+          mask = p1.x < critter.x - 0.15 ? INPUT.RIGHT : p1.x > critter.x + 0.15 ? INPUT.LEFT : 0;
+        }
+      } else {
+        // Ice bridges frozen at (7..8,6) & (10..12,5): run right, grab Star (6,4), hop onto (10..12,5) for Star (11,4) and Crown (14,4)
+        mask = INPUT.RIGHT;
+        if (
+          (p1.grounded && p1.x >= 7.8 && p1.x <= 9.2) ||
+          (!p1.grounded && p1.vy < 0 && p1.x >= 7.8 && p1.x <= 10.6)
+        ) {
+          mask |= INPUT.JUMP;
+        }
+      }
+
+      stepSim(sim, stage, { p1: mask, p2: 0 });
+      for (const ev of sim.events) {
+        if (ev.type === 'sfx' && ev.sound === 'critterBoop') sawCritterBoop = true;
+        if (ev.type === 'sfx' && ev.sound === 'switchClick') sawSwitchClick = true;
+      }
+      if (sim.status === 'won') {
+        winTick = sim.tick;
+        break;
+      }
+    }
+
+    expect(sawCritterBoop).toBe(true);
+    expect(sawSwitchClick).toBe(true);
+    expect(sim.switchOn).toBe(true);
+    expect(sim.coinsCollected).toBe(2);
+    expect(sim.status).toBe('won');
+    expect(winTick).toBeGreaterThan(0);
+    expect(winTick).toBeLessThanOrEqual(360);
+  });
+
+  it('Index 15 (#16 "Sled Buddies"): deterministically winnable in BOTH 2P co-op relay (BOTH_FROGS Crown) AND 1P solo auto-latch within <= 360 ticks', () => {
+    const stage2p = getStarterPackStage(15);
+    expect(stage2p.version).toBe(SCHEMA_VERSION_V3);
+    expect(stage2p.themeId).toBe(THEME.WINTER);
+    expect(stage2p.twoPlayer).toBe(true);
+    expect(stage2p.tiles.includes(TILE.ICE)).toBe(true);
+
+    // 1. 2P Co-op relay: P2 holds lower pressure plate (9,7) while P1 takes Portal A (14,7) -> Portal B (2,3) -> crosses Ice Bridge (6..8,4) -> holds upper plate (10,3), then P2 teleports & joins P1 at Crown (13,3)!
+    const sim2p = createSim(stage2p);
+    expect(sim2p.players.length).toBe(2);
+    let sawTeleport = false;
+    let win2pTick = -1;
+
+    for (let t = 0; t < 360; t += 1) {
+      const p1 = sim2p.players[0]!;
+      const p2 = sim2p.players[1]!;
+
+      const p1OnUpper = p1.y <= 3.6;
+      const p1OnUpperPlate = p1OnUpper && p1.x >= 9.6 && p1.x <= 10.6;
+      const p2OnUpper = p2.y <= 3.6;
+      const p2CrossedBridge = p2OnUpper && p2.x >= 9.2;
+
+      let p1Mask = 0;
+      if (!p1OnUpper) {
+        // Sprint right to Portal A at (14,7)
+        p1Mask = INPUT.RIGHT;
+      } else if (!p2CrossedBridge) {
+        // Wait for lower plate to freeze Ice Bridge, cross to upper plate (10,3), and hold it for P2!
+        if (p1.x < 5.0 && !sim2p.switchOn) {
+          p1Mask = p1.x < 3.6 ? INPUT.RIGHT : p1.x > 4.2 ? INPUT.LEFT : 0;
+        } else if (p1.x < 9.95) {
+          p1Mask = INPUT.RIGHT;
+        } else if (p1.x > 10.2) {
+          p1Mask = INPUT.LEFT;
+        }
+      } else {
+        // Both frogs on right glacier -> go to Crown (13,3)
+        p1Mask = p1.x < 12.9 ? INPUT.RIGHT : p1.x > 13.2 ? INPUT.LEFT : 0;
+      }
+
+      let p2Mask = 0;
+      if (!p2OnUpper) {
+        if (!p1OnUpperPlate) {
+          // Hold lower pressure plate (9,7) until P1 reaches upper plate (10,3)
+          p2Mask = p2.x < 8.85 ? INPUT.RIGHT : p2.x > 9.15 ? INPUT.LEFT : 0;
+        } else {
+          // P1 is holding upper plate -> P2 sprints right to Portal A (14,7)!
+          p2Mask = INPUT.RIGHT;
+        }
+      } else {
+        // P2 is on upper glacier -> cross Ice Bridge and join P1 at Crown (13,3)!
+        p2Mask = p2.x < 12.9 ? INPUT.RIGHT : p2.x > 13.2 ? INPUT.LEFT : 0;
+      }
+
+      stepSim(sim2p, stage2p, { p1: p1Mask, p2: p2Mask });
+      if (sim2p.events.some((e) => e.type === 'sfx' && e.sound === 'teleport')) sawTeleport = true;
+      if (sim2p.status === 'won') {
+        win2pTick = sim2p.tick;
+        break;
+      }
+    }
+
+    expect(sawTeleport).toBe(true);
+    expect(sim2p.status).toBe('won');
+    expect(win2pTick).toBeGreaterThan(0);
+    expect(win2pTick).toBeLessThanOrEqual(360);
+
+    // 2. 1P Solo playthrough: P1 steps on lower plate (9,7) -> auto-latches Ice Bridge -> Portal A -> crosses Ice Bridge -> Crown (13,3)!
+    const stage1p = cloneStage(stage2p);
+    stage1p.twoPlayer = false;
+    const sim1p = createSim(stage1p);
+    expect(sim1p.players.length).toBe(1);
+    let saw1pSwitchOn = false;
+    let win1pTick = -1;
+
+    for (let t = 0; t < 360; t += 1) {
+      stepSim(sim1p, stage1p, { p1: INPUT.RIGHT, p2: 0 });
+      if (sim1p.switchOn) saw1pSwitchOn = true;
+      if (sim1p.status === 'won') {
+        win1pTick = sim1p.tick;
+        break;
+      }
+    }
+
+    expect(saw1pSwitchOn).toBe(true);
     expect(sim1p.status).toBe('won');
     expect(win1pTick).toBeGreaterThan(0);
     expect(win1pTick).toBeLessThanOrEqual(360);

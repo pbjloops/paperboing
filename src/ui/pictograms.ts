@@ -53,7 +53,8 @@ export type UiIconName =
   | 'palette'
   | 'scale100'
   | 'touchHand'
-  | 'keyboard';
+  | 'keyboard'
+  | 'snowflake';
 
 function svg(body: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
@@ -449,6 +450,15 @@ const SUBJECT_SVGS: Record<RuleSubject, string> = {
   1: SVG_BOTH_FROGS,
 };
 
+const SVG_ICE = svg(`
+  <path d="M11.5 11.5H36.5C38.5 11.5 40 13 40 15V31.5C40 33.5 38.5 35 36.5 35H11.5C9.5 35 8 33.5 8 31.5V15C8 13 9.5 11.5 11.5 11.5Z" fill="#7AD7F7" stroke="#1E5F8A" stroke-width="2.5"/>
+  <rect x="10.2" y="13.5" width="27.6" height="5.5" rx="2" fill="#C7F2FF"/>
+  <rect x="10.2" y="29" width="27.6" height="4" rx="1.6" fill="#4FB5E0"/>
+  <path d="M13 24.5L21 16.5M18.5 31L31.5 18M28.5 31.5L35.5 24.5" stroke="#FFFFFF" stroke-width="2.6"/>
+  <path d="M13.5 35L16 40.5L18.5 35M21.5 35L24.5 42L27.5 35M30.5 35L33 40L35.5 35" fill="#B8EEFF" stroke="#1E5F8A" stroke-width="2.1"/>
+  <path d="M13 7.5C18.5 5 28 5 34.5 7.5M31.5 5.2L35.5 7.8L31 9.6" stroke="#3FA9F5" stroke-width="2.3"/>
+`);
+
 const TRIGGER_SVGS: Record<RuleTrigger, string> = {
   0: SVG_SPRING,
   1: SVG_CROWN,
@@ -461,6 +471,7 @@ const TRIGGER_SVGS: Record<RuleTrigger, string> = {
   8: SVG_SWITCH_TOGGLE,
   9: SVG_ALL_STARS,
   10: SVG_CRITTER_GENTLE,
+  11: SVG_ICE,
 };
 
 const ACTION_SVGS: Record<RuleAction, string> = {
@@ -574,21 +585,21 @@ const TILE_STAMP_SVGS: Record<TileId, string> = {
   // 3: CRATE
   3: SVG_CRATE,
 
-  // 4: MOVER_H
+  // 4: MOVER_H (matched to canvas tangerine #FF9F43 so glacial-cyan ICE stands out unmistakably)
   4: svg(`
-    <circle cx="9.5" cy="24" r="2" fill="#8AB4D8"/>
-    <circle cx="38.5" cy="24" r="2" fill="#8AB4D8"/>
-    <rect x="8.5" y="15" width="31" height="18" rx="7" fill="#3FA9F5" stroke="#1E5585" stroke-width="2.5"/>
-    <path d="M14 18.5H34" stroke="#8ED4FF" stroke-width="2.2"/>
+    <circle cx="9.5" cy="24" r="2" fill="#E6A96E"/>
+    <circle cx="38.5" cy="24" r="2" fill="#E6A96E"/>
+    <rect x="8.5" y="15" width="31" height="18" rx="7" fill="#FF9F43" stroke="#9C4D0B" stroke-width="2.5"/>
+    <path d="M14 18.5H34" stroke="#FFD39B" stroke-width="2.2"/>
     <path d="M17.5 24H30.5M20.5 20.8L17 24L20.5 27.2M27.5 20.8L31 24L27.5 27.2" stroke="#FFFFFF" stroke-width="2.6"/>
   `),
 
-  // 5: MOVER_V
+  // 5: MOVER_V (matched to canvas tangerine #FF9F43)
   5: svg(`
-    <circle cx="24" cy="8.5" r="2" fill="#A794E0"/>
-    <circle cx="24" cy="39.5" r="2" fill="#A794E0"/>
-    <rect x="12" y="11.5" width="24" height="25" rx="7" fill="#8565E8" stroke="#452D8C" stroke-width="2.5"/>
-    <path d="M16 15.2H32" stroke="#B9A4FF" stroke-width="2.2"/>
+    <circle cx="24" cy="8.5" r="2" fill="#E6A96E"/>
+    <circle cx="24" cy="39.5" r="2" fill="#E6A96E"/>
+    <rect x="12" y="11.5" width="24" height="25" rx="7" fill="#FF9F43" stroke="#9C4D0B" stroke-width="2.5"/>
+    <path d="M16 15.2H32" stroke="#FFD39B" stroke-width="2.2"/>
     <path d="M24 17.8V30.8M20.8 20.8L24 17.4L27.2 20.8M20.8 27.8L24 31.2L27.2 27.8" stroke="#FFFFFF" stroke-width="2.6"/>
   `),
 
@@ -602,6 +613,9 @@ const TILE_STAMP_SVGS: Record<TileId, string> = {
     <path d="M18 18.5V28.5M30 18.5V28.5" stroke="#6E3F19" stroke-width="2.3"/>
     <path d="M10.5 21.2H15M21 21.2H27M33 21.2H37.5" stroke="#F6D19E" stroke-width="2"/>
   `),
+
+  // 8: ICE (faceted glacial crystal block with diagonal glass-sheen slashes, icicle teeth & skid arc)
+  8: SVG_ICE,
 };
 
 const ACTOR_STAMP_SVGS: Record<ActorKind, string> = {
@@ -984,6 +998,15 @@ const UI_ICON_SVGS: Record<UiIconName, string> = {
     <path d="M12.5 20H15.5M19.5 20H22.5M26.5 20H29.5M33.5 20H35.5" stroke="currentColor" stroke-width="3"/>
     <path d="M12.5 25H15.5M19.5 25H22.5M26.5 25H29.5M33.5 25H35.5" stroke="currentColor" stroke-width="3"/>
     <path d="M16 30H32" stroke="currentColor" stroke-width="3"/>
+  `),
+
+  // Crisp 6-point vector snowflake for Winter theme, Snow toggle, filter pill & print corners
+  snowflake: svg(`
+    <path d="M24 6V42M8.4 15L39.6 33M39.6 15L8.4 33" stroke="currentColor" stroke-width="3.2"/>
+    <path d="M19.5 11.5L24 15.5L28.5 11.5M19.5 36.5L24 32.5L28.5 36.5" stroke="currentColor" stroke-width="2.8"/>
+    <path d="M11 21L16.2 19.5L14.5 14.5M37 27L31.8 28.5L33.5 33.5" stroke="currentColor" stroke-width="2.8"/>
+    <path d="M33.5 14.5L31.8 19.5L37 21M14.5 33.5L16.2 28.5L11 27" stroke="currentColor" stroke-width="2.8"/>
+    <circle cx="24" cy="24" r="3" fill="currentColor"/>
   `),
 };
 

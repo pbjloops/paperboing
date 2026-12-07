@@ -42,9 +42,10 @@ A quick, parent- and teacher-friendly guide to putting **PaperBoing** online for
 ## 2. Home-Inkjet A4 Printing, Cutting & Folding Guide
 
 ### Printer Dialog Checklist (Read Before Printing!)
-- [x] **Paper Size:** `A4` (`210mm × 297mm`)
+- [x] **Paper Size:** `A4` (`210mm × 297mm`) *(On US Letter `8.5" × 11"`, **4× A4 Fold** still fits comfortably at `100%` scale!)*
 - [x] **Scale:** **`100%` / `Actual Size`** *(NEVER select "Fit to Page" or "Shrink to Fit", which shrinks the `46mm × 46mm` QR plate and cards)*
 - [x] **Quality:** `Normal` or `High` (avoid Draft/Eco mode so `#000000` QR squares stay solid black)
+- [x] **Color vs. Crayon B&W:** Use the **Crayon (B&W)** toggle in the QR Print screen to save color ink and let kids color their own trading cards (including Winter Frost Cards with crisp corner snowflakes)!
 - [x] **Paper Type:**
   - **Matte cardstock (`160–220 gsm`)**: best feel for **1× Card** and **9× A4 Duplex Deck**.
   - **Standard office paper (`80–100 gsm`)**: works great for **4× A4 Fold** because folding doubles the card thickness!
@@ -61,12 +62,17 @@ Open **QR → Print** (or select multiple cards in **Card Box / Starter Pack →
 
 ### `Pure Offline` vs `Camera Link` QR Mode
 - **`Pure Offline` (Default — Recommended for Print):**
-  - Encodes `PB1:...` in compact QR Alphanumeric mode (`ECC M`).
+  - Encodes `PB1:...` in compact QR Alphanumeric mode (`ECC M`) using PaperBoing's Smart Wire v1/v2/v3 format (classic v1/v2 cards remain 100% byte-identical; Winter/Ice stages automatically use compact 4-bit RLE v3, keeping all 4 Winter starters at `<= 120` chars).
   - Produces the **largest, sharpest QR squares** on a `46mm × 46mm` plate (`<= 160` chars for built-in cards) so home inkjets print reliably even on plain paper.
   - Scans inside PaperBoing via **QR → Scan** (`Camera Scan` or `Upload Photo`) in **100% Airplane Mode forever**, with zero dependence on any website URL.
 - **`Camera Link` (Optional on HTTPS):**
   - Encodes `https://<your-site>/#PB1:...` so anyone can point the **standard iPhone/iPad Camera app** at the card and jump straight into the game.
   - Uses denser QR Byte mode; if a custom level is too large for a crisp inkjet print, PaperBoing warns you (`Dense — Offline sharper`) or locks to `Pure Offline` automatically so the QR never becomes unreadable.
+
+### Classroom & Family Tools (v2.1)
+- **Deck Export / Import (`.pbdeck.json`):** Back up or share up to 36 saved cards across classroom iPads via **Card Box → Export / Import** — 100% offline, zero accounts.
+- **Play-Lock Mode:** Long-press **Play** (or toggle in the Help sheet) to hide Edit controls so younger players can play cards without accidentally erasing tiles.
+- **Winter Theme & Snow Toggle:** Tap the **Theme** icon to switch between `Meadow`, `Sunset`, `Starlight`, `Candy`, and `Winter`, plus toggle local snowfall `On / Off`. All 4 evergreen Winter starter cards live in **Card Box → Starter Pack → ❄ Winter**.
 
 ---
 

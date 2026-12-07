@@ -11,8 +11,13 @@
  */
 
 import { createSim } from '../core/physics';
-import { STARTER_PACK, getStarterPackStage } from '../core/presets';
-import type { Lang, StageData } from '../core/types';
+import {
+  CLASSIC_STARTER_COUNT,
+  STARTER_PACK,
+  WINTER_STARTER_START_INDEX,
+  getStarterPackStage,
+} from '../core/presets';
+import { THEME, type Lang, type StageData } from '../core/types';
 import { toySynth } from '../audio/synth';
 import { formatCardTitle, t } from '../i18n/strings';
 import {
@@ -31,9 +36,10 @@ import {
 import type { StageRenderer } from './renderer';
 
 export type CardBoxTab = 'saved' | 'starters';
+export type StarterFilter = 'all' | 'classic' | 'winter';
 
 export interface CardBoxModalCallbacks {
-  onLoadStage: (stage: StageData) => void;
+  onLoadStage: (stage: StageData, starterIndex?: number) => void;
   onPrintDeck: (stages: StageData[]) => void;
   onPrintSingle: (stage: StageData) => void;
   onDeckChanged: () => void;
@@ -49,6 +55,7 @@ export class CardBoxModal {
   private currentStage: StageData | null = null;
   private lang: Lang = 'en';
   private activeTab: CardBoxTab = 'saved';
+  private starterFilter: StarterFilter = 'all';
   private selectedSavedIds = new Set<string>();
   private selectedStarterIds = new Set<number>();
   private justSaved = false;
@@ -185,6 +192,16 @@ export class CardBoxModal {
     }
   }
 
+  private getVisibleStarterIndices(): number[] {
+    const indices: number[] = [];
+    for (let i = 0; i < STARTER_PACK.length; i++) {
+      if (this.starterFilter === 'classic' && i >= CLASSIC_STARTER_COUNT) continue;
+      if (this.starterFilter === 'winter' && i < WINTER_STARTER_START_INDEX) continue;
+      indices.push(i);
+    }
+    return indices;
+  }
+
   private renderModal(): void {
     if (this.backdropEl) {
       this.backdropEl.remove();
@@ -295,10 +312,11 @@ export class CardBoxModal {
     const selGroup = document.createElement('div');
     selGroup.className = 'cardbox-sel-group';
 
-    const totalItems = savedActive ? cards.length : STARTER_PACK.length;
+    const visibleStarterIndices = this.getVisibleStarterIndices();
+    const totalItems = savedActive ? cards.length : visibleStarterIndices.length;
     const activeSelCount = savedActive
       ? this.selectedSavedIds.size
-      : this.selectedStarterIds.size;
+      : visibleStarterIndices.filter((idx) => this.selectedStarterIds.has(idx)).length;
 
     const selCount = document.createElement('span');
     selCount.className = 'cardbox-sel-count';
@@ -323,10 +341,12 @@ export class CardBoxModal {
         }
       } else {
         if (allSelected) {
-          this.selectedStarterIds.clear();
+          for (const idx of visibleStarterIndices) {
+            this.selectedStarterIds.delete(idx);
+          }
         } else {
-          for (let i = 0; i < STARTER_PACK.length; i++) {
-            this.selectedStarterIds.add(i);
+          for (const idx of visibleStarterIndices) {
+            this.selectedStarterIds.add(idx);
           }
         }
       }
@@ -334,6 +354,46 @@ export class CardBoxModal {
     });
 
     selGroup.append(selCount, selectAllBtn);
+
+    // Starter Pack filter pills: All | Classic | Snowflake Winter
+    if (!savedActive) {
+      const filterGroup = document.createElement('div');
+      filterGroup.className = 'cardbox-filter-pills';
+      filterGroup.dataset.testid = 'starter-filter-pills';
+      filterGroup.setAttribute('role', 'group');
+
+      const filters: ReadonlyArray<{
+        id: StarterFilter;
+        testId: string;
+        labelKey: 'filterAll' | 'filterClassic' | 'filterWinter';
+        withSnowflake?: boolean;
+      }> = [
+        { id: 'all', testId: 'starter-filter-all', labelKey: 'filterAll' },
+        { id: 'classic', testId: 'starter-filter-classic', labelKey: 'filterClassic' },
+        { id: 'winter', testId: 'starter-filter-winter', labelKey: 'filterWinter', withSnowflake: true },
+      ];
+
+      for (const f of filters) {
+        const fBtn = document.createElement('button');
+        fBtn.type = 'button';
+        const active = this.starterFilter === f.id;
+        fBtn.className = `cardbox-filter-pill ${active ? 'is-selected' : ''} ${f.withSnowflake ? 'is-winter-pill' : ''}`;
+        fBtn.dataset.testid = f.testId;
+        fBtn.setAttribute('aria-pressed', String(active));
+        fBtn.innerHTML = f.withSnowflake
+          ? `<span class="filter-pill-ic">${getUiIconSvg('snowflake')}</span><span>${t(this.lang, f.labelKey)}</span>`
+          : `<span>${t(this.lang, f.labelKey)}</span>`;
+        fBtn.addEventListener('click', () => {
+          if (this.starterFilter === f.id) return;
+          toySynth.play('uiPop');
+          this.starterFilter = f.id;
+          this.renderModal();
+        });
+        filterGroup.append(fBtn);
+      }
+
+      selGroup.append(filterGroup);
+    }
 
     const deckActions = document.createElement('div');
     deckActions.className = 'cardbox-deck-actions';
@@ -377,7 +437,7 @@ export class CardBoxModal {
     printDeckBtn.type = 'button';
     printDeckBtn.className = 'toy-btn toy-btn-cobalt cardbox-print-btn';
     printDeckBtn.dataset.testid = 'card-box-print-selected-btn';
-    printDeckBtn.disabled = activeSelCount === 0;
+    printDeckBtn.disabled = (savedActive ? this.selectedSavedIds.size : this.selectedStarterIds.size) === 0;
     printDeckBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('print')}</span><span class="btn-label">${t(this.lang, 'printA4')}</span>`;
     printDeckBtn.addEventListener('click', () => {
       if (savedActive) {
@@ -408,6 +468,9 @@ export class CardBoxModal {
         emptyText.className = 'cardbox-empty-text';
         emptyText.textContent = t(this.lang, 'cardBoxEmpty');
 
+        const emptyActions = document.createElement('div');
+        emptyActions.className = 'cardbox-empty-actions';
+
         const emptyCta = document.createElement('button');
         emptyCta.type = 'button';
         emptyCta.className = 'toy-btn toy-btn-emerald cardbox-empty-cta';
@@ -416,7 +479,20 @@ export class CardBoxModal {
         emptyCta.innerHTML = `<span class="btn-icon">${getUiIconSvg('save')}</span><span class="btn-label">${t(this.lang, 'saveCard')}</span>`;
         emptyCta.addEventListener('click', () => this.handleSaveCurrentStage());
 
-        empty.append(emptyArt, emptyText, emptyCta);
+        const winterCta = document.createElement('button');
+        winterCta.type = 'button';
+        winterCta.className = 'toy-btn toy-btn-cream cardbox-empty-winter-btn';
+        winterCta.dataset.testid = 'cardbox-empty-winter-btn';
+        winterCta.innerHTML = `<span class="btn-icon">${getUiIconSvg('snowflake')}</span><span class="btn-label">${t(this.lang, 'winterSpecial')}</span>`;
+        winterCta.addEventListener('click', () => {
+          toySynth.play('cardFlip');
+          this.activeTab = 'starters';
+          this.starterFilter = 'winter';
+          this.renderModal();
+        });
+
+        emptyActions.append(emptyCta, winterCta);
+        empty.append(emptyArt, emptyText, emptyActions);
         body.append(empty);
       } else {
         const grid = document.createElement('div');
@@ -434,7 +510,7 @@ export class CardBoxModal {
       grid.className = 'cardbox-grid';
       grid.dataset.testid = 'starter-pack-grid';
 
-      for (let i = 0; i < STARTER_PACK.length; i++) {
+      for (const i of visibleStarterIndices) {
         grid.append(this.buildStarterPackItem(i, cards.length));
       }
       body.append(grid);
@@ -442,7 +518,7 @@ export class CardBoxModal {
 
     modal.append(header, deckBar, body);
 
-    // --- DELETE-WITH-UNDO TOAST (pinned bottom inside modal) ---
+    // --- DELETE-WITH-UNDO OR STATUS TOAST (pinned bottom inside modal) ---
     if (this.undoEntry && savedActive && !this.locked) {
       const toast = document.createElement('div');
       toast.className = 'cardbox-undo-toast';
@@ -461,7 +537,7 @@ export class CardBoxModal {
 
       toast.append(toastLabel, undoBtn);
       modal.append(toast);
-    } else if (this.statusToast && savedActive) {
+    } else if (this.statusToast) {
       const statusEl = document.createElement('div');
       statusEl.className = `cardbox-status-toast ${this.statusToast.kind === 'ok' ? 'is-ok' : 'is-error'}`;
       statusEl.dataset.testid = 'card-box-status-toast';
@@ -578,10 +654,17 @@ export class CardBoxModal {
       const res = this.store.duplicateCard(card.id);
       if (res.ok) {
         toySynth.play('uiPop');
+        if (!res.persisted) {
+          this.showStatusToast('error', t(this.lang, 'sessionOnlyWarn'));
+        }
         this.callbacks.onDeckChanged();
         this.renderModal();
       } else {
         toySynth.play('scanErr');
+        if (res.code === 'DECK_FULL') {
+          this.showStatusToast('error', t(this.lang, 'deckFullWarn'));
+          this.renderModal();
+        }
       }
     });
 
@@ -628,7 +711,8 @@ export class CardBoxModal {
     const isJustSaved = this.savedStarterIdx === index;
 
     const item = document.createElement('div');
-    item.className = `cardbox-item ${isSelected ? 'is-selected' : ''}`;
+    const isWinterCard = stage.themeId === THEME.WINTER;
+    item.className = `cardbox-item ${isSelected ? 'is-selected' : ''} ${isWinterCard ? 'is-winter-item' : ''}`;
     item.dataset.testid = `starter-pack-item-${index}`;
 
     const thumbWrap = document.createElement('div');
@@ -700,7 +784,7 @@ export class CardBoxModal {
     playBtn.addEventListener('click', () => {
       toySynth.play('uiPop');
       this.close(true);
-      this.callbacks.onLoadStage(stage);
+      this.callbacks.onLoadStage(stage, index);
     });
 
     const printBtn = document.createElement('button');
@@ -730,6 +814,9 @@ export class CardBoxModal {
       if (res.ok) {
         toySynth.play('scanOk');
         this.savedStarterIdx = index;
+        if (!res.persisted) {
+          this.showStatusToast('error', t(this.lang, 'sessionOnlyWarn'));
+        }
         this.clearStarterSaveTimer();
         this.starterSaveTimer = window.setTimeout(() => {
           this.starterSaveTimer = null;
@@ -740,6 +827,10 @@ export class CardBoxModal {
         this.renderModal();
       } else {
         toySynth.play('scanErr');
+        if (res.code === 'DECK_FULL') {
+          this.showStatusToast('error', t(this.lang, 'deckFullWarn'));
+          this.renderModal();
+        }
       }
     });
 
@@ -772,6 +863,9 @@ export class CardBoxModal {
     if (res.ok) {
       toySynth.play('scanOk');
       this.justSaved = true;
+      if (!res.persisted) {
+        this.showStatusToast('error', t(this.lang, 'sessionOnlyWarn'));
+      }
       this.clearSaveFlashTimer();
       this.saveFlashTimer = window.setTimeout(() => {
         this.saveFlashTimer = null;
@@ -782,6 +876,10 @@ export class CardBoxModal {
       this.renderModal();
     } else {
       toySynth.play('scanErr');
+      if (res.code === 'DECK_FULL') {
+        this.showStatusToast('error', t(this.lang, 'deckFullWarn'));
+        this.renderModal();
+      }
     }
   }
 
@@ -862,10 +960,22 @@ export class CardBoxModal {
       return;
     }
 
-    const { added, skippedInvalid, skippedDuplicate, skippedFull } = res.value;
-    if (added > 0) {
+    const { added, skippedInvalid, skippedDuplicate, skippedFull, persisted } = res.value;
+    if (skippedFull > 0) {
+      toySynth.play(added > 0 ? 'scanOk' : 'scanErr');
+      const msg =
+        added > 0
+          ? `${t(this.lang, 'deckImported')} (+${added}) · ${t(this.lang, 'deckFullWarn')}`
+          : t(this.lang, 'deckFullWarn');
+      this.showStatusToast('error', msg);
+      if (added > 0) this.callbacks.onDeckChanged();
+    } else if (added > 0) {
       toySynth.play('scanOk');
-      this.showStatusToast('ok', `${t(this.lang, 'deckImported')} (+${added})`);
+      if (!persisted) {
+        this.showStatusToast('error', `${t(this.lang, 'deckImported')} (+${added}) · ${t(this.lang, 'sessionOnlyWarn')}`);
+      } else {
+        this.showStatusToast('ok', `${t(this.lang, 'deckImported')} (+${added})`);
+      }
       this.callbacks.onDeckChanged();
     } else if (skippedInvalid > 0 && skippedDuplicate === 0 && skippedFull === 0) {
       toySynth.play('scanErr');

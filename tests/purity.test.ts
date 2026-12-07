@@ -315,9 +315,9 @@ describe('Starter QR Budget & Real Image Scan Round-Trip Audit', () => {
     }
   });
 
-  it('keeps STARTER_PACK at 12 curated levels matching bounded limits and QR V<=7-M', () => {
+  it('keeps STARTER_PACK at 16 curated levels (12 Classic + 4 Winter) matching bounded limits and QR V<=7-M', () => {
     expect(STARTER_STAGES.length).toBe(3);
-    expect(STARTER_PACK.length).toBe(12);
+    expect(STARTER_PACK.length).toBe(16);
 
     for (let i = 0; i < STARTER_PACK.length; i++) {
       const stage = STARTER_PACK[i]!;

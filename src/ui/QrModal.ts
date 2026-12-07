@@ -23,6 +23,7 @@ import { encodeQrMatrix } from '../core/qr';
 import {
   ICON_IDS,
   LIMITS,
+  THEME,
   cloneStage,
   type IconId,
   type Lang,
@@ -637,6 +638,17 @@ export class QrModal {
     return tray;
   }
 
+  private createWinterCornersMarkup(isPrint: boolean): string {
+    const cls = isPrint ? 'print-winter-flake' : 'card-winter-flake';
+    const flake = getUiIconSvg('snowflake');
+    return (
+      `<span class="${cls} is-tl" aria-hidden="true">${flake}</span>` +
+      `<span class="${cls} is-tr" aria-hidden="true">${flake}</span>` +
+      `<span class="${cls} is-bl" aria-hidden="true">${flake}</span>` +
+      `<span class="${cls} is-br" aria-hidden="true">${flake}</span>`
+    );
+  }
+
   private createBackFooterIconsMarkup(mode: QrLinkMode, isPrint: boolean): string {
     const icClass = isPrint ? 'print-foot-ic' : 'card-foot-ic';
     const dotClass = isPrint ? 'print-dot' : 'card-mini-dot';
@@ -727,8 +739,12 @@ export class QrModal {
     const iconSvg = getCardIconSvg(stage.iconId);
 
     // --- CARD FRONT ---
+    const isWinter = stage.themeId === THEME.WINTER;
     const frontCard = document.createElement('div');
-    frontCard.className = 'trading-card trading-card-front';
+    frontCard.className = `trading-card trading-card-front ${isWinter ? 'is-winter-card' : ''}`;
+    if (isWinter) {
+      frontCard.insertAdjacentHTML('beforeend', this.createWinterCornersMarkup(false));
+    }
 
     const frontStageBox = document.createElement('div');
     frontStageBox.className = 'card-stage-thumb-wrap';
@@ -767,7 +783,10 @@ export class QrModal {
 
     // --- CARD BACK ---
     const backCard = document.createElement('div');
-    backCard.className = 'trading-card trading-card-back';
+    backCard.className = `trading-card trading-card-back ${isWinter ? 'is-winter-card' : ''}`;
+    if (isWinter) {
+      backCard.insertAdjacentHTML('beforeend', this.createWinterCornersMarkup(false));
+    }
 
     const backBadge = document.createElement('div');
     backBadge.className = 'card-frog-pill';
@@ -825,10 +844,11 @@ export class QrModal {
       const lockBadge = stage.locked
         ? `<span class="gauge-lock-ic" data-testid="qr-lock-badge" aria-hidden="true">${getUiIconSvg('lock')}</span>`
         : '';
-      gauge.innerHTML = `<span class="gauge-dot"></span>${lockBadge}<span>${resolved.byteCount} / ${resolved.maxLimit} B</span><span class="gauge-ver">${qrVersionText}</span>`;
+      const unit = resolved.effectiveMode === 'camera' ? 'B' : 'ch';
+      gauge.innerHTML = `<span class="gauge-dot"></span>${lockBadge}<span>${resolved.byteCount} / ${resolved.maxLimit} ${unit}</span><span class="gauge-ver">${qrVersionText}</span>`;
     } else {
       gauge.classList.add('gauge-red');
-      gauge.innerHTML = `<span class="gauge-dot"></span><span>&gt; ${LIMITS.MAX_QR_CHARS} B</span>`;
+      gauge.innerHTML = `<span class="gauge-dot"></span><span>&gt; ${LIMITS.MAX_QR_CHARS} ch</span>`;
     }
 
     const actions = document.createElement('div');
@@ -1029,10 +1049,11 @@ export class QrModal {
       const lockBadge = anyLocked
         ? `<span class="gauge-lock-ic" data-testid="qr-lock-badge" aria-hidden="true">${getUiIconSvg('lock')}</span>`
         : '';
-      gauge.innerHTML = `<span class="gauge-dot"></span>${lockBadge}<span>${maxBytes} / ${maxLimit} B</span><span class="gauge-ver">V${maxVer}</span>`;
+      const unit = anyCardCamera ? 'B' : 'ch';
+      gauge.innerHTML = `<span class="gauge-dot"></span>${lockBadge}<span>${maxBytes} / ${maxLimit} ${unit}</span><span class="gauge-ver">V${maxVer}</span>`;
     } else {
       gauge.classList.add('gauge-red');
-      gauge.innerHTML = `<span class="gauge-dot"></span><span>&gt; ${LIMITS.MAX_QR_CHARS} B</span>`;
+      gauge.innerHTML = `<span class="gauge-dot"></span><span>&gt; ${LIMITS.MAX_QR_CHARS} ch</span>`;
     }
 
     const actions = document.createElement('div');
@@ -1253,8 +1274,12 @@ export class QrModal {
   }
 
   private createPrintFrontEl(card: PreparedPrintCard): HTMLDivElement {
+    const isWinter = card.stage.themeId === THEME.WINTER;
     const front = document.createElement('div');
-    front.className = 'print-card print-card-front';
+    front.className = `print-card print-card-front ${isWinter ? 'is-winter-card' : ''}`;
+    if (isWinter) {
+      front.insertAdjacentHTML('beforeend', this.createWinterCornersMarkup(true));
+    }
 
     const frontImg = document.createElement('img');
     frontImg.className = 'print-stage-img';
@@ -1291,10 +1316,12 @@ export class QrModal {
   }
 
   private createPrintBackEl(card: PreparedPrintCard): HTMLDivElement {
+    const isWinter = card.stage.themeId === THEME.WINTER;
     const back = document.createElement('div');
-    back.className = 'print-card print-card-back';
+    back.className = `print-card print-card-back ${isWinter ? 'is-winter-card' : ''}`;
     const iconBg = CARD_ICON_BG[card.stage.iconId] ?? CARD_ICON_BG[0];
     back.innerHTML = `
+      ${isWinter ? this.createWinterCornersMarkup(true) : ''}
       <div class="print-frog-pill" style="background:${iconBg}">${getCardIconSvg(card.stage.iconId)}</div>
       <div class="print-qr-plate">${card.qrSvgPrint}</div>
       <div class="print-card-foot">

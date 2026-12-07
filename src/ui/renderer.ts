@@ -21,15 +21,14 @@ import {
   RULE_ACTION,
   RULE_SUBJECT,
   RULE_TRIGGER,
-  THEME,
   TILE,
+  TILE_COUNT,
   getGateFootprint,
   getSpringLaunchVelocity,
   isGateBridge,
   isGateSolid,
   tileIndex,
   type ActorKind,
-  type CrumbleState,
   type EntityState,
   type MoverState,
   type PlayerState,
@@ -37,9 +36,10 @@ import {
   type SimEvent,
   type SimState,
   type StageData,
-  type ThemeId,
   type TileId,
 } from '../core/types';
+import { getThemeProfile, type ThemeProfile } from './themes';
+import { drawWinterSnowLayer } from './weather';
 
 export type StampTool =
   | { kind: 'tile'; tile: TileId }
@@ -51,101 +51,8 @@ export interface RenderOptions {
   hoverCell: { gx: number; gy: number } | null;
   stampTool: StampTool;
   timeSec: number;
+  snowEnabled?: boolean;
 }
-
-interface ThemePalette {
-  skyTop: string;
-  skyMid: string;
-  skyBot: string;
-  sunCore: string;
-  sunHalo: string;
-  isNight: boolean;
-  cloudFill: string;
-  cloudShade: string;
-  hillFar: string;
-  hillNear: string;
-  grassMain: string;
-  grassHi: string;
-  grassRim: string;
-  soilMain: string;
-  soilPebble: string;
-  soilRim: string;
-}
-
-const THEMES: Record<ThemeId, ThemePalette> = {
-  [THEME.MEADOW]: {
-    skyTop: '#62B8FA',
-    skyMid: '#9AD8FF',
-    skyBot: '#CDEEFF',
-    sunCore: '#FFF9D6',
-    sunHalo: 'rgba(255, 249, 214, 0.55)',
-    isNight: false,
-    cloudFill: '#FFFFFF',
-    cloudShade: '#E6F4FF',
-    hillFar: '#A8E6B8',
-    hillNear: '#7FD697',
-    grassMain: '#39C05E',
-    grassHi: '#66DF82',
-    grassRim: '#238C42',
-    soilMain: '#C88255',
-    soilPebble: '#AE6B42',
-    soilRim: '#7A4628',
-  },
-  [THEME.SUNSET]: {
-    skyTop: '#FF865E',
-    skyMid: '#FFBD7A',
-    skyBot: '#FFF1BF',
-    sunCore: '#FFF7CE',
-    sunHalo: 'rgba(255, 232, 160, 0.58)',
-    isNight: false,
-    cloudFill: '#FFF5E8',
-    cloudShade: '#FFDCC2',
-    hillFar: '#EDA49D',
-    hillNear: '#A4CC7E',
-    grassMain: '#52BE5B',
-    grassHi: '#82DF7D',
-    grassRim: '#2D853D',
-    soilMain: '#C7764D',
-    soilPebble: '#A85C39',
-    soilRim: '#743D25',
-  },
-  [THEME.NIGHT]: {
-    skyTop: '#24356B',
-    skyMid: '#3B5698',
-    skyBot: '#6C8AC9',
-    sunCore: '#FFF7C8',
-    sunHalo: 'rgba(255, 247, 200, 0.42)',
-    isNight: true,
-    cloudFill: '#D4E4FF',
-    cloudShade: '#AFC6F0',
-    hillFar: '#3F6296',
-    hillNear: '#32787F',
-    grassMain: '#36B87A',
-    grassHi: '#62DB9E',
-    grassRim: '#1E7A50',
-    soilMain: '#8D5F49',
-    soilPebble: '#714937',
-    soilRim: '#4E3024',
-  },
-  [THEME.CANDY]: {
-    skyTop: '#FF9CC7',
-    skyMid: '#FFC8E0',
-    skyBot: '#FFF0F7',
-    sunCore: '#FFF7BA',
-    sunHalo: 'rgba(255, 247, 186, 0.6)',
-    isNight: false,
-    cloudFill: '#FFFFFF',
-    cloudShade: '#FFE3F0',
-    hillFar: '#D8A9F0',
-    hillNear: '#93E5BE',
-    grassMain: '#42CC7E',
-    grassHi: '#74E8A4',
-    grassRim: '#248F55',
-    soilMain: '#D69566',
-    soilPebble: '#BB7A4E',
-    soilRim: '#854E2B',
-  },
-};
 
 type ParticleStyle =
   | 'confetti'
@@ -192,6 +99,21 @@ export class StageRenderer {
   private lastTwoPlayer = false;
   private lastRules: StageData['rules'] = [];
   private lastPlayerCoords: Array<{ x: number; y: number }> = [];
+  private lastDustColor = '#FFF4E2';
+
+  // Performance caches: preallocated crumble state table, ResizeObserver viewport cache, sky gradient cache
+  private readonly crumbleStateTable = new Uint8Array(TILE_COUNT);
+  private cachedCssW = 0;
+  private cachedCssH = 0;
+  private resizeObserver: ResizeObserver | null = null;
+  private cachedSkyKey = '';
+  private cachedSkyGrad: CanvasGradient | null = null;
+
+  // Accessibility: live prefers-reduced-motion: reduce tracking
+  private reducedMotion = false;
+  private motionMql: MediaQueryList | null = null;
+  private readonly onMotionChangeBound: (e: MediaQueryListEvent) => void;
+
   private lastVp: StageViewport = {
     cssW: 640,
     cssH: 400,
@@ -209,6 +131,63 @@ export class StageRenderer {
       throw new Error('Canvas 2D context unavailable');
     }
     this.ctx = ctx;
+
+    this.onMotionChangeBound = (e) => {
+      this.reducedMotion = e.matches;
+    };
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      try {
+        this.motionMql = window.matchMedia('(prefers-reduced-motion: reduce)');
+        this.reducedMotion = this.motionMql.matches;
+        if (typeof this.motionMql.addEventListener === 'function') {
+          this.motionMql.addEventListener('change', this.onMotionChangeBound);
+        }
+      } catch {
+        // Ignore matchMedia errors in restricted test environments
+      }
+    }
+
+    if (typeof ResizeObserver !== 'undefined') {
+      try {
+        this.resizeObserver = new ResizeObserver((entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          const w = Math.round(entry.contentRect.width);
+          const h = Math.round(entry.contentRect.height);
+          if (w > 0 && h > 0 && (w !== this.cachedCssW || h !== this.cachedCssH)) {
+            this.cachedCssW = w;
+            this.cachedCssH = h;
+            this.cachedSkyKey = '';
+            this.cachedSkyGrad = null;
+          }
+        });
+        this.resizeObserver.observe(this.canvas);
+      } catch {
+        this.resizeObserver = null;
+      }
+    }
+  }
+
+  public destroy(): void {
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
+    if (this.motionMql && typeof this.motionMql.removeEventListener === 'function') {
+      this.motionMql.removeEventListener('change', this.onMotionChangeBound);
+      this.motionMql = null;
+    }
+  }
+
+  public isReducedMotion(): boolean {
+    return this.reducedMotion;
+  }
+
+  public invalidateViewport(): void {
+    this.cachedCssW = 0;
+    this.cachedCssH = 0;
+    this.cachedSkyKey = '';
+    this.cachedSkyGrad = null;
   }
 
   private nextFxRand(): number {
@@ -533,7 +512,7 @@ export class StageRenderer {
             size: 0.14 + this.nextFxRand() * 0.1,
             angle: 0,
             spin: 0,
-            color: '#FFF4E2',
+            color: this.lastDustColor,
             life: 0,
             maxLife: 0.4 + this.nextFxRand() * 0.15,
           });
@@ -634,9 +613,19 @@ export class StageRenderer {
   }
 
   public render(stage: StageData, sim: SimState, opts: RenderOptions): void {
-    const rect = this.canvas.getBoundingClientRect();
-    const cssW = Math.max(160, Math.round(rect.width));
-    const cssH = Math.max(100, Math.round(rect.height));
+    let cssW = this.cachedCssW;
+    let cssH = this.cachedCssH;
+    if (cssW <= 0 || cssH <= 0) {
+      const rect = this.canvas.getBoundingClientRect();
+      cssW = Math.round(rect.width);
+      cssH = Math.round(rect.height);
+      if (cssW > 0 && cssH > 0) {
+        this.cachedCssW = cssW;
+        this.cachedCssH = cssH;
+      }
+    }
+    cssW = Math.max(160, cssW);
+    cssH = Math.max(100, cssH);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     const targetW = Math.round(cssW * dpr);
@@ -644,6 +633,8 @@ export class StageRenderer {
     if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
       this.canvas.width = targetW;
       this.canvas.height = targetH;
+      this.cachedSkyKey = '';
+      this.cachedSkyGrad = null;
     }
 
     const vp = this.computeViewport(cssW, cssH);
@@ -651,6 +642,7 @@ export class StageRenderer {
     this.lastTwoPlayer = stage.twoPlayer;
     this.lastRules = stage.rules;
     this.lastPlayerCoords = sim.players.map((p) => ({ x: p.x, y: p.y }));
+    this.lastDustColor = getThemeProfile(stage.themeId).dustColor;
 
     this.ctx.save();
     this.ctx.scale(dpr, dpr);
@@ -717,20 +709,32 @@ export class StageRenderer {
     opts: RenderOptions,
     includeParticles: boolean,
   ): void {
-    const pal = THEMES[stage.themeId] ?? THEMES[THEME.MEADOW];
+    const pal = getThemeProfile(stage.themeId);
+    const reduced = includeParticles && this.reducedMotion;
     const t = opts.timeSec;
+    const ambientT = reduced ? 1.2 : t;
+    const snowActive = pal.hasSnow && (opts.snowEnabled ?? true);
 
-    // Gentle damped screen shake (capped <= 5px, never strobing)
+    // Gentle damped screen shake (capped <= 5px, suppressed under prefers-reduced-motion)
     let shakeX = 0;
     let shakeY = 0;
-    if (opts.mode === 'play' && sim.screenShake > 0) {
+    if (!reduced && opts.mode === 'play' && sim.screenShake > 0) {
       const amp = Math.min(5, sim.screenShake * 0.42);
       shakeX = Math.sin(t * 55) * amp;
       shakeY = Math.cos(t * 47) * amp * 0.7;
     }
 
     // 1. Sky + Sun/Moon + Drifting Clouds + Rolling Hills across full canvas
-    this.drawSkyAndHills(ctx, vp, pal, t);
+    this.drawSkyAndHills(ctx, vp, pal, ambientT);
+
+    // 1b. Stateless background winter snowfall (behind terrain & actors)
+    if (snowActive) {
+      drawWinterSnowLayer(ctx, vp, stage.seed, t, 'back', {
+        mode: opts.mode,
+        reducedMotion: reduced,
+        enabled: true,
+      });
+    }
 
     ctx.save();
     ctx.translate(vp.offsetX + shakeX, vp.offsetY + shakeY);
@@ -738,20 +742,23 @@ export class StageRenderer {
     // 2. Seamless scenic side-bleed ground for leftmost/rightmost columns
     this.drawSideBleedTerrain(ctx, vp, stage, pal);
 
-    // 3. Static tiles (Grass, Dirt, Crate, Spike, Bridge)
-    const crumbleMap = new Map<number, CrumbleState>();
-    for (const c of sim.crumbles) {
-      crumbleMap.set(tileIndex(c.gx, c.gy), c);
+    // 3. Static tiles (Grass, Dirt, Crate, Spike, Bridge, Ice) using preallocated Uint8Array(160)
+    this.crumbleStateTable.fill(0);
+    for (let i = 0; i < sim.crumbles.length; i++) {
+      const c = sim.crumbles[i];
+      if (c && c.gx >= 0 && c.gx < GRID_W && c.gy >= 0 && c.gy < GRID_H) {
+        this.crumbleStateTable[tileIndex(c.gx, c.gy)] = c.state;
+      }
     }
-    this.drawTiles(ctx, vp.tileSize, stage, crumbleMap, pal, t);
+    this.drawTiles(ctx, vp.tileSize, stage, this.crumbleStateTable, pal, t);
 
     // 4. Moving platforms & their subtle tracks
     this.drawMovers(ctx, vp.tileSize, sim.movers);
 
     // 4b. Edit-mode subtle dashed tethers (Star -> Locked Crown, Switch -> Gate) behind actors
     if (opts.mode === 'edit') {
-      this.drawEditStarTethers(ctx, vp.tileSize, stage, t);
-      this.drawEditSwitchTethers(ctx, vp.tileSize, stage, t);
+      this.drawEditStarTethers(ctx, vp.tileSize, stage, ambientT);
+      this.drawEditSwitchTethers(ctx, vp.tileSize, stage, ambientT);
     }
 
     // 5. Stage Actors (Gate, Shroom, Flower, Switch, Spring, Portal, Star, Chili, Critter, Crown)
@@ -759,12 +766,13 @@ export class StageRenderer {
       ctx,
       vp.tileSize,
       sim.entities,
-      t,
+      ambientT,
       opts.mode,
       sim.coinsCollected,
       sim.coinsTotal,
       sim.switchOn,
       sim.pressureHeld,
+      pal,
     );
 
     // 6. Dotted Parabolic Jump Trails (behind frogs)
@@ -772,25 +780,25 @@ export class StageRenderer {
       this.drawTrail(ctx, vp.tileSize, player);
     }
 
-    // 7. Expressive P1 & P2 Frogs
+    // 7. Expressive P1 & P2 Frogs (with cozy winter wear in Winter theme)
     const crownEnt = sim.entities.find((e) => e.kind === ACTOR.CROWN && e.active);
     const isWon = sim.status === 'won';
     for (const player of sim.players) {
-      this.drawFrog(ctx, vp.tileSize, player, crownEnt, t, isWon);
+      this.drawFrog(ctx, vp.tileSize, player, crownEnt, ambientT, isWon, pal);
     }
 
     // 7a. Top-edge offscreen arrows whenever a frog arcs above the top of the stage (y < 0)
     if (opts.mode === 'play') {
       for (const player of sim.players) {
         if (player.y < 0) {
-          this.drawOffscreenArrow(ctx, vp.tileSize, player, t);
+          this.drawOffscreenArrow(ctx, vp.tileSize, player, ambientT);
         }
       }
     }
 
     // 7b. 2P Half-Triggered BOTH_FROGS Countdown & Waiting-Frog Cue
     if (opts.mode === 'play' && stage.twoPlayer && sim.status === 'playing' && sim.players.length > 1) {
-      this.drawBothFrogsCue(ctx, vp.tileSize, stage, sim, t);
+      this.drawBothFrogsCue(ctx, vp.tileSize, stage, sim, ambientT);
     }
 
     // 8. Client-side particle FX
@@ -798,27 +806,54 @@ export class StageRenderer {
       this.drawParticles(ctx, vp.tileSize);
     }
 
-    // 9. Edit-mode faint dotted grid + ghost stamp preview
-    if (opts.mode === 'edit') {
-      this.drawEditOverlay(ctx, vp.tileSize, stage, opts.hoverCell, opts.stampTool, pal, t);
+    ctx.restore();
+
+    // 8b. Stateless foreground winter snowfall (spans full canvas, behind Edit grid)
+    if (snowActive) {
+      drawWinterSnowLayer(ctx, vp, stage.seed, t, 'front', {
+        mode: opts.mode,
+        reducedMotion: reduced,
+        enabled: true,
+      });
     }
 
-    ctx.restore();
+    // 9. Edit-mode faint dotted grid + ghost stamp preview
+    if (opts.mode === 'edit') {
+      ctx.save();
+      ctx.translate(vp.offsetX + shakeX, vp.offsetY + shakeY);
+      this.drawEditOverlay(ctx, vp.tileSize, stage, opts.hoverCell, opts.stampTool, pal, ambientT);
+      ctx.restore();
+    }
   }
 
   private drawSkyAndHills(
     ctx: CanvasRenderingContext2D,
     vp: StageViewport,
-    pal: ThemePalette,
+    pal: ThemeProfile,
     t: number,
   ): void {
     const { cssW, cssH, tileSize, offsetX, offsetY } = vp;
 
-    // Sky gradient
-    const sky = ctx.createLinearGradient(0, 0, 0, cssH);
-    sky.addColorStop(0, pal.skyTop);
-    sky.addColorStop(0.58, pal.skyMid);
-    sky.addColorStop(1, pal.skyBot);
+    // Cached sky gradient on primary canvas
+    let sky: CanvasGradient;
+    if (ctx === this.ctx) {
+      const key = `${pal.id}:${cssH}`;
+      if (this.cachedSkyGrad && this.cachedSkyKey === key) {
+        sky = this.cachedSkyGrad;
+      } else {
+        sky = ctx.createLinearGradient(0, 0, 0, cssH);
+        sky.addColorStop(0, pal.skyTop);
+        sky.addColorStop(0.58, pal.skyMid);
+        sky.addColorStop(1, pal.skyBot);
+        this.cachedSkyKey = key;
+        this.cachedSkyGrad = sky;
+      }
+    } else {
+      sky = ctx.createLinearGradient(0, 0, 0, cssH);
+      sky.addColorStop(0, pal.skyTop);
+      sky.addColorStop(0.58, pal.skyMid);
+      sky.addColorStop(1, pal.skyBot);
+    }
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, cssW, cssH);
 
@@ -941,7 +976,7 @@ export class StageRenderer {
     cx: number,
     cy: number,
     s: number,
-    pal: ThemePalette,
+    pal: ThemeProfile,
   ): void {
     const w = s * 2.1;
     const h = s * 0.68;
@@ -976,7 +1011,7 @@ export class StageRenderer {
     ctx: CanvasRenderingContext2D,
     vp: StageViewport,
     stage: StageData,
-    pal: ThemePalette,
+    pal: ThemeProfile,
   ): void {
     const { tileSize, offsetX, gridW, cssW } = vp;
     const leftBleed = offsetX + 8;
@@ -1023,7 +1058,7 @@ export class StageRenderer {
     h: number,
     tile: TileId,
     isFloatingLedge: boolean,
-    pal: ThemePalette,
+    pal: ThemeProfile,
   ): void {
     const soilH = isFloatingLedge ? h * 0.72 : h + 1;
     ctx.fillStyle = pal.soilMain;
@@ -1051,8 +1086,8 @@ export class StageRenderer {
     ctx: CanvasRenderingContext2D,
     s: number,
     stage: StageData,
-    crumbleMap: Map<number, CrumbleState>,
-    pal: ThemePalette,
+    crumbleTable: Uint8Array,
+    pal: ThemeProfile,
     t: number,
   ): void {
     // Pass 1: Connected soil & grass islands (drawn per-tile with neighbor-aware rounded corners)
@@ -1065,7 +1100,7 @@ export class StageRenderer {
       }
     }
 
-    // Pass 2: Overhanging grass caps on top of TILE.GRASS (grouped across horizontal runs for plush look!)
+    // Pass 2: Overhanging grass/snow caps on top of TILE.GRASS (grouped across horizontal runs for plush look!)
     for (let gy = 0; gy < GRID_H; gy++) {
       let gx = 0;
       while (gx < GRID_W) {
@@ -1082,17 +1117,24 @@ export class StageRenderer {
       }
     }
 
-    // Pass 3: Crates, Spikes, Bridges
+    // Pass 3: Crates (Cracking Ice in Winter), Spikes (Icicles in Winter), Bridges, and Glassy Ice tiles
     for (let gy = 0; gy < GRID_H; gy++) {
       for (let gx = 0; gx < GRID_W; gx++) {
         const tile = this.getTile(stage, gx, gy);
         if (tile === TILE.CRATE) {
-          const crumble = crumbleMap.get(tileIndex(gx, gy));
-          this.drawCrateTile(ctx, gx * s, gy * s, s, crumble, t);
+          const crumbleState = crumbleTable[tileIndex(gx, gy)] ?? 0;
+          this.drawCrateTile(ctx, gx * s, gy * s, s, crumbleState, t, pal);
         } else if (tile === TILE.SPIKE) {
-          this.drawSpikeTile(ctx, gx * s, gy * s, s);
+          this.drawSpikeTile(ctx, gx * s, gy * s, s, pal);
         } else if (tile === TILE.BRIDGE) {
-          this.drawBridgeTile(ctx, gx * s, gy * s, s);
+          this.drawBridgeTile(ctx, gx * s, gy * s, s, pal);
+        } else if (tile === TILE.ICE) {
+          const hasL = gx > 0 && this.getTile(stage, gx - 1, gy) === TILE.ICE;
+          const hasR = gx < GRID_W - 1 && this.getTile(stage, gx + 1, gy) === TILE.ICE;
+          const hasD =
+            gy === GRID_H - 1 ||
+            this.getTile(stage, gx, gy + 1) !== TILE.EMPTY;
+          this.drawIceTile(ctx, gx * s, gy * s, s, hasL, hasR, hasD);
         }
       }
     }
@@ -1105,7 +1147,7 @@ export class StageRenderer {
     s: number,
     tile: TileId,
     stage: StageData,
-    pal: ThemePalette,
+    pal: ThemeProfile,
   ): void {
     const x = gx * s;
     const y = gy * s;
@@ -1203,7 +1245,7 @@ export class StageRenderer {
     endX: number,
     gy: number,
     s: number,
-    pal: ThemePalette,
+    pal: ThemeProfile,
   ): void {
     const overhang = s * 0.08;
     const x = startX * s - (startX === 0 ? 0 : overhang);
@@ -1263,13 +1305,14 @@ export class StageRenderer {
     x: number,
     y: number,
     s: number,
-    crumble: CrumbleState | undefined,
+    crumbleState: number,
     t: number,
+    pal: ThemeProfile,
   ): void {
     ctx.save();
-    if (crumble?.state === 2) {
+    if (crumbleState === 2) {
       // Gone — show friendly dotted regeneration outline so kids know it pops back!
-      ctx.strokeStyle = 'rgba(122, 75, 36, 0.38)';
+      ctx.strokeStyle = pal.isWinter ? 'rgba(84, 152, 198, 0.48)' : 'rgba(122, 75, 36, 0.38)';
       ctx.lineWidth = 2;
       ctx.setLineDash([4, 4]);
       this.roundedRectPath(ctx, x + 3, y + 3, s - 6, s - 6, s * 0.16, s * 0.16, s * 0.16, s * 0.16);
@@ -1280,7 +1323,7 @@ export class StageRenderer {
 
     let jx = 0;
     let jy = 0;
-    if (crumble?.state === 1) {
+    if (crumbleState === 1) {
       jx = Math.sin(t * 70) * s * 0.07;
       jy = Math.cos(t * 62) * s * 0.04;
     }
@@ -1291,6 +1334,54 @@ export class StageRenderer {
     const rw = s - pad * 2;
     const rh = s - pad * 2;
     const rad = s * 0.16;
+
+    if (pal.isWinter) {
+      // Winter theme: Cracking Thin Ice floe
+      ctx.fillStyle = '#B8ECFF';
+      this.roundedRectPath(ctx, rx, ry, rw, rh, rad, rad, rad, rad);
+      ctx.fill();
+
+      const inset = s * 0.12;
+      ctx.fillStyle = '#8CD8F8';
+      this.roundedRectPath(
+        ctx,
+        rx + inset,
+        ry + inset,
+        rw - inset * 2,
+        rh - inset * 2,
+        rad * 0.4,
+        rad * 0.4,
+        rad * 0.4,
+        rad * 0.4,
+      );
+      ctx.fill();
+
+      // Crisp frost highlight strip
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.fillRect(rx + s * 0.12, ry + s * 0.08, rw * 0.44, s * 0.08);
+
+      // Jagged fracture crack lines across the ice floe
+      ctx.strokeStyle = crumbleState === 1 ? '#1A4B70' : '#2C6F9A';
+      ctx.lineWidth = Math.max(1.8, s * 0.048);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(rx + rw * 0.22, ry + rh * 0.18);
+      ctx.lineTo(rx + rw * 0.48, ry + rh * 0.46);
+      ctx.lineTo(rx + rw * 0.36, ry + rh * 0.62);
+      ctx.lineTo(rx + rw * 0.72, ry + rh * 0.82);
+      ctx.moveTo(rx + rw * 0.48, ry + rh * 0.46);
+      ctx.lineTo(rx + rw * 0.76, ry + rh * 0.32);
+      ctx.stroke();
+
+      // Outline
+      ctx.strokeStyle = '#2A6B94';
+      ctx.lineWidth = Math.max(2, s * 0.055);
+      this.roundedRectPath(ctx, rx, ry, rw, rh, rad, rad, rad, rad);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
 
     // Outer wooden frame
     ctx.fillStyle = '#E0A25E';
@@ -1334,26 +1425,36 @@ export class StageRenderer {
     ctx.restore();
   }
 
-  private drawSpikeTile(ctx: CanvasRenderingContext2D, x: number, y: number, s: number): void {
+  private drawSpikeTile(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    s: number,
+    pal: ThemeProfile,
+  ): void {
     ctx.save();
     const baseY = y + s - s * 0.12;
     const tipY = y + s * 0.24;
     const count = 3;
     const w = s / count;
 
-    // 3 plump rounded berry-purple cartoon spikes (playful, never scary)
+    const spikeFill = pal.isWinter ? '#5EA5E6' : '#8B52B8';
+    const spikeHi = pal.isWinter ? '#BBE8FF' : '#B77CE6';
+    const spikeStroke = pal.isWinter ? '#234B7A' : '#4E2A6E';
+
+    // 3 plump rounded cartoon spikes (icicles in Winter, berry-purple in Classic)
     for (let i = 0; i < count; i++) {
       const sx = x + i * w;
       const cx = sx + w * 0.5;
-      ctx.fillStyle = '#8B52B8';
+      ctx.fillStyle = spikeFill;
       ctx.beginPath();
       ctx.moveTo(sx + w * 0.08, baseY);
       ctx.quadraticCurveTo(cx, tipY - s * 0.06, sx + w * 0.92, baseY);
       ctx.closePath();
       ctx.fill();
 
-      // Lighter violet highlight facet
-      ctx.fillStyle = '#B77CE6';
+      // Lighter highlight facet
+      ctx.fillStyle = spikeHi;
       ctx.beginPath();
       ctx.moveTo(sx + w * 0.2, baseY - 2);
       ctx.quadraticCurveTo(cx - w * 0.05, tipY + s * 0.04, cx, baseY - 2);
@@ -1361,7 +1462,7 @@ export class StageRenderer {
       ctx.fill();
 
       // Outline
-      ctx.strokeStyle = '#4E2A6E';
+      ctx.strokeStyle = spikeStroke;
       ctx.lineWidth = Math.max(1.8, s * 0.05);
       ctx.lineJoin = 'round';
       ctx.beginPath();
@@ -1372,28 +1473,34 @@ export class StageRenderer {
     }
 
     // Neat slate base bar
-    ctx.fillStyle = '#3A4352';
+    ctx.fillStyle = pal.isWinter ? '#334E6B' : '#3A4352';
     this.roundedRectPath(ctx, x + 2, baseY - s * 0.04, s - 4, s * 0.15, 4, 4, 4, 4);
     ctx.fill();
     ctx.restore();
   }
 
-  private drawBridgeTile(ctx: CanvasRenderingContext2D, x: number, y: number, s: number): void {
+  private drawBridgeTile(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    s: number,
+    pal: ThemeProfile,
+  ): void {
     ctx.save();
     const h = s * 0.3;
     const rad = h * 0.42;
 
-    // Warm wooden plank deck at top of tile (clearly one-way jump-through)
-    ctx.fillStyle = '#D99B52';
+    // Warm wooden plank deck at top of tile (snow-dusted highlight in Winter)
+    ctx.fillStyle = pal.isWinter ? '#C58A52' : '#D99B52';
     this.roundedRectPath(ctx, x + 1, y + 1, s - 2, h, rad, rad, rad, rad);
     ctx.fill();
 
-    // Top highlight
-    ctx.fillStyle = '#F2C17D';
-    ctx.fillRect(x + rad, y + 3, Math.max(4, s - rad * 2), h * 0.28);
+    // Top highlight (frosty snow dusting in Winter)
+    ctx.fillStyle = pal.isWinter ? '#F4FBFF' : '#F2C17D';
+    ctx.fillRect(x + rad, y + 2.5, Math.max(4, s - rad * 2), h * 0.32);
 
-    // Plank seam divider + nail dots
-    ctx.strokeStyle = '#7A4B24';
+    // Plank seam divider
+    ctx.strokeStyle = pal.isWinter ? '#5A3A29' : '#7A4B24';
     ctx.lineWidth = Math.max(1.8, s * 0.05);
     this.roundedRectPath(ctx, x + 1, y + 1, s - 2, h, rad, rad, rad, rad);
     ctx.stroke();
@@ -1402,6 +1509,132 @@ export class StageRenderer {
     ctx.moveTo(x + s * 0.5, y + 2);
     ctx.lineTo(x + s * 0.5, y + h);
     ctx.stroke();
+    ctx.restore();
+  }
+
+  /**
+   * Faceted chamfered glassy Ice block (`TILE.ICE = 8`, works in any theme):
+   * Glacial cyan `#7AD7F7`, 3 crisp white diagonal glass-sheen slashes (`///`),
+   * and tiny icicle teeth along exposed bottom edges (`!hasD`).
+   */
+  private drawIceTile(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    s: number,
+    hasL: boolean,
+    hasR: boolean,
+    hasD: boolean,
+  ): void {
+    ctx.save();
+    const r = s * 0.18;
+    const rTL = hasL ? 0 : r;
+    const rTR = hasR ? 0 : r;
+    const rBR = hasR ? 0 : r * 0.85;
+    const rBL = hasL ? 0 : r * 0.85;
+    const w = s + (hasR ? 0.6 : 0);
+    const h = s + 0.4;
+
+    // Main glacial cyan body
+    ctx.fillStyle = '#7AD7F7';
+    this.roundedRectPath(ctx, x, y, w, h, rTL, rTR, rBR, rBL);
+    ctx.fill();
+
+    // Top bright crystal chamfer bevel
+    ctx.fillStyle = '#C7F2FF';
+    this.roundedRectPath(
+      ctx,
+      x + (hasL ? 0 : s * 0.05),
+      y + s * 0.04,
+      w - (hasL ? 0 : s * 0.05) - (hasR ? 0 : s * 0.05),
+      s * 0.24,
+      rTL * 0.6,
+      rTR * 0.6,
+      2,
+      2,
+    );
+    ctx.fill();
+
+    // Lower glacial shadow facet
+    ctx.fillStyle = '#4FB5E0';
+    this.roundedRectPath(
+      ctx,
+      x + (hasL ? 0 : s * 0.04),
+      y + s * 0.72,
+      w - (hasL ? 0 : s * 0.04) - (hasR ? 0 : s * 0.04),
+      s * 0.24,
+      2,
+      2,
+      rBR * 0.6,
+      rBL * 0.6,
+    );
+    ctx.fill();
+
+    // 3 crisp white diagonal glass-sheen slashes (///) — CVD & age-6 unmistakable!
+    ctx.save();
+    this.roundedRectPath(ctx, x + 1, y + 1, s - 2, s - 2, rTL, rTR, rBR, rBL);
+    ctx.clip();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.86)';
+    ctx.lineCap = 'round';
+    ctx.lineWidth = Math.max(2, s * 0.065);
+    ctx.beginPath();
+    ctx.moveTo(x + s * 0.14, y + s * 0.46);
+    ctx.lineTo(x + s * 0.44, y + s * 0.14);
+    ctx.moveTo(x + s * 0.34, y + s * 0.74);
+    ctx.lineTo(x + s * 0.78, y + s * 0.22);
+    ctx.stroke();
+
+    ctx.lineWidth = Math.max(1.5, s * 0.042);
+    ctx.beginPath();
+    ctx.moveTo(x + s * 0.64, y + s * 0.78);
+    ctx.lineTo(x + s * 0.88, y + s * 0.5);
+    ctx.stroke();
+    ctx.restore();
+
+    // Crisp outer crystal border (skipping shared horizontal seams for smooth ice ponds)
+    ctx.strokeStyle = '#1E5F8A';
+    ctx.lineWidth = Math.max(2, s * 0.055);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x + (hasL ? 0 : rTL), y + 1);
+    ctx.lineTo(x + s - (hasR ? 0 : rTR), y + 1);
+    ctx.moveTo(x + (hasL ? 0 : rBL), y + s - 1);
+    ctx.lineTo(x + s - (hasR ? 0 : rBR), y + s - 1);
+    if (!hasL) {
+      ctx.moveTo(x + 1, y + rTL);
+      ctx.lineTo(x + 1, y + s - rBL);
+    }
+    if (!hasR) {
+      ctx.moveTo(x + s - 1, y + rTR);
+      ctx.lineTo(x + s - 1, y + s - rBR);
+    }
+    ctx.stroke();
+
+    // Tiny icicle teeth hanging off exposed bottom edge (!hasD)
+    if (!hasD) {
+      const teeth: ReadonlyArray<[number, number, number]> = [
+        [0.2, 0.14, 0.22],
+        [0.5, 0.16, 0.28],
+        [0.8, 0.13, 0.19],
+      ];
+      for (const [fx, fw, fh] of teeth) {
+        const tx = x + s * fx;
+        const tw = s * fw;
+        const th = s * fh;
+        ctx.fillStyle = '#B8EEFF';
+        ctx.strokeStyle = '#1E5F8A';
+        ctx.lineWidth = Math.max(1.4, s * 0.038);
+        ctx.beginPath();
+        ctx.moveTo(tx - tw * 0.5, y + s - 1);
+        ctx.lineTo(tx, y + s + th);
+        ctx.lineTo(tx + tw * 0.5, y + s - 1);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
     ctx.restore();
   }
 
@@ -1586,11 +1819,12 @@ export class StageRenderer {
     coinsTotal: number,
     switchOn: boolean,
     pressureHeld: boolean,
+    pal: ThemeProfile,
   ): void {
     // Pass 1: Gates & Drawbridges underneath critters/switches/collectibles
     for (const ent of entities) {
       if (ent.kind === ACTOR.GATE && ent.active) {
-        this.drawGate(ctx, s, ent.gx, ent.gy, ent.param, switchOn, mode, t);
+        this.drawGate(ctx, s, ent.gx, ent.gy, ent.param, switchOn, mode, t, pal.isWinter);
       }
     }
 
@@ -2076,6 +2310,7 @@ export class StageRenderer {
     switchOn: boolean,
     mode: 'play' | 'edit',
     t: number,
+    isWinter = false,
   ): void {
     const cells = getGateFootprint(gx, gy, param);
     if (cells.length === 0) return;
@@ -2223,13 +2458,13 @@ export class StageRenderer {
         ctx.save();
         ctx.globalAlpha *= alpha;
 
-        // Chunky oak-gold deck body
-        ctx.fillStyle = '#E0A25E';
+        // Winter Freeze/Thaw Ice Bridge OR Classic Oak Drawbridge
+        ctx.fillStyle = isWinter ? '#7AD7F7' : '#E0A25E';
         this.roundedRectPath(ctx, deckX, deckY, deckW, deckH, rad, rad, rad * 0.7, rad * 0.7);
         ctx.fill();
 
-        // Warm golden top highlight strip
-        ctx.fillStyle = '#FCE09B';
+        // Top highlight strip
+        ctx.fillStyle = isWinter ? '#D8F7FF' : '#FCE09B';
         this.roundedRectPath(
           ctx,
           deckX + s * 0.16,
@@ -2243,13 +2478,13 @@ export class StageRenderer {
         );
         ctx.fill();
 
-        // Lower steel-blue trim girder
+        // Lower trim girder
         const girderH = deckH * 0.26;
-        ctx.fillStyle = '#4A6B8A';
+        ctx.fillStyle = isWinter ? '#3E8BB8' : '#4A6B8A';
         ctx.fillRect(deckX + s * 0.08, deckY + deckH - girderH, deckW - s * 0.16, girderH);
 
-        // Tile plank seam dividers
-        ctx.strokeStyle = '#7A4B24';
+        // Tile plank / crystal facet dividers
+        ctx.strokeStyle = isWinter ? '#1E5F8A' : '#7A4B24';
         ctx.lineWidth = Math.max(1.8, s * 0.045);
         for (let col = minGx + 1; col <= maxGx; col++) {
           const sx = col * s;
@@ -2260,14 +2495,14 @@ export class StageRenderer {
         }
 
         // Bold outer deck ink outline (>= 2px for Crayon B&W)
-        ctx.strokeStyle = ink;
+        ctx.strokeStyle = isWinter ? '#1E5F8A' : ink;
         ctx.lineWidth = lw;
         this.roundedRectPath(ctx, deckX, deckY, deckW, deckH, rad, rad, rad * 0.7, rad * 0.7);
         ctx.stroke();
 
-        // Left steel pivot hinge hub + status gem
-        ctx.fillStyle = '#4A6B8A';
-        ctx.strokeStyle = ink;
+        // Left pivot hinge hub + status gem
+        ctx.fillStyle = isWinter ? '#3E8BB8' : '#4A6B8A';
+        ctx.strokeStyle = isWinter ? '#1E5F8A' : ink;
         ctx.lineWidth = lw;
         ctx.beginPath();
         ctx.arc(hingeX, hingeY, hingeR, 0, Math.PI * 2);
@@ -2282,8 +2517,8 @@ export class StageRenderer {
       };
 
       if (mode === 'edit') {
-        // Dashed deploy footprint outline + 0.78 alpha oak deck so full span reads immediately
-        ctx.strokeStyle = 'rgba(74, 107, 138, 0.72)';
+        // Dashed deploy footprint outline + 0.78 alpha deck so full span reads immediately
+        ctx.strokeStyle = isWinter ? 'rgba(46, 139, 198, 0.75)' : 'rgba(74, 107, 138, 0.72)';
         ctx.lineWidth = lw;
         ctx.setLineDash([5, 4]);
         this.roundedRectPath(ctx, x + 2, y + 2, w - 4, s - 4, s * 0.12, s * 0.12, s * 0.12, s * 0.12);
@@ -2293,12 +2528,12 @@ export class StageRenderer {
       } else if (solid) {
         drawOakDeck(1.0, '#30C567');
       } else {
-        // Retracted Drawbridge in Play mode: translucent dashed ghost outline + solid left pivot hub
-        ctx.fillStyle = 'rgba(224, 162, 94, 0.16)';
+        // Retracted Drawbridge / Thawed Ice Bridge in Play mode
+        ctx.fillStyle = isWinter ? 'rgba(122, 215, 247, 0.2)' : 'rgba(224, 162, 94, 0.16)';
         this.roundedRectPath(ctx, deckX, deckY, deckW, deckH, rad, rad, rad * 0.7, rad * 0.7);
         ctx.fill();
 
-        ctx.strokeStyle = '#4A6B8A';
+        ctx.strokeStyle = isWinter ? '#4CA2D4' : '#4A6B8A';
         ctx.lineWidth = lw;
         ctx.setLineDash([5, 4]);
         this.roundedRectPath(ctx, deckX, deckY, deckW, deckH, rad, rad, rad * 0.7, rad * 0.7);
@@ -2306,8 +2541,8 @@ export class StageRenderer {
         ctx.setLineDash([]);
 
         // Solid left pivot hinge hub with gently pulsing coral gem
-        ctx.fillStyle = '#4A6B8A';
-        ctx.strokeStyle = ink;
+        ctx.fillStyle = isWinter ? '#3E8BB8' : '#4A6B8A';
+        ctx.strokeStyle = isWinter ? '#1E5F8A' : ink;
         ctx.lineWidth = lw;
         ctx.beginPath();
         ctx.arc(hingeX, hingeY, hingeR, 0, Math.PI * 2);
@@ -3023,6 +3258,7 @@ export class StageRenderer {
     crown: EntityState | undefined,
     t: number,
     isWon: boolean,
+    pal?: ThemeProfile,
   ): void {
     ctx.save();
     // PlayerState.x,y is 1x1 tile top-left; feet sit on (p.y + 1.0) * s, center at (p.x + 0.5) * s
@@ -3364,6 +3600,76 @@ export class StageRenderer {
       ctx.beginPath();
       ctx.arc(s * 0.09, -s * 0.49, s * 0.11, 0.15 * Math.PI, 0.85 * Math.PI);
       ctx.stroke();
+    }
+
+    // Cozy Winter Wear (Winter theme only — 100% original generic winter props)
+    if (pal?.isWinter) {
+      ctx.save();
+      if (!isP2) {
+        // P1 Frog: Red knitted pom-pom beanie perched between/above eyes
+        const bob = Math.sin(t * 6 + Math.abs(p.vx) * 0.8) * s * 0.025;
+        ctx.fillStyle = '#E5443A';
+        ctx.strokeStyle = '#7A1D17';
+        ctx.lineWidth = Math.max(1.8, s * 0.048);
+        ctx.beginPath();
+        ctx.arc(s * 0.01, -s * 0.78, s * 0.23, Math.PI * 1.02, -Math.PI * 0.02);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Cream knitted cuff band
+        ctx.fillStyle = '#FFF7E8';
+        ctx.strokeStyle = '#7A1D17';
+        this.roundedRectPath(ctx, -s * 0.23, -s * 0.84, s * 0.48, s * 0.11, s * 0.05, s * 0.05, s * 0.05, s * 0.05);
+        ctx.fill();
+        ctx.stroke();
+
+        // Fluffy white pom-pom
+        ctx.fillStyle = '#FFFFFF';
+        ctx.strokeStyle = '#7A1D17';
+        ctx.beginPath();
+        ctx.arc(s * 0.01 + bob, -s * 1.03, s * 0.095, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        // P2 Frog: Cozy golden earmuffs + warm knitted neck scarf
+        // Earmuff top arch
+        ctx.strokeStyle = '#8C520B';
+        ctx.lineWidth = Math.max(2.2, s * 0.055);
+        ctx.beginPath();
+        ctx.arc(s * 0.01, -s * 0.66, s * 0.29, Math.PI * 1.08, Math.PI * 1.92);
+        ctx.stroke();
+
+        // Golden fluffy earmuff cups
+        for (const mx of [-s * 0.28, s * 0.3]) {
+          ctx.fillStyle = '#FFD43B';
+          ctx.strokeStyle = '#8C520B';
+          ctx.lineWidth = Math.max(1.6, s * 0.042);
+          ctx.beginPath();
+          ctx.ellipse(mx, -s * 0.64, s * 0.085, s * 0.115, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+
+        // Warm golden-amber scarf wrapped around neck + fluttering tail
+        const scarfTail = Math.sin(t * 9 + Math.abs(p.vx)) * s * 0.04;
+        ctx.fillStyle = '#F5A623';
+        ctx.strokeStyle = '#8C520B';
+        ctx.lineWidth = Math.max(1.6, s * 0.042);
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.24, -s * 0.34);
+        ctx.quadraticCurveTo(-s * 0.42, -s * 0.3 + scarfTail, -s * 0.48, -s * 0.18 + scarfTail);
+        ctx.lineTo(-s * 0.36, -s * 0.14 + scarfTail);
+        ctx.quadraticCurveTo(-s * 0.31, -s * 0.24, -s * 0.2, -s * 0.26);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        this.roundedRectPath(ctx, -s * 0.28, -s * 0.37, s * 0.56, s * 0.11, s * 0.05, s * 0.05, s * 0.05, s * 0.05);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // Playful cyan respawn bubble
@@ -3720,7 +4026,7 @@ export class StageRenderer {
     stage: StageData,
     hoverCell: { gx: number; gy: number } | null,
     tool: StampTool,
-    pal: ThemePalette,
+    pal: ThemeProfile,
     t: number,
   ): void {
     ctx.save();
@@ -3815,11 +4121,13 @@ export class StageRenderer {
               ctx.fill();
             }
           } else if (tool.tile === TILE.CRATE) {
-            this.drawCrateTile(ctx, hx, hy, s, undefined, t);
+            this.drawCrateTile(ctx, hx, hy, s, 0, t, pal);
           } else if (tool.tile === TILE.SPIKE) {
-            this.drawSpikeTile(ctx, hx, hy, s);
+            this.drawSpikeTile(ctx, hx, hy, s, pal);
           } else if (tool.tile === TILE.BRIDGE) {
-            this.drawBridgeTile(ctx, hx, hy, s);
+            this.drawBridgeTile(ctx, hx, hy, s, pal);
+          } else if (tool.tile === TILE.ICE) {
+            this.drawIceTile(ctx, hx, hy, s, false, false, false);
           } else if (tool.tile === TILE.MOVER_H || tool.tile === TILE.MOVER_V) {
             this.drawMovers(ctx, s, [
               {
@@ -3853,25 +4161,31 @@ export class StageRenderer {
           else if (tool.actor === ACTOR.SWITCH) {
             this.drawSwitch(ctx, cx, (hoverCell.gy + 1) * s, s, hoverParam, false, false, 0, 'edit', t);
           } else if (tool.actor === ACTOR.GATE) {
-            this.drawGate(ctx, s, hoverCell.gx, hoverCell.gy, hoverParam, false, 'edit', t);
+            this.drawGate(ctx, s, hoverCell.gx, hoverCell.gy, hoverParam, false, 'edit', t, pal.isWinter);
           } else if (tool.actor === ACTOR.CRITTER) {
             this.drawCritter(ctx, cx, (hoverCell.gy + 1) * s, s, hoverParam, 0, 0, 'edit', t, 0);
           } else if (tool.actor === ACTOR.FROG1 || tool.actor === ACTOR.FROG2) {
-            ctx.fillStyle = tool.actor === ACTOR.FROG1 ? '#39C05E' : '#29B6C9';
-            ctx.beginPath();
-            ctx.arc(cx, cy + s * 0.08, s * 0.34, 0, Math.PI * 2);
-            ctx.fill();
-            if (tool.actor === ACTOR.FROG2) {
-              ctx.fillStyle = '#FF7A45';
-              ctx.fillRect(cx - s * 0.24, cy - s * 0.14, s * 0.48, s * 0.09);
-              ctx.fillStyle = '#FFD43B';
-              ctx.beginPath();
-              ctx.moveTo(cx - s * 0.05, cy - s * 0.22);
-              ctx.lineTo(cx + s * 0.08, cy - s * 0.44);
-              ctx.lineTo(cx + s * 0.12, cy - s * 0.22);
-              ctx.closePath();
-              ctx.fill();
-            }
+            const ghostPlayer: PlayerState = {
+              id: tool.actor === ACTOR.FROG2 ? 1 : 0,
+              x: hoverCell.gx,
+              y: hoverCell.gy,
+              vx: 0,
+              vy: 0,
+              spawnX: hoverCell.gx,
+              spawnY: hoverCell.gy,
+              facing: 1,
+              grounded: true,
+              coyoteTicks: 0,
+              jumpBufTicks: 0,
+              squashX: 1,
+              squashY: 1,
+              speedTicks: 0,
+              portalCdTicks: 0,
+              respawnTicks: 0,
+              prevJump: false,
+              trail: [],
+            };
+            this.drawFrog(ctx, s, ghostPlayer, undefined, t, false, pal);
           }
         }
       }
@@ -3913,7 +4227,13 @@ export class StageRenderer {
     const isBlocked = (gx: number, gy: number): boolean => {
       if (gateSolidSet.has(tileIndex(gx, gy))) return true;
       const tile = this.getTile(stage, gx, gy);
-      return tile === TILE.GRASS || tile === TILE.DIRT || tile === TILE.CRATE || tile === TILE.SPIKE;
+      return (
+        tile === TILE.GRASS ||
+        tile === TILE.DIRT ||
+        tile === TILE.CRATE ||
+        tile === TILE.SPIKE ||
+        tile === TILE.ICE
+      );
     };
 
     const GRAVITY = 18.5;

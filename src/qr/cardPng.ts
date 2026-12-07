@@ -7,7 +7,7 @@
  * QR modules and >= 4-module quiet zone so exported PNGs re-scan reliably.
  */
 
-import type { IconId, QrMatrix, StageData } from '../core/types';
+import { THEME, type IconId, type QrMatrix, type StageData } from '../core/types';
 import type { QrLinkMode } from './urlCodec';
 
 export interface CardPngOptions {
@@ -247,11 +247,40 @@ export function convertCanvasToCrayonLineArt(src: HTMLCanvasElement): HTMLCanvas
   return out;
 }
 
+function drawTinySnowflake(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  r: number,
+  strokeColor: string,
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.strokeStyle = strokeColor;
+  ctx.lineWidth = 2;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 3; i++) {
+    const a = (i * Math.PI) / 3;
+    const dx = Math.cos(a) * r;
+    const dy = Math.sin(a) * r;
+    ctx.beginPath();
+    ctx.moveTo(-dx, -dy);
+    ctx.lineTo(dx, dy);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.22, 0, Math.PI * 2);
+  ctx.fillStyle = strokeColor;
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawCardShell(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
   inkSaver: boolean,
+  isWinter: boolean,
 ): void {
   ctx.save();
   if (inkSaver) {
@@ -264,9 +293,21 @@ function drawCardShell(
     ctx.stroke();
 
     roundedRectPath(ctx, x + 12, y + 12, CARD_WIDTH - 24, CARD_HEIGHT - 24, CARD_RADIUS - 8);
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = isWinter ? 2.4 : 1.5;
+    ctx.strokeStyle = isWinter ? '#1E293B' : '#CBD5E1';
     ctx.stroke();
+
+    if (isWinter) {
+      const inset = 28;
+      for (const [cx, cy] of [
+        [x + inset, y + inset],
+        [x + CARD_WIDTH - inset, y + inset],
+        [x + inset, y + CARD_HEIGHT - inset],
+        [x + CARD_WIDTH - inset, y + CARD_HEIGHT - inset],
+      ] as const) {
+        drawTinySnowflake(ctx, cx, cy, 11, '#1E293B');
+      }
+    }
     ctx.restore();
     return;
   }
@@ -276,19 +317,31 @@ function drawCardShell(
   ctx.fillStyle = 'rgba(72, 54, 34, 0.14)';
   ctx.fill();
 
-  // Warm cream card stock
+  // Warm cream card stock (stays ink-light #FFFBF2 in Winter too!)
   roundedRectPath(ctx, x, y, CARD_WIDTH, CARD_HEIGHT, CARD_RADIUS);
   ctx.fillStyle = '#FFFBF2';
   ctx.fill();
   ctx.lineWidth = 5;
-  ctx.strokeStyle = '#DFCDB2';
+  ctx.strokeStyle = isWinter ? '#7EB8E6' : '#DFCDB2';
   ctx.stroke();
 
-  // Subtle inner cream frame line
+  // Inner frame hairline (0.4mm frost-blue hairline in Winter)
   roundedRectPath(ctx, x + 12, y + 12, CARD_WIDTH - 24, CARD_HEIGHT - 24, CARD_RADIUS - 8);
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = '#F2E5CF';
+  ctx.lineWidth = isWinter ? 3 : 2;
+  ctx.strokeStyle = isWinter ? '#7EB8E6' : '#F2E5CF';
   ctx.stroke();
+
+  if (isWinter) {
+    const inset = 28;
+    for (const [cx, cy] of [
+      [x + inset, y + inset],
+      [x + CARD_WIDTH - inset, y + inset],
+      [x + inset, y + CARD_HEIGHT - inset],
+      [x + CARD_WIDTH - inset, y + CARD_HEIGHT - inset],
+    ] as const) {
+      drawTinySnowflake(ctx, cx, cy, 11, '#7EB8E6');
+    }
+  }
   ctx.restore();
 }
 
@@ -1164,7 +1217,8 @@ function drawEmblemIcon(
 
 function drawFrontCard(ctx: CanvasRenderingContext2D, opts: CardPngOptions): void {
   const inkSaver = Boolean(opts.inkSaver);
-  drawCardShell(ctx, FRONT_CARD_X, CARD_Y, inkSaver);
+  const isWinter = opts.stage.themeId === THEME.WINTER;
+  drawCardShell(ctx, FRONT_CARD_X, CARD_Y, inkSaver, isWinter);
 
   // Stage artwork frame
   const artX = FRONT_CARD_X + 28;
@@ -1421,7 +1475,8 @@ function drawBackModeBadge(
 
 function drawBackCard(ctx: CanvasRenderingContext2D, opts: CardPngOptions): void {
   const inkSaver = Boolean(opts.inkSaver);
-  drawCardShell(ctx, BACK_CARD_X, CARD_Y, inkSaver);
+  const isWinter = opts.stage.themeId === THEME.WINTER;
+  drawCardShell(ctx, BACK_CARD_X, CARD_Y, inkSaver, isWinter);
 
   const centerX = BACK_CARD_X + CARD_WIDTH / 2;
   const bg = inkSaver ? '#FFFFFF' : ICON_PASTEL_BG[opts.stage.iconId] ?? ICON_PASTEL_BG[0];

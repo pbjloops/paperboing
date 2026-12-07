@@ -66,8 +66,13 @@ const AIR_ACCEL = 24.0;
 const TURBO_AIR_ACCEL = 32.0;
 const GROUND_DECEL = 38.0;
 const AIR_DECEL = 5.5;
+const ICE_ACCEL = 15.0;
+const TURBO_ICE_ACCEL = 22.0;
+const ICE_DECEL = 3.8;
+const ICE_OVERSPEED_DECAY = 3.2;
 const AIR_OVERSPEED_DECAY = 0.8;
 const GROUND_OVERSPEED_DECAY = 18.0;
+const CRITTER_ICE_SPEED_MULT = 1.5;
 const JUMP_VY = -9.3;
 const TURBO_JUMP_VY = -10.2;
 const COYOTE_TICKS = 6;
@@ -122,7 +127,8 @@ function isSpawnBlockedTile(tile: number): boolean {
     tile === TILE.CRATE ||
     tile === TILE.MOVER_H ||
     tile === TILE.MOVER_V ||
-    tile === TILE.SPIKE
+    tile === TILE.SPIKE ||
+    tile === TILE.ICE
   );
 }
 
@@ -133,8 +139,39 @@ function isSupportTile(tile: number): boolean {
     tile === TILE.CRATE ||
     tile === TILE.BRIDGE ||
     tile === TILE.MOVER_H ||
-    tile === TILE.MOVER_V
+    tile === TILE.MOVER_V ||
+    tile === TILE.ICE
   );
+}
+
+function isStandingOnIce(
+  stage: StageData,
+  x: number,
+  y: number,
+  leftOff: number,
+  rightOff: number,
+  bottomOff: number,
+): boolean {
+  const belowGy = Math.floor(y + bottomOff + 0.05);
+  if (belowGy < 0 || belowGy >= GRID_H) {
+    return false;
+  }
+  const centerGx = clampGridX(x + 0.5);
+  const centerTile = getTileSafe(stage, centerGx, belowGy);
+  if (centerTile === TILE.ICE) {
+    return true;
+  }
+  if (centerTile !== TILE.EMPTY && centerTile !== TILE.MOVER_H && centerTile !== TILE.MOVER_V) {
+    return false;
+  }
+  const minGx = clampGridX(x + leftOff + 0.04);
+  const maxGx = clampGridX(x + rightOff - 0.04);
+  for (let gx = minGx; gx <= maxGx; gx += 1) {
+    if (getTileSafe(stage, gx, belowGy) === TILE.ICE) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function buildStageGateSolidMap(stage: StageData, switchOn: boolean): Uint8Array {
@@ -445,7 +482,7 @@ function isSolidTile(
     return true;
   }
   const tile = idx < stage.tiles.length ? (stage.tiles[idx] ?? TILE.EMPTY) : TILE.EMPTY;
-  if (tile === TILE.GRASS || tile === TILE.DIRT || tile === TILE.SPIKE) {
+  if (tile === TILE.GRASS || tile === TILE.DIRT || tile === TILE.SPIKE || tile === TILE.ICE) {
     return true;
   }
   if (tile === TILE.CRATE) {
@@ -651,6 +688,10 @@ function stepCritters(
     }
 
     // Horizontal advance with bounds, wall/closed-gate/spike turn, and ledge-turn probe
+    const onIce =
+      grounded && isStandingOnIce(stage, ent.x, ent.y, CRIT_LEFT, CRIT_RIGHT, CRIT_BOTTOM);
+    const effectiveSpeed = onIce ? speed * CRITTER_ICE_SPEED_MULT : speed;
+    ent.vx = dir * effectiveSpeed;
     const nextX = ent.x + ent.vx * FIXED_DT;
     let turnAround = false;
 
@@ -704,7 +745,7 @@ function stepCritters(
     }
 
     if (turnAround) {
-      ent.vx = -dir * speed;
+      ent.vx = -dir * effectiveSpeed;
     } else {
       ent.x = clamp(nextX, -CRIT_LEFT, GRID_W - CRIT_RIGHT);
     }
@@ -1006,21 +1047,33 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
     }
 
     const turbo = player.speedTicks > 0;
+    const onIce =
+      player.grounded &&
+      isStandingOnIce(stage, player.x, player.y, HB_LEFT, HB_RIGHT, HB_BOTTOM);
     const maxVx = turbo ? TURBO_RUN_VX : MAX_RUN_VX;
     const accel = player.grounded
-      ? turbo
-        ? TURBO_GROUND_ACCEL
-        : GROUND_ACCEL
+      ? onIce
+        ? turbo
+          ? TURBO_ICE_ACCEL
+          : ICE_ACCEL
+        : turbo
+          ? TURBO_GROUND_ACCEL
+          : GROUND_ACCEL
       : turbo
         ? TURBO_AIR_ACCEL
         : AIR_ACCEL;
-    const decel = player.grounded ? GROUND_DECEL : AIR_DECEL;
+    const decel = player.grounded ? (onIce ? ICE_DECEL : GROUND_DECEL) : AIR_DECEL;
 
     if (dir !== 0) {
       const sameDirOverspeed =
         (dir > 0 && player.vx > maxVx) || (dir < 0 && player.vx < -maxVx);
       if (sameDirOverspeed) {
-        const decay = (player.grounded ? GROUND_OVERSPEED_DECAY : AIR_OVERSPEED_DECAY) * FIXED_DT;
+        const decay =
+          (player.grounded
+            ? onIce
+              ? ICE_OVERSPEED_DECAY
+              : GROUND_OVERSPEED_DECAY
+            : AIR_OVERSPEED_DECAY) * FIXED_DT;
         if (dir > 0) {
           player.vx = Math.max(maxVx, player.vx - decay);
         } else {
@@ -1204,14 +1257,24 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
     }
 
     // Landing feedback & gentle step rhythm
+    const nowOnIce =
+      player.grounded &&
+      isStandingOnIce(stage, player.x, player.y, HB_LEFT, HB_RIGHT, HB_BOTTOM);
     if (!wasGrounded && player.grounded) {
       player.squashX = 1.24;
       player.squashY = 0.78;
       state.events.push(
-        { type: 'sfx', sound: 'step' },
+        { type: 'sfx', sound: nowOnIce ? 'skate' : 'step' },
         { type: 'fx', kind: 'dust', x: player.x + 0.5, y: player.y + 0.96 },
       );
-    } else if (player.grounded && Math.abs(player.vx) > 2.2 && state.tick % 14 === 0) {
+    } else if (
+      player.grounded &&
+      nowOnIce &&
+      Math.abs(player.vx) > 2.2 &&
+      (!onIce || state.tick % 14 === 0)
+    ) {
+      state.events.push({ type: 'sfx', sound: 'skate' });
+    } else if (player.grounded && !nowOnIce && Math.abs(player.vx) > 2.2 && state.tick % 14 === 0) {
       state.events.push({ type: 'sfx', sound: 'step' });
     }
 
@@ -1277,6 +1340,8 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
           }
         } else if (tile === TILE.SPIKE) {
           pushUniqueTileHit(hits, player.id, RULE_TRIGGER.SPIKE, gx, gy);
+        } else if (tile === TILE.ICE) {
+          pushUniqueTileHit(hits, player.id, RULE_TRIGGER.ICE, gx, gy);
         }
       }
     }

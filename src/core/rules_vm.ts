@@ -73,7 +73,7 @@ function isTileBlockingAt(state: SimState, stage: StageData, gx: number, gy: num
     return true;
   }
   const tile = stage.tiles[tileIndex(gx, gy)] ?? TILE.EMPTY;
-  if (tile === TILE.GRASS || tile === TILE.DIRT || tile === TILE.SPIKE) {
+  if (tile === TILE.GRASS || tile === TILE.DIRT || tile === TILE.SPIKE || tile === TILE.ICE) {
     return true;
   }
   if (tile === TILE.CRATE) {

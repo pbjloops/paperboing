@@ -16,7 +16,13 @@
 
 import { encodeStage } from '../core/codec';
 import { createSim, stepSim } from '../core/physics';
-import { STARTER_STAGES, getStarterStage } from '../core/presets';
+import {
+  STARTER_PACK,
+  STARTER_STAGES,
+  WINTER_STARTER_START_INDEX,
+  getStarterPackStage,
+  getStarterStage,
+} from '../core/presets';
 import { remixStage } from '../core/remix';
 import {
   ACTOR,
@@ -26,6 +32,7 @@ import {
   RULE_ACTION,
   RULE_SUBJECT,
   RULE_TRIGGER,
+  THEME,
   THEME_IDS,
   TILE,
   cloneStage,
@@ -39,7 +46,6 @@ import {
   type RuleTrigger,
   type SimState,
   type StageData,
-  type ThemeId,
   type TileId,
 } from '../core/types';
 import { toySynth } from '../audio/synth';
@@ -57,6 +63,7 @@ import {
 import { QrModal } from './QrModal';
 import { StageRenderer, type StampTool } from './renderer';
 import { RuleRack } from './RuleRack';
+import { getThemeProfile } from './themes';
 import {
   TouchControls,
   createPortraitGuard,
@@ -68,6 +75,7 @@ export type StudioMode = 'play' | 'edit';
 
 const MAX_UNDO_STEPS = 25;
 const RULE_HINT_STORAGE_KEY = 'paperboing_rule_hint_seen';
+const SNOW_ENABLED_STORAGE_KEY = 'paperboing_snow_enabled';
 const PLAY_LOCK_HOLD_MS = 2000;
 const PLAY_LOCK_REVEAL_MS = 150;
 const DOCK_MAX_RULE_ICONS = 4;
@@ -104,8 +112,31 @@ function saveRuleHintSeen(): void {
   }
 }
 
+function loadSnowEnabled(): boolean {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(SNOW_ENABLED_STORAGE_KEY);
+      if (raw === '0' || raw === 'false') return false;
+    }
+  } catch {
+    // Ignore storage read errors in private mode or locked tablets
+  }
+  return true;
+}
+
+function saveSnowEnabled(enabled: boolean): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SNOW_ENABLED_STORAGE_KEY, enabled ? '1' : '0');
+    }
+  } catch {
+    // Ignore storage write errors in private mode or locked tablets
+  }
+}
+
 const STAMP_TILES: readonly TileId[] = [
   TILE.GRASS,
+  TILE.ICE,
   TILE.CRATE,
   TILE.BRIDGE,
   TILE.SPIKE,
@@ -182,6 +213,7 @@ function triggerForActor(kind: ActorKind): RuleTrigger | null {
 function triggerForTile(tile: TileId): RuleTrigger | null {
   if (tile === TILE.CRATE) return RULE_TRIGGER.CRATE;
   if (tile === TILE.SPIKE) return RULE_TRIGGER.SPIKE;
+  if (tile === TILE.ICE) return RULE_TRIGGER.ICE;
   return null;
 }
 
@@ -200,20 +232,16 @@ const SOLID_TILES = new Set<TileId>([
   TILE.MOVER_H,
   TILE.MOVER_V,
   TILE.SPIKE,
+  TILE.ICE,
 ]);
-
-const THEME_SWATCHES: Record<ThemeId, string> = {
-  0: 'linear-gradient(135deg, #62B8FA 50%, #39C05E 50%)',
-  1: 'linear-gradient(135deg, #FF865E 50%, #FFD43B 50%)',
-  2: 'linear-gradient(135deg, #24356B 50%, #62DB9E 50%)',
-  3: 'linear-gradient(135deg, #FF9CC7 50%, #93E5BE 50%)',
-};
 
 export class PaperBoingApp {
   private readonly root: HTMLElement;
   private lang: Lang;
   private mode: StudioMode = 'play';
   private activeStarterIdx = 0;
+  private activePackIdx = 0;
+  private snowEnabled: boolean;
   private stage: StageData;
   private sim: SimState;
   private undoStack: StageData[] = [];
@@ -237,6 +265,8 @@ export class PaperBoingApp {
   private dockRulesExpanded = false;
   private inputPopoverOpen = false;
   private inputPopoverEl: HTMLDivElement | null = null;
+  private themePopoverOpen = false;
+  private themePopoverEl: HTMLDivElement | null = null;
   private lastGamepadSyncKey = '';
   private lastGamepadAnyActive = false;
   private audioHintTimer: number | null = null;
@@ -267,6 +297,7 @@ export class PaperBoingApp {
   private readonly boardEl: HTMLElement;
   private readonly topBarEl: HTMLElement;
   private readonly stampBarEl: HTMLDivElement;
+  private readonly stageWrapEl: HTMLDivElement;
   private readonly canvasEl: HTMLCanvasElement;
   private readonly ruleRackEl: HTMLElement;
   private readonly dockRuleStripEl: HTMLDivElement;
@@ -278,12 +309,17 @@ export class PaperBoingApp {
   private readonly winOverlayEl: HTMLDivElement;
   private readonly scanSaveToastEl: HTMLDivElement;
   private readonly hashErrorToastEl: HTMLDivElement;
+  private readonly noticeToastEl: HTMLDivElement;
+  private readonly swUpdateToastEl: HTMLDivElement;
   private readonly ruleHintEl: HTMLDivElement;
 
   private scanToastStage: StageData | null = null;
   private scanToastTimer: number | null = null;
   private hashErrorVisible = false;
   private hashErrorTimer: number | null = null;
+  private noticeText = '';
+  private noticeTimer: number | null = null;
+  private swUpdateReady = false;
   private ruleHintDismissed: boolean;
   private qrModalTracksActiveStage = true;
 
@@ -299,11 +335,13 @@ export class PaperBoingApp {
   private readonly onRuleRackInteractBound: () => void;
   private readonly onDocPointerDownBound: (e: PointerEvent) => void;
   private readonly onWindowResizeBound: () => void;
+  private readonly onSwUpdateBound: () => void;
 
   constructor(root: HTMLElement) {
     this.root = root;
     this.lang = loadLang();
     this.ruleHintDismissed = loadRuleHintSeen();
+    this.snowEnabled = loadSnowEnabled();
     this.stage = getStarterStage(0);
     this.sim = createSim(this.stage);
     this.input = new InputManager();
@@ -330,6 +368,7 @@ export class PaperBoingApp {
 
     const stageWrap = document.createElement('div');
     stageWrap.className = 'stage-wrap';
+    this.stageWrapEl = stageWrap;
 
     const canvas = document.createElement('canvas');
     canvas.className = 'stage-canvas';
@@ -361,6 +400,20 @@ export class PaperBoingApp {
     hashErrorToast.setAttribute('role', 'status');
     this.hashErrorToastEl = hashErrorToast;
 
+    // Non-blocking Editor Notice Toast (e.g. 16-actor cap feedback)
+    const noticeToast = document.createElement('div');
+    noticeToast.className = 'stage-notice-toast is-hidden';
+    noticeToast.dataset.testid = 'stage-notice-toast';
+    noticeToast.setAttribute('role', 'status');
+    this.noticeToastEl = noticeToast;
+
+    // Non-blocking Service Worker Update Toast
+    const swUpdateToast = document.createElement('div');
+    swUpdateToast.className = 'sw-update-toast is-hidden';
+    swUpdateToast.dataset.testid = 'sw-update-toast';
+    swUpdateToast.setAttribute('role', 'status');
+    this.swUpdateToastEl = swUpdateToast;
+
     // Non-blocking Win Celebration Overlay
     const winOverlay = document.createElement('div');
     winOverlay.className = 'win-overlay is-hidden';
@@ -374,7 +427,16 @@ export class PaperBoingApp {
     ruleHint.setAttribute('aria-hidden', 'true');
     this.ruleHintEl = ruleHint;
 
-    stageWrap.append(canvas, coopHud, scanSaveToast, hashErrorToast, winOverlay, ruleHint);
+    stageWrap.append(
+      canvas,
+      coopHud,
+      scanSaveToast,
+      hashErrorToast,
+      noticeToast,
+      swUpdateToast,
+      winOverlay,
+      ruleHint,
+    );
 
     const ruleRackEl = document.createElement('section');
     ruleRackEl.className = 'rule-rack';
@@ -443,11 +505,12 @@ export class PaperBoingApp {
         this.syncControlsState();
         this.renderCoopHud();
         this.renderRuleHint();
+        this.renderStageNow();
       },
     });
 
     this.cardBoxModal = new CardBoxModal(cardBox, this.renderer, {
-      onLoadStage: (loaded) => this.handleLoadFromCardBox(loaded),
+      onLoadStage: (loaded, starterIndex) => this.handleLoadFromCardBox(loaded, starterIndex),
       onPrintDeck: (stages) => {
         toySynth.play('cardFlip');
         this.dismissScanSaveToast();
@@ -472,12 +535,17 @@ export class PaperBoingApp {
         this.syncControlsState();
         this.renderCoopHud();
         this.renderRuleHint();
+        this.renderStageNow();
       },
     });
 
     this.bindCanvasPointerEvents();
 
     this.onKeyDownBound = (e) => {
+      if (e.key === 'Escape' && this.themePopoverOpen) {
+        this.closeThemePopover();
+        return;
+      }
       if (e.key === 'Escape' && this.inputPopoverOpen) {
         this.closeInputPopover();
         return;
@@ -509,23 +577,40 @@ export class PaperBoingApp {
       this.tryImportFromLocation(false);
     };
     this.onDocPointerDownBound = (e) => {
-      if (!this.inputPopoverOpen || !this.inputPopoverEl) return;
       const target = e.target as Node | null;
       if (!target) return;
-      if (this.inputPopoverEl.contains(target)) return;
-      const anchor = this.topBarEl.querySelector('[data-testid="touch-toggle-btn"]');
-      if (anchor && anchor.contains(target)) return;
-      this.closeInputPopover();
+      if (this.inputPopoverOpen && this.inputPopoverEl) {
+        const anchor = this.topBarEl.querySelector('[data-testid="touch-toggle-btn"]');
+        if (!this.inputPopoverEl.contains(target) && (!anchor || !anchor.contains(target))) {
+          this.closeInputPopover();
+        }
+      }
+      if (this.themePopoverOpen && this.themePopoverEl) {
+        const anchor = this.stampBarEl.querySelector('[data-testid="theme-btn"]');
+        if (!this.themePopoverEl.contains(target) && (!anchor || !anchor.contains(target))) {
+          this.closeThemePopover();
+        }
+      }
     };
     this.onWindowResizeBound = () => {
+      this.renderer.invalidateViewport();
       if (this.inputPopoverOpen) {
         this.positionInputPopover();
       }
+      if (this.themePopoverOpen) {
+        this.positionThemePopover();
+      }
+      this.updateStampPaletteFade();
+    };
+    this.onSwUpdateBound = () => {
+      this.swUpdateReady = true;
+      this.renderSwUpdateToast();
     };
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('beforeprint', this.onBeforePrintBound);
     window.addEventListener('hashchange', this.onHashChangeBound);
     window.addEventListener('resize', this.onWindowResizeBound);
+    window.addEventListener('paperboing-sw-update', this.onSwUpdateBound);
     document.addEventListener('pointerdown', this.onDocPointerDownBound);
 
     // Expose read-only inspection hook for E2E verification
@@ -553,6 +638,7 @@ export class PaperBoingApp {
 
     // Initial UI render + start 60Hz loop
     document.documentElement.lang = this.lang;
+    this.syncStageTheme();
     this.syncControlsState();
     this.renderAllChrome();
     this.lastFrameMs = performance.now();
@@ -565,21 +651,40 @@ export class PaperBoingApp {
     window.removeEventListener('beforeprint', this.onBeforePrintBound);
     window.removeEventListener('hashchange', this.onHashChangeBound);
     window.removeEventListener('resize', this.onWindowResizeBound);
+    window.removeEventListener('paperboing-sw-update', this.onSwUpdateBound);
     document.removeEventListener('pointerdown', this.onDocPointerDownBound);
     this.ruleRackEl.removeEventListener('pointerdown', this.onRuleRackInteractBound);
     this.ruleRackEl.removeEventListener('click', this.onRuleRackInteractBound);
     this.cancelLockHold();
     this.clearAudioHint();
     this.closeInputPopover();
+    this.closeThemePopover();
     this.dismissScanSaveToast();
     this.dismissHashErrorToast();
+    this.dismissNoticeToast();
     this.disposeGestureGuards();
+    this.renderer.destroy();
     this.portraitGuard.destroy();
     this.touchControls.destroy();
     this.input.destroy();
     this.ruleRack.destroy();
     this.qrModal.destroy();
     this.cardBoxModal.destroy();
+  }
+
+  private syncStageTheme(): void {
+    toySynth.setTheme(this.stage.themeId);
+    this.stageWrapEl.classList.toggle('is-winter-theme', this.stage.themeId === THEME.WINTER);
+  }
+
+  private renderStageNow(): void {
+    this.renderer.render(this.stage, this.sim, {
+      mode: this.mode,
+      hoverCell: this.mode === 'edit' ? this.hoverCell : null,
+      stampTool: this.stampTool,
+      timeSec: this.animTimeSec,
+      snowEnabled: this.snowEnabled,
+    });
   }
 
   private isAnyModalOpen(): boolean {
@@ -599,6 +704,7 @@ export class PaperBoingApp {
   }
 
   private renderAllChrome(): void {
+    this.syncStageTheme();
     this.renderTopBar();
     this.renderStampBar();
     this.renderDockRuleStrip();
@@ -606,12 +712,20 @@ export class PaperBoingApp {
     this.renderWinOverlay();
     this.renderScanSaveToast();
     this.renderHashErrorToast();
+    this.renderNoticeToast();
+    this.renderSwUpdateToast();
     this.renderRuleHint();
     this.ruleRack.setState(this.stage.rules, this.lang);
     this.boardEl.classList.toggle('is-edit-mode', this.mode === 'edit');
     this.stampBarEl.classList.toggle('is-hidden', this.mode !== 'edit');
+    if (this.mode !== 'edit') {
+      this.closeThemePopover();
+    }
     if (this.inputPopoverOpen) {
       this.renderInputPopoverContent();
+    }
+    if (this.themePopoverOpen) {
+      this.renderThemePopoverContent();
     }
   }
 
@@ -768,6 +882,7 @@ export class PaperBoingApp {
       toySynth.play('cardFlip');
       this.ruleRack.closePicker();
       this.closeInputPopover();
+      this.closeThemePopover();
       this.dismissScanSaveToast();
       this.cardBoxModal.setLocked(this.playLocked);
       this.cardBoxModal.open(this.stage, this.lang);
@@ -786,6 +901,7 @@ export class PaperBoingApp {
       toySynth.play('cardFlip');
       this.ruleRack.closePicker();
       this.closeInputPopover();
+      this.closeThemePopover();
       this.dismissScanSaveToast();
       this.qrModalTracksActiveStage = true;
       this.qrModal.setLocked(this.playLocked);
@@ -1064,25 +1180,33 @@ export class PaperBoingApp {
       palette.append(btn);
     }
 
-    // Pinned Right Controls: Theme Cycle + Eraser + Undo (NO duplicate reset-btn!)
+    // Pinned Right Controls: Theme & Snow Popover + Eraser + Undo (NO duplicate reset-btn!)
     const utils = document.createElement('div');
     utils.className = 'stamp-utils';
 
     const themeBtn = document.createElement('button');
     themeBtn.type = 'button';
-    themeBtn.className = 'stamp-tool-btn stamp-theme-btn';
+    themeBtn.className = `stamp-tool-btn stamp-theme-btn ${this.themePopoverOpen ? 'is-selected' : ''}`;
     themeBtn.dataset.testid = 'theme-btn';
     const themeLabel = t(this.lang, `theme_${this.stage.themeId}` as StringKey);
-    themeBtn.title = themeLabel;
+    themeBtn.title = `${t(this.lang, 'themeTitle')}: ${themeLabel}`;
     themeBtn.setAttribute('aria-label', themeLabel);
-    themeBtn.innerHTML = `<span class="theme-swatch" style="background:${THEME_SWATCHES[this.stage.themeId]}"></span>`;
-    themeBtn.addEventListener('click', () => {
+    themeBtn.setAttribute('aria-haspopup', 'dialog');
+    themeBtn.setAttribute('aria-expanded', String(this.themePopoverOpen));
+    const activeThemeProfile = getThemeProfile(this.stage.themeId);
+    themeBtn.innerHTML =
+      `<span class="theme-swatch" style="background:${activeThemeProfile.swatch}"></span>` +
+      (this.stage.themeId === THEME.WINTER
+        ? `<span class="stamp-badge stamp-badge-winter" aria-hidden="true">${getUiIconSvg('snowflake')}</span>`
+        : '');
+    themeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
       toySynth.play('uiPop');
-      this.pushUndoSnapshot();
-      this.clearStageLocked();
-      const nextIdx = (THEME_IDS.indexOf(this.stage.themeId) + 1) % THEME_IDS.length;
-      this.stage.themeId = THEME_IDS[nextIdx] ?? 0;
-      this.renderStampBar();
+      if (this.themePopoverOpen) {
+        this.closeThemePopover();
+      } else {
+        this.openThemePopover();
+      }
     });
 
     const eraserBtn = document.createElement('button');
@@ -1109,7 +1233,140 @@ export class PaperBoingApp {
     undoBtn.addEventListener('click', () => this.handleUndo());
 
     utils.append(themeBtn, eraserBtn, undoBtn);
+    palette.addEventListener('scroll', () => this.updateStampPaletteFade(), { passive: true });
     this.stampBarEl.append(palette, utils);
+    window.requestAnimationFrame(() => this.updateStampPaletteFade());
+  }
+
+  private updateStampPaletteFade(): void {
+    const palette = this.stampBarEl.querySelector<HTMLElement>('.stamp-palette');
+    if (!palette) return;
+    const maxScroll = palette.scrollWidth - palette.clientWidth;
+    if (maxScroll <= 2) {
+      palette.classList.remove('has-fade-left', 'has-fade-right');
+      return;
+    }
+    palette.classList.toggle('has-fade-left', palette.scrollLeft > 4);
+    palette.classList.toggle('has-fade-right', palette.scrollLeft < maxScroll - 4);
+  }
+
+  private openThemePopover(): void {
+    this.ruleRack.closePicker();
+    this.closeInputPopover();
+    this.themePopoverOpen = true;
+    if (!this.themePopoverEl) {
+      const pop = document.createElement('div');
+      pop.className = 'theme-popover';
+      pop.dataset.testid = 'theme-popover';
+      pop.setAttribute('role', 'dialog');
+      document.body.append(pop);
+      this.themePopoverEl = pop;
+    }
+    this.renderThemePopoverContent();
+    this.positionThemePopover();
+    this.syncThemeButtonAria();
+  }
+
+  private closeThemePopover(): void {
+    if (!this.themePopoverOpen && !this.themePopoverEl) return;
+    this.themePopoverOpen = false;
+    if (this.themePopoverEl) {
+      this.themePopoverEl.remove();
+      this.themePopoverEl = null;
+    }
+    this.syncThemeButtonAria();
+  }
+
+  private syncThemeButtonAria(): void {
+    const btn = this.stampBarEl.querySelector<HTMLButtonElement>('[data-testid="theme-btn"]');
+    if (!btn) return;
+    btn.setAttribute('aria-expanded', String(this.themePopoverOpen));
+    btn.classList.toggle('is-selected', this.themePopoverOpen);
+  }
+
+  private renderThemePopoverContent(): void {
+    if (!this.themePopoverEl) return;
+    const pop = this.themePopoverEl;
+    pop.setAttribute('aria-label', t(this.lang, 'themeTitle'));
+    pop.innerHTML = '';
+
+    const grid = document.createElement('div');
+    grid.className = 'theme-popover-grid';
+    grid.setAttribute('role', 'group');
+
+    for (const id of THEME_IDS) {
+      const prof = getThemeProfile(id);
+      const label = t(this.lang, `theme_${id}` as StringKey);
+      const active = this.stage.themeId === id;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `theme-opt-btn ${active ? 'is-selected' : ''} ${id === THEME.WINTER ? 'is-winter-opt' : ''}`;
+      btn.dataset.testid = `theme-opt-${id}`;
+      btn.setAttribute('aria-pressed', String(active));
+      btn.innerHTML =
+        `<span class="theme-opt-swatch" style="background:${prof.swatch}">${
+          id === THEME.WINTER ? `<span class="theme-opt-flake">${getUiIconSvg('snowflake')}</span>` : ''
+        }</span>` +
+        `<span class="theme-opt-label">${label}</span>`;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toySynth.play('uiPop');
+        if (this.stage.themeId !== id) {
+          this.pushUndoSnapshot();
+          this.clearStageLocked();
+          this.stage.themeId = id;
+          this.syncStageTheme();
+          this.renderStampBar();
+        }
+        this.renderThemePopoverContent();
+        this.positionThemePopover();
+      });
+      grid.append(btn);
+    }
+
+    // Local Calm / Snow On-Off toggle chip (device-local preference, zero QR wire overhead)
+    const snowBtn = document.createElement('button');
+    snowBtn.type = 'button';
+    snowBtn.className = `toy-btn toy-btn-cream theme-snow-toggle ${this.snowEnabled ? 'is-snow-on' : ''}`;
+    snowBtn.dataset.testid = 'snow-toggle-btn';
+    snowBtn.setAttribute('aria-pressed', String(this.snowEnabled));
+    snowBtn.innerHTML =
+      `<span class="btn-icon">${getUiIconSvg('snowflake')}</span>` +
+      `<span class="btn-label">${t(this.lang, this.snowEnabled ? 'snowOn' : 'snowOff')}</span>`;
+    snowBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toySynth.play('uiPop');
+      this.snowEnabled = !this.snowEnabled;
+      saveSnowEnabled(this.snowEnabled);
+      this.renderThemePopoverContent();
+    });
+
+    pop.append(grid, snowBtn);
+  }
+
+  private positionThemePopover(): void {
+    if (!this.themePopoverEl) return;
+    const anchor = this.stampBarEl.querySelector<HTMLElement>('[data-testid="theme-btn"]');
+    const pRect = this.themePopoverEl.getBoundingClientRect();
+    const margin = 12;
+
+    if (!anchor) {
+      this.themePopoverEl.style.left = `${margin}px`;
+      this.themePopoverEl.style.top = '136px';
+      return;
+    }
+
+    const aRect = anchor.getBoundingClientRect();
+    let left = aRect.right - pRect.width;
+    left = Math.max(margin, Math.min(window.innerWidth - pRect.width - margin, left));
+
+    let top = aRect.bottom + 8;
+    if (top + pRect.height > window.innerHeight - margin) {
+      top = Math.max(margin, aRect.top - pRect.height - 8);
+    }
+
+    this.themePopoverEl.style.left = `${Math.round(left)}px`;
+    this.themePopoverEl.style.top = `${Math.round(top)}px`;
   }
 
   private renderDockRuleStrip(): void {
@@ -1465,8 +1722,49 @@ export class PaperBoingApp {
       this.resetSim();
     });
 
-    card.append(icon, text, replayBtn);
+    const nextBtn = document.createElement('button');
+    nextBtn.type = 'button';
+    nextBtn.className = 'toy-btn toy-btn-cobalt win-next-btn';
+    nextBtn.dataset.testid = 'win-next-btn';
+    nextBtn.innerHTML = `<span class="btn-label">${t(this.lang, 'nextCard')}</span><span class="btn-icon">${getUiIconSvg('chevronRight')}</span>`;
+    nextBtn.addEventListener('click', () => {
+      toySynth.play('cardFlip');
+      this.advanceToNextCard();
+    });
+
+    card.append(icon, text, replayBtn, nextBtn);
     this.winOverlayEl.append(card);
+  }
+
+  private advanceToNextCard(): void {
+    if (this.activePackIdx >= WINTER_STARTER_START_INDEX && this.activePackIdx < STARTER_PACK.length) {
+      const winterCount = STARTER_PACK.length - WINTER_STARTER_START_INDEX;
+      const offset = (this.activePackIdx - WINTER_STARTER_START_INDEX + 1) % winterCount;
+      const nextPackIdx = WINTER_STARTER_START_INDEX + offset;
+      this.loadPackStarter(nextPackIdx);
+      return;
+    }
+    if (this.activePackIdx >= 0 && this.activePackIdx < STARTER_PACK.length) {
+      const nextPackIdx = (this.activePackIdx + 1) % STARTER_PACK.length;
+      this.loadPackStarter(nextPackIdx);
+      return;
+    }
+    this.cycleDeckCard(1);
+  }
+
+  private loadPackStarter(packIdx: number): void {
+    this.pushUndoSnapshot();
+    this.activePackIdx = packIdx;
+    this.activeStarterIdx = packIdx < STARTER_STAGES.length ? packIdx : -1;
+    this.stage = getStarterPackStage(packIdx);
+    this.mode = 'play';
+    this.dockRulesExpanded = false;
+    this.ruleRack.closePicker();
+    this.dismissScanSaveToast();
+    this.syncStageTheme();
+    this.resetSim();
+    this.syncControlsState();
+    this.renderAllChrome();
   }
 
   private showScanSaveToast(stage: StageData): void {
@@ -1561,12 +1859,14 @@ export class PaperBoingApp {
       }
       this.stage = cloneStage(res.stage);
       this.activeStarterIdx = -1;
+      this.activePackIdx = -1;
       this.mode = 'play';
       this.ruleRack.closePicker();
       this.dismissHashErrorToast();
       if (this.stage.locked === true) {
         this.setPlayLocked(true);
       }
+      this.syncStageTheme();
       this.resetSim();
       this.syncControlsState();
       if (!isBoot) {
@@ -1630,6 +1930,63 @@ export class PaperBoingApp {
     this.hashErrorToastEl.append(ic, text, closeBtn);
   }
 
+  private showNoticeToast(text: string): void {
+    this.dismissNoticeToast();
+    this.noticeText = text;
+    this.renderNoticeToast();
+    this.noticeTimer = window.setTimeout(() => {
+      this.noticeTimer = null;
+      this.noticeText = '';
+      this.renderNoticeToast();
+    }, 2600);
+  }
+
+  private dismissNoticeToast(): void {
+    if (this.noticeTimer !== null) {
+      window.clearTimeout(this.noticeTimer);
+      this.noticeTimer = null;
+    }
+    this.noticeText = '';
+    this.renderNoticeToast();
+  }
+
+  private renderNoticeToast(): void {
+    this.noticeToastEl.classList.toggle('is-hidden', !this.noticeText);
+    this.noticeToastEl.textContent = this.noticeText;
+  }
+
+  private renderSwUpdateToast(): void {
+    this.swUpdateToastEl.classList.toggle('is-hidden', !this.swUpdateReady);
+    this.swUpdateToastEl.innerHTML = '';
+    if (!this.swUpdateReady) return;
+
+    const text = document.createElement('span');
+    text.className = 'sw-update-text';
+    text.textContent = t(this.lang, 'updateReady');
+
+    const reloadBtn = document.createElement('button');
+    reloadBtn.type = 'button';
+    reloadBtn.className = 'toy-btn toy-btn-emerald sw-update-reload-btn';
+    reloadBtn.dataset.testid = 'sw-update-reload-btn';
+    reloadBtn.textContent = t(this.lang, 'reloadNow');
+    reloadBtn.addEventListener('click', () => {
+      window.location.reload();
+    });
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'toy-btn toy-btn-cream scan-save-dismiss';
+    closeBtn.title = t(this.lang, 'close');
+    closeBtn.setAttribute('aria-label', t(this.lang, 'close'));
+    closeBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('close')}</span>`;
+    closeBtn.addEventListener('click', () => {
+      this.swUpdateReady = false;
+      this.renderSwUpdateToast();
+    });
+
+    this.swUpdateToastEl.append(text, reloadBtn, closeBtn);
+  }
+
   private dismissRuleHint(): void {
     if (this.ruleHintDismissed) return;
     this.ruleHintDismissed = true;
@@ -1659,11 +2016,13 @@ export class PaperBoingApp {
     toySynth.play('uiPop');
     this.pushUndoSnapshot();
     this.activeStarterIdx = index;
+    this.activePackIdx = index;
     this.stage = getStarterStage(index);
     this.mode = 'play';
     this.dockRulesExpanded = false;
     this.ruleRack.closePicker();
     this.dismissScanSaveToast();
+    this.syncStageTheme();
     this.resetSim();
     this.syncControlsState();
     this.renderAllChrome();
@@ -1675,19 +2034,23 @@ export class PaperBoingApp {
     const nextSeed = (this.stage.seed * 251 + 17) & 0xffff;
     this.stage = remixStage(this.stage, nextSeed);
     this.activeStarterIdx = -1;
+    this.activePackIdx = -1;
     this.mode = 'play';
     this.dockRulesExpanded = false;
     this.ruleRack.closePicker();
     this.dismissScanSaveToast();
+    this.syncStageTheme();
     this.resetSim();
     this.syncControlsState();
     this.renderAllChrome();
   }
 
-  private handleLoadFromCardBox(loaded: StageData): void {
+  private handleLoadFromCardBox(loaded: StageData, starterIndex?: number): void {
     this.pushUndoSnapshot();
     this.stage = cloneStage(loaded);
-    this.activeStarterIdx = -1;
+    this.activePackIdx = starterIndex !== undefined ? starterIndex : -1;
+    this.activeStarterIdx =
+      starterIndex !== undefined && starterIndex < STARTER_STAGES.length ? starterIndex : -1;
     this.mode = 'play';
     this.dockRulesExpanded = false;
     this.ruleRack.closePicker();
@@ -1695,6 +2058,7 @@ export class PaperBoingApp {
     if (this.stage.locked === true) {
       this.setPlayLocked(true);
     }
+    this.syncStageTheme();
     this.resetSim();
     this.syncControlsState();
     this.renderAllChrome();
@@ -1889,12 +2253,14 @@ export class PaperBoingApp {
     this.pushUndoSnapshot();
     this.stage = cloneStage(imported);
     this.activeStarterIdx = -1;
+    this.activePackIdx = -1;
     this.mode = 'play';
     this.dockRulesExpanded = false;
     this.ruleRack.closePicker();
     if (this.stage.locked === true) {
       this.setPlayLocked(true);
     }
+    this.syncStageTheme();
     this.resetSim();
     this.syncControlsState();
     this.renderAllChrome();
@@ -2064,16 +2430,18 @@ export class PaperBoingApp {
       (a) => !(a.gx === gx && a.gy === gy && a.kind !== ACTOR.FROG1 && a.kind !== ACTOR.FROG2),
     );
     if (this.stage.actors.length >= LIMITS.MAX_ACTORS) {
-      // Gently recycle oldest decorative/repeatable actor to honor <= 16 limit
+      // Gently recycle oldest decorative/repeatable actor to honor <= 16 limit & show calm cap toast
       const recycleIdx = this.stage.actors.findIndex((a) => !UNIQUE_ACTORS.has(a.kind));
       if (recycleIdx >= 0) {
         this.stage.actors.splice(recycleIdx, 1);
       }
+      this.showNoticeToast(t(this.lang, 'actorLimitWarn'));
     }
     if (this.stage.actors.length < LIMITS.MAX_ACTORS) {
       this.stage.actors.push({ kind, gx, gy, param });
       return true;
     }
+    this.showNoticeToast(t(this.lang, 'actorLimitWarn'));
     return false;
   }
 
@@ -2425,13 +2793,17 @@ export class PaperBoingApp {
       this.syncDockGlow(this.sim.activeRuleGlow);
     }
 
-    this.renderer.stepParticles(rawDt);
-    this.renderer.render(this.stage, this.sim, {
-      mode: this.mode,
-      hoverCell: this.mode === 'edit' ? this.hoverCell : null,
-      stampTool: this.stampTool,
-      timeSec: this.animTimeSec,
-    });
+    // Pause stage redraws while modals are open (saves battery/GPU on iPads!)
+    if (!this.isAnyModalOpen()) {
+      this.renderer.stepParticles(rawDt);
+      this.renderer.render(this.stage, this.sim, {
+        mode: this.mode,
+        hoverCell: this.mode === 'edit' ? this.hoverCell : null,
+        stampTool: this.stampTool,
+        timeSec: this.animTimeSec,
+        snowEnabled: this.snowEnabled,
+      });
+    }
 
     this.rafId = window.requestAnimationFrame((tNext) => this.tickLoop(tNext));
   }

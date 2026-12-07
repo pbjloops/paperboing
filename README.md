@@ -3,8 +3,9 @@
 **PaperBoing** is a 100% free, open-source, offline-first **picture-rule 2D toy game foundry & printable QR trading-card maker** for kids (ages 6–14) and parents.
 
 - **Zero accounts, zero cloud, zero tracking, zero ads, zero voice/TTS.** Runs completely offline as a static PWA (including Airplane Mode).
-- **3-Slot Picture Rules:** Snap together `[Subject] + [Trigger] -> [Action]` pictograms and see the stage react immediately in 1P or 2P couch co-op (`WASD` + `Arrows`).
-- **Printable 55×85 mm Trading Cards:** Every 16×10 stage + actors + up to 12 rules packs into a `<= 220`-character Base45 QR card (Error Correction M, QR Alphanumeric mode) that prints cleanly on home inkjet printers and scans back via webcam or photo upload.
+- **3-Slot Picture Rules:** Snap together `[Subject] + [Trigger] -> [Action]` pictograms (including `Frog + Ice -> Boing / Zoom / Spark`, `Switch`, `All Stars`, `Critter`) and see the stage react immediately in 1P or 2P couch co-op (`WASD` + `Arrows`, Touch Dock, or Gamepads).
+- **16-Level Starter Pack (12 Classic + 4 Evergreen Winter Special Cards):** Includes **Frost Slide**, **Cracking Lake**, **Freeze the Bridge**, and **Sled Buddies** (2P Co-Op) plus deterministic Surprise Remix with icy & puzzle archetypes.
+- **Printable 55×85 mm Trading Cards (Color & Crayon B&W):** Every 16×10 stage + actors + up to 12 rules packs into a `<= 220`-character Base45 QR card (Smart Wire v1/v2/v3, Error Correction M, QR Alphanumeric mode) supporting **1× Single**, **4× A4 Fold**, **9× A4 Duplex Deck**, **Save PNG**, **Play-Lock**, and offline **Card Box Export/Import**.
 - **EN / DE Bilingual:** Icon-first interface with concise English and German labels.
 
 ## Quick Start
@@ -39,4 +40,5 @@ Runs:
 ## Licensing
 
 - **Core engine & application (`LICENSE`):** MIT License.
-- **Future optional self-hosted community gallery / server extensions:** Intended to be licensed under **AGPL-3.0** so hosted modifications stay open to families and schools. This v0.1 repository is 100% client-side, static, and MIT-licensed.
+- **Third-party runtime dependencies (`THIRD_PARTY_LICENSES.md`):** `jsqr` (Apache-2.0).
+- **Future optional self-hosted community gallery / server extensions:** Intended to be licensed under **AGPL-3.0** so hosted modifications stay open to families and schools. This v2.1 repository is 100% client-side, static, and MIT-licensed.
