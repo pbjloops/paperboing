@@ -161,4 +161,123 @@ describe('Offline Map Collection Store (src/storage/collections.ts)', () => {
     if (memSave.ok) expect(memSave.persisted).toBe(false);
     expect(sPriv.count()).toBe(1);
   });
+
+  it('migrates legacy collections without titleId, updates meta/cards, adds cards up to 9, and exports/imports packs atomically', () => {
+    const enc0 = encodeStage(getStarterPackStage(0));
+    const enc1 = encodeStage(getStarterPackStage(1));
+    const enc2 = encodeStage(getStarterPackStage(2));
+    expect(enc0.ok && enc1.ok && enc2.ok).toBe(true);
+    if (!enc0.ok || !enc1.ok || !enc2.ok) return;
+
+    // Legacy stored collection without titleId falls back to iconId
+    const storage = createMockStorage({
+      [COLLECTION_LIMITS.STORAGE_KEY]: JSON.stringify({
+        version: 1,
+        nextSeq: 2,
+        collections: [
+          { id: 'col-1', iconId: 5, cards: [enc0.qrText, enc1.qrText], seq: 1 },
+        ],
+      }),
+    });
+    const store = createCollectionStore(storage);
+    const initial = store.listCollections();
+    expect(initial[0]?.titleId).toBe(5);
+
+    // updateCollectionMeta updates iconId and titleId independently
+    const metaRes = store.updateCollectionMeta('col-1', { iconId: 9, titleId: 12 });
+    expect(metaRes.ok).toBe(true);
+    if (metaRes.ok) {
+      expect(metaRes.value.iconId).toBe(9);
+      expect(metaRes.value.titleId).toBe(12);
+    }
+
+    // Invalid titleId rejected
+    expect(store.updateCollectionMeta('col-1', { titleId: 99 as never })).toEqual({
+      ok: false,
+      code: 'INVALID_CARDS',
+    });
+
+    // updateCollectionCards preserves id, seq, iconId, titleId and rejects < MIN_CARDS
+    expect(store.updateCollectionCards('col-1', [enc0.qrText])).toEqual({
+      ok: false,
+      code: 'TOO_FEW_CARDS',
+    });
+    const updatedCards = store.updateCollectionCards('col-1', [enc2.qrText, enc0.qrText]);
+    expect(updatedCards.ok).toBe(true);
+    if (updatedCards.ok) {
+      expect(updatedCards.value.id).toBe('col-1');
+      expect(updatedCards.value.seq).toBe(1);
+      expect(updatedCards.value.iconId).toBe(9);
+      expect(updatedCards.value.titleId).toBe(12);
+      expect(updatedCards.value.cards).toEqual([enc2.qrText, enc0.qrText]);
+    }
+
+    // addCardToCollection deduplicates existing card and appends new card up to MAX_CARDS (9)
+    const dupAdd = store.addCardToCollection('col-1', enc0.qrText);
+    expect(dupAdd.ok).toBe(true);
+    if (dupAdd.ok) expect(dupAdd.value.cards.length).toBe(2);
+
+    const newAdd = store.addCardToCollection('col-1', getStarterPackStage(3));
+    expect(newAdd.ok).toBe(true);
+    if (newAdd.ok) expect(newAdd.value.cards.length).toBe(3);
+
+    for (let i = 4; i <= 9; i += 1) {
+      expect(store.addCardToCollection('col-1', getStarterPackStage(i)).ok).toBe(true);
+    }
+    expect(store.addCardToCollection('col-1', getStarterPackStage(10))).toEqual({
+      ok: false,
+      code: 'PACK_FULL',
+    });
+
+    // Delete & restore preserves titleId
+    const del = store.deleteCollection('col-1');
+    expect(del.ok).toBe(true);
+    if (!del.ok) return;
+    const restored = store.restoreCollection(del.value.deleted, del.value.index);
+    expect(restored.ok).toBe(true);
+    if (restored.ok) {
+      expect(restored.value.titleId).toBe(12);
+      expect(restored.value.iconId).toBe(9);
+    }
+
+    // exportCollections + importCollections with dedup, invalid skipping, MAX_COLLECTIONS, and quota rollback
+    const exported = store.exportCollections();
+    expect(exported.length).toBe(1);
+    expect(exported[0]?.iconId).toBe(9);
+    expect(exported[0]?.titleId).toBe(12);
+
+    const targetStorage = createMockStorage();
+    const dst = createCollectionStore(targetStorage);
+    const imp = dst.importCollections([
+      exported[0],
+      exported[0], // batch duplicate
+      { iconId: 1, titleId: 2, cards: ['BAD'] }, // invalid
+      { iconId: 3, titleId: 4, cards: [enc0.qrText, enc2.qrText] }, // valid
+      null,
+    ]);
+    expect(imp).toEqual({
+      added: 2,
+      skippedDuplicate: 1,
+      skippedInvalid: 2,
+      skippedFull: 0,
+      persisted: true,
+    });
+    expect(dst.count()).toBe(2);
+
+    // QuotaExceededError during importCollections rolls back cleanly
+    targetStorage.throwOnSet = Object.assign(new Error('Quota exceeded'), {
+      name: 'QuotaExceededError',
+    });
+    const quotaImp = dst.importCollections([
+      { iconId: 6, titleId: 7, cards: [enc1.qrText, enc2.qrText] },
+    ]);
+    expect(quotaImp).toEqual({
+      added: 0,
+      skippedDuplicate: 0,
+      skippedInvalid: 0,
+      skippedFull: 0,
+      persisted: false,
+    });
+    expect(dst.count()).toBe(2);
+  });
 });

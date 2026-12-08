@@ -1,7 +1,7 @@
 import type { QrMatrix } from './types';
 
 /**
- * Pure TypeScript ISO/IEC 18004 QR Code encoder for ECC Level M, Versions 1..10.
+ * Pure TypeScript ISO/IEC 18004 QR Code encoder for ECC Level M, Versions 1..22.
  * Zero DOM, Canvas, Browser, or external dependencies; 100% deterministic.
  *
  * Uses Alphanumeric mode (0010) whenever every character is in the 45-char QR
@@ -39,7 +39,7 @@ interface VersionSpecM {
   readonly alignCoords: readonly number[];
 }
 
-// ISO/IEC 18004 Table 9 (ECC Level M) & Annex E Table E.1 (Versions 1..10)
+// ISO/IEC 18004 Table 9 (ECC Level M) & Annex E Table E.1 (Versions 1..22)
 const VERSION_SPECS_M: readonly VersionSpecM[] = [
   { version: 1, totalCodewords: 26, ecPerBlock: 10, g1Blocks: 1, g1Data: 16, g2Blocks: 0, g2Data: 0, alignCoords: [] },
   { version: 2, totalCodewords: 44, ecPerBlock: 16, g1Blocks: 1, g1Data: 28, g2Blocks: 0, g2Data: 0, alignCoords: [6, 18] },
@@ -51,7 +51,29 @@ const VERSION_SPECS_M: readonly VersionSpecM[] = [
   { version: 8, totalCodewords: 242, ecPerBlock: 22, g1Blocks: 2, g1Data: 38, g2Blocks: 2, g2Data: 39, alignCoords: [6, 24, 42] },
   { version: 9, totalCodewords: 292, ecPerBlock: 22, g1Blocks: 3, g1Data: 36, g2Blocks: 2, g2Data: 37, alignCoords: [6, 26, 46] },
   { version: 10, totalCodewords: 346, ecPerBlock: 26, g1Blocks: 4, g1Data: 43, g2Blocks: 1, g2Data: 44, alignCoords: [6, 28, 50] },
+  { version: 11, totalCodewords: 404, ecPerBlock: 30, g1Blocks: 1, g1Data: 50, g2Blocks: 4, g2Data: 51, alignCoords: [6, 30, 54] },
+  { version: 12, totalCodewords: 466, ecPerBlock: 22, g1Blocks: 6, g1Data: 36, g2Blocks: 2, g2Data: 37, alignCoords: [6, 32, 58] },
+  { version: 13, totalCodewords: 532, ecPerBlock: 22, g1Blocks: 8, g1Data: 37, g2Blocks: 1, g2Data: 38, alignCoords: [6, 34, 62] },
+  { version: 14, totalCodewords: 581, ecPerBlock: 24, g1Blocks: 4, g1Data: 40, g2Blocks: 5, g2Data: 41, alignCoords: [6, 26, 46, 66] },
+  { version: 15, totalCodewords: 655, ecPerBlock: 24, g1Blocks: 5, g1Data: 41, g2Blocks: 5, g2Data: 42, alignCoords: [6, 26, 48, 70] },
+  { version: 16, totalCodewords: 733, ecPerBlock: 28, g1Blocks: 7, g1Data: 45, g2Blocks: 3, g2Data: 46, alignCoords: [6, 26, 50, 74] },
+  { version: 17, totalCodewords: 815, ecPerBlock: 28, g1Blocks: 10, g1Data: 46, g2Blocks: 1, g2Data: 47, alignCoords: [6, 30, 54, 78] },
+  { version: 18, totalCodewords: 901, ecPerBlock: 26, g1Blocks: 9, g1Data: 43, g2Blocks: 4, g2Data: 44, alignCoords: [6, 30, 56, 82] },
+  { version: 19, totalCodewords: 991, ecPerBlock: 26, g1Blocks: 3, g1Data: 44, g2Blocks: 11, g2Data: 45, alignCoords: [6, 30, 58, 86] },
+  { version: 20, totalCodewords: 1085, ecPerBlock: 26, g1Blocks: 3, g1Data: 41, g2Blocks: 13, g2Data: 42, alignCoords: [6, 34, 62, 90] },
+  { version: 21, totalCodewords: 1156, ecPerBlock: 26, g1Blocks: 17, g1Data: 42, g2Blocks: 0, g2Data: 0, alignCoords: [6, 28, 50, 72, 94] },
+  { version: 22, totalCodewords: 1258, ecPerBlock: 28, g1Blocks: 17, g1Data: 46, g2Blocks: 0, g2Data: 0, alignCoords: [6, 26, 50, 74, 98] },
 ];
+
+const DEFAULT_MAX_QR_VERSION = 10;
+const HARD_MAX_QR_VERSION = 22;
+
+function clampMaxVersion(maxVersion?: number): number {
+  if (maxVersion === undefined || !Number.isFinite(maxVersion)) {
+    return DEFAULT_MAX_QR_VERSION;
+  }
+  return Math.max(1, Math.min(HARD_MAX_QR_VERSION, Math.floor(maxVersion)));
+}
 
 // GF(256) lookup tables for primitive polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11D)
 const GF_EXP = new Uint8Array(512);
@@ -241,11 +263,13 @@ function encodeByteSegment(buf: BitBuffer, bytes: Uint8Array, version: number): 
   }
 }
 
-function planQrEncoding(text: string): QrEncodingPlan | null {
+function planQrEncoding(text: string, maxVersion = DEFAULT_MAX_QR_VERSION): QrEncodingPlan | null {
+  const cappedMax = clampMaxVersion(maxVersion);
   if (isAlphanumeric(text)) {
     const charCount = text.length;
     for (let i = 0; i < VERSION_SPECS_M.length; i++) {
       const spec = VERSION_SPECS_M[i]!;
+      if (spec.version > cappedMax) break;
       const capacityBits = dataCodewordCount(spec) * 8;
       const bits = alnumSegmentBits(charCount, spec.version);
       if (bits <= capacityBits) {
@@ -285,6 +309,7 @@ function planQrEncoding(text: string): QrEncodingPlan | null {
 
   for (let i = 0; i < VERSION_SPECS_M.length; i++) {
     const spec = VERSION_SPECS_M[i]!;
+    if (spec.version > cappedMax) break;
     const capacityBits = dataCodewordCount(spec) * 8;
     const byteOnlyBits = byteSegmentBits(totalBytes, spec.version);
     const splitBits =
@@ -327,14 +352,17 @@ function planQrEncoding(text: string): QrEncodingPlan | null {
 }
 
 /**
- * Measures the minimum ISO/IEC 18004 ECC Level M QR version (1..10) and bit budget
- * for `text`, returning `null` if it exceeds Version 10-M (1728 bits). Never throws.
+ * Measures the minimum ISO/IEC 18004 ECC Level M QR version (1..maxVersion, default 10)
+ * and bit budget for `text`, returning `null` if it exceeds that version's capacity. Never throws.
  */
-export function measureQrVersion(text: string): QrVersionMeasure | null {
+export function measureQrVersion(
+  text: string,
+  maxVersion = DEFAULT_MAX_QR_VERSION,
+): QrVersionMeasure | null {
   if (typeof text !== 'string') {
     return null;
   }
-  const plan = planQrEncoding(text);
+  const plan = planQrEncoding(text, maxVersion);
   if (!plan) {
     return null;
   }
@@ -348,10 +376,14 @@ export function measureQrVersion(text: string): QrVersionMeasure | null {
   };
 }
 
-function selectVersionAndEncodeData(text: string): { spec: VersionSpecM; dataBytes: Uint8Array } {
-  const plan = planQrEncoding(text);
+function selectVersionAndEncodeData(
+  text: string,
+  maxVersion = DEFAULT_MAX_QR_VERSION,
+): { spec: VersionSpecM; dataBytes: Uint8Array } {
+  const capped = clampMaxVersion(maxVersion);
+  const plan = planQrEncoding(text, capped);
   if (!plan) {
-    throw new RangeError('QR payload exceeds Version 10-M capacity');
+    throw new RangeError(`QR payload exceeds Version ${capped}-M capacity`);
   }
 
   const capacityBytes = dataCodewordCount(plan.spec);
@@ -749,11 +781,11 @@ function computePenalty(modules: Uint8Array, size: number): number {
 }
 
 /**
- * Encodes `text` into a standard ISO/IEC 18004 QR Code matrix at ECC Level M (Versions 1..10).
+ * Encodes `text` into a standard ISO/IEC 18004 QR Code matrix at ECC Level M (Versions 1..22, default cap 10).
  * Automatically uses Alphanumeric mode, 2-segment Byte+Alphanumeric packing, or UTF-8 Byte mode.
  */
-export function encodeQrMatrix(text: string): QrMatrix {
-  const { spec, dataBytes } = selectVersionAndEncodeData(text);
+export function encodeQrMatrix(text: string, opts?: { maxVersion?: number }): QrMatrix {
+  const { spec, dataBytes } = selectVersionAndEncodeData(text, opts?.maxVersion);
   const codewords = interleaveBlocks(spec, dataBytes);
   const { size, modules: baseModules, isFunction } = buildBaseMatrix(spec, codewords);
 

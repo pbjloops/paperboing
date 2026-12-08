@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
-import { decodeStage } from '../../src/core/codec';
+import { decodeStage, encodePack } from '../../src/core/codec';
+import { getCuratedPackStages, getStarterPackStage } from '../../src/core/presets';
 import { ACTOR, RULE_ACTION, RULE_TRIGGER, type SimState, type StageData } from '../../src/core/types';
 
 interface PaperBoingDebugHook {
@@ -940,6 +941,138 @@ test.describe('PaperBoing v3.0 ("Craft & Glide") E2E Suite', () => {
     await expect(page.getByTestId('starter-0')).toBeVisible();
     await expect(page.getByTestId('remix-btn')).toBeVisible();
 
+    guard.assertClean();
+  });
+
+  test('Adventure Packs, inline Pack Editor, Single-QR Pack Share (PBP1:), #PBP1: hash import, and out-of-order completion', async ({
+    page,
+    baseURL,
+  }) => {
+    const guard = attachCleanSessionGuard(page);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(baseURL!, { waitUntil: 'networkidle' });
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+
+    // 1. Built-in Adventure Packs appear on day 1 in Packs tab & launch cleanly
+    await page.getByTestId('card-box-btn').click();
+    await expect(page.getByTestId('card-box-modal')).toBeVisible();
+    await page.getByTestId('cardbox-tab-stacks').click();
+    await expect(page.getByTestId('curated-packs-grid')).toBeVisible();
+    await expect(page.getByTestId('curated-pack-card-meadow')).toBeVisible();
+    await expect(page.getByTestId('curated-pack-card-winter')).toBeVisible();
+
+    await page.getByTestId('curated-pack-play-meadow').click();
+    await expect(page.getByTestId('card-box-modal')).toBeHidden();
+    await expect(page.getByTestId('collection-tray')).toBeVisible();
+    await expect(page.getByTestId('collection-level-0')).toHaveClass(/is-col-active/);
+
+    // 2. Out-of-order completion check: build a 2-map pack [Spring Crown #0, Frost Slide #12], jump to level 2 & beat it -> must NOT say Pack Complete!
+    await page.getByTestId('collection-exit-btn').click();
+    await page.getByTestId('card-box-btn').click();
+    await page.getByTestId('cardbox-tab-starters').click();
+    await page.getByTestId('starter-pack-select-0').click();
+    await page.getByTestId('starter-pack-select-12').click();
+    await page.getByTestId('card-box-save-stack-btn').click();
+
+    await page.getByTestId('cardbox-tab-stacks').click();
+    const stackCard = page.locator('[data-testid^="stack-card-"]').first();
+    await expect(stackCard).toBeVisible();
+    const stackTestId = await stackCard.getAttribute('data-testid');
+    const colId = stackTestId!.replace('stack-card-', '');
+
+    // Inline Pack Editor: cycle title + reorder map 0 right -> persist across reload
+    await page.getByTestId(`stack-edit-${colId}`).click();
+    await expect(page.getByTestId(`stack-editor-${colId}`)).toBeVisible();
+    const titleBefore = await stackCard.locator('.cardbox-stack-title').textContent();
+    await page.getByTestId(`stack-title-next-${colId}`).click();
+    const titleAfter = await stackCard.locator('.cardbox-stack-title').textContent();
+    expect(titleAfter).not.toBe(titleBefore);
+
+    await page.getByTestId(`stack-move-right-${colId}-0`).click();
+    await page.reload();
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+
+    await page.getByTestId('card-box-btn').click();
+    await page.getByTestId('cardbox-tab-stacks').click();
+    await expect(page.locator(`[data-testid="stack-card-${colId}"] .cardbox-stack-title`)).toHaveText(titleAfter!);
+
+    // 3. Open Pack QR Modal -> verify crisp PBP1: QR SVG, Copy Link & Print Cover sheet
+    await page.getByTestId(`stack-qr-${colId}`).click();
+    await expect(page.getByTestId('qr-modal')).toBeVisible();
+    await expect(page.getByTestId('pack-qr-svg')).toBeVisible();
+    const svgHtml = await page.getByTestId('pack-qr-svg').innerHTML();
+    expect(svgHtml).toContain('<svg');
+    expect(svgHtml).toContain('#000000');
+
+    // Stub window.print so Print Cover populates the print sheet cleanly without blocking
+    await page.evaluate(() => {
+      window.print = () => {};
+    });
+    await page.getByTestId('pack-print-cover-btn').click();
+    await expect(page.getByTestId('print-pack-cover-page')).toBeAttached();
+    const coverHtml = await page.getByTestId('print-pack-cover-page').innerHTML();
+    expect(coverHtml).toContain('print-pack-qr-plate');
+
+    await page.getByTestId('qr-close-btn').click();
+    await expect(page.getByTestId('qr-modal')).toBeHidden();
+
+    // 4. Out-of-order completion test: after swap, index 0 = Frost Slide (#12), index 1 = Spring Crown (#0).
+    // Jump directly to index 1 (Spring Crown) or beat index 0 (Frost Slide) -> let's jump to index 1 and NOT beat index 0!
+    // Wait: Frost Slide is easiest (just hold ArrowRight 1.5s), so swap back or test index 1 (Frost Slide if unswapped) —
+    // Here index 0 is Frost Slide and index 1 is Spring Crown. Let's open Meadow Pack (4 levels) or play this 2-pack:
+    // Start at index 1, beat index 1? Or start Meadow Pack at level 4? No, Meadow #0 is index 0, #4 is index 3 (Star Park: just hold ArrowRight!).
+    // Let's launch Meadow Pack by clicking its 4th mini-thumb (Star Park, holds ArrowRight -> wins!), verifying Next Map appears (NOT Pack Complete)!
+    await page.getByTestId('card-box-btn').click();
+    await page.getByTestId('cardbox-tab-stacks').click();
+    await page.getByTestId('curated-pack-mini-meadow-3').click();
+    await expect(page.getByTestId('card-box-modal')).toBeHidden();
+    await expect(page.getByTestId('collection-level-3')).toHaveClass(/is-col-active/);
+
+    await page.getByTestId('stage-canvas').click({ position: { x: 40, y: 40 } });
+    await page.keyboard.down('ArrowRight');
+    try {
+      await expect
+        .poll(
+          async () => page.getByTestId('win-overlay').isVisible().catch(() => false),
+          { timeout: 6500, intervals: [100] },
+        )
+        .toBe(true);
+    } finally {
+      await page.keyboard.up('ArrowRight');
+    }
+    // Must NOT show Pack Complete when levels 0..2 are unbeaten — must offer Next Map to 1/4!
+    await expect(page.getByTestId('win-next-btn')).toBeVisible();
+    await expect(page.getByTestId('win-next-btn')).toContainText('1/4');
+    await expect(page.getByTestId('win-replay-pack-btn')).toHaveCount(0);
+
+    // 5. #PBP1:... URL Hash Boot auto-imports a whole pack + shows Save Pack toast
+    const packStages = [getStarterPackStage(1), getStarterPackStage(4)];
+    const packEnc = encodePack({ iconId: 5, titleId: 10, stages: packStages });
+    expect(packEnc.ok).toBe(true);
+    if (!packEnc.ok) return;
+
+    await page.goto(`${baseURL!}#${packEnc.qrText}`, { waitUntil: 'networkidle' });
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await expect(page.getByTestId('collection-tray')).toBeVisible();
+    await expect(page.getByTestId('collection-level-0')).toHaveClass(/is-col-active/);
+    await expect(page.getByTestId('scan-save-pack-btn')).toBeVisible();
+
+    await page.getByTestId('scan-save-pack-btn').click();
+    await page.getByTestId('card-box-btn').click();
+    await page.getByTestId('cardbox-tab-stacks').click();
+    await expect(page.getByTestId('cardbox-tab-stacks')).toContainText('2/8');
+    await page.getByTestId('card-box-close-btn').click();
+
+    // 6. Zero overflow at 1024x768 during collection run
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await waitFrames(page, 4);
+    const overflow1024 = await page.evaluate(() => {
+      const tb = document.querySelector('[data-testid="top-bar"]');
+      return tb ? tb.scrollWidth - tb.clientWidth : 999;
+    });
+    expect(overflow1024).toBeLessThanOrEqual(0);
+
+    expect(getCuratedPackStages('meadow').length).toBe(4);
     guard.assertClean();
   });
 });

@@ -46,17 +46,20 @@ import {
   type ActorSpawn,
   type IconId,
   type Lang,
+  type PackData,
   type Rule,
   type RuleAction,
   type RuleTrigger,
   type SimState,
   type StageData,
   type TileId,
+  type TitleId,
 } from '../core/types';
 import { toySynth } from '../audio/synth';
 import { formatCardTitle, loadLang, saveLang, t, type StringKey } from '../i18n/strings';
-import { clearLocationHashSafely, decodeQrPayload } from '../qr/urlCodec';
+import { clearLocationHashSafely, decodeAnyQrPayload } from '../qr/urlCodec';
 import { cardBox } from '../storage/cardBox';
+import { collectionStore } from '../storage/collections';
 import { studioState } from '../storage/studioState';
 import { CardBoxModal } from './CardBoxModal';
 import { InputManager, type CouchAction, type PlayerInputSource } from './input';
@@ -87,7 +90,9 @@ export type StudioMode = 'play' | 'edit';
 interface ActiveCollectionRun {
   id: string | null;
   iconId: IconId;
+  titleId: TitleId;
   stages: StageData[];
+  cardKeys: string[];
   index: number;
   beaten: boolean[];
   starsEarned: number[];
@@ -379,6 +384,7 @@ export class PaperBoingApp {
   private readonly ruleHintEl: HTMLDivElement;
 
   private scanToastStage: StageData | null = null;
+  private scanToastPack: PackData | null = null;
   private scanToastTimer: number | null = null;
   private hashErrorVisible = false;
   private hashErrorTimer: number | null = null;
@@ -629,6 +635,7 @@ export class PaperBoingApp {
 
     this.qrModal = new QrModal(this.renderer, {
       onImportStage: (imported, qrText) => this.handleImportStage(imported, qrText),
+      onImportPack: (pack, qrText) => this.handleImportPack(pack, qrText, false),
       onStageMetaChange: (patch) => {
         if (!this.qrModalTracksActiveStage || this.playLocked) return;
         this.pushUndoSnapshot();
@@ -659,12 +666,20 @@ export class PaperBoingApp {
     this.cardBoxModal = new CardBoxModal(cardBox, this.renderer, {
       onLoadStage: (loaded, starterIndex) => this.handleLoadFromCardBox(loaded, starterIndex),
       onPlayCollection: (stages, opts) => this.startCollectionRun(stages, opts),
-      onPrintDeck: (stages) => {
+      onSharePackQr: (pack) => {
         toySynth.play('cardFlip');
         this.dismissScanSaveToast();
         this.qrModalTracksActiveStage = false;
         this.qrModal.setLocked(this.playLocked);
-        this.qrModal.openDeck(stages, this.lang);
+        this.qrModal.openPack(pack, this.lang);
+        this.syncControlsState();
+      },
+      onPrintDeck: (stages, packMeta) => {
+        toySynth.play('cardFlip');
+        this.dismissScanSaveToast();
+        this.qrModalTracksActiveStage = false;
+        this.qrModal.setLocked(this.playLocked);
+        this.qrModal.openDeck(stages, this.lang, packMeta);
         this.syncControlsState();
       },
       onPrintSingle: (starterStage) => {
@@ -1215,7 +1230,18 @@ export class PaperBoingApp {
         const counter = document.createElement('span');
         counter.className = 'collection-step-counter';
         counter.dataset.testid = 'collection-counter';
-        counter.textContent = `${col.index + 1} / ${col.stages.length}`;
+        const dotsHtml = col.stages
+          .map((_st, i) => {
+            const cls =
+              i === col.index
+                ? 'is-active'
+                : col.beaten[i]
+                  ? 'is-beaten'
+                  : '';
+            return `<span class="collection-dot ${cls}" data-testid="collection-dot-${i}"></span>`;
+          })
+          .join('');
+        counter.innerHTML = `<span class="collection-step-text">${col.index + 1} / ${col.stages.length}</span><span class="collection-dots" aria-hidden="true">${dotsHtml}</span>`;
 
         const nextBtn = document.createElement('button');
         nextBtn.type = 'button';
@@ -3152,8 +3178,29 @@ export class PaperBoingApp {
       col.beaten[col.index] = true;
       col.starsEarned[col.index] = Math.max(col.starsEarned[col.index] ?? 0, earnedCount);
       col.starsPossible[col.index] = starSlots;
+      if (col.cardKeys.length >= 2) {
+        const totalEarned = col.starsEarned.reduce((acc, v) => acc + v, 0);
+        const totalPossible = col.starsPossible.reduce((acc, v) => acc + v, 0);
+        studioState.recordPackProgress(col.cardKeys, {
+          beatenCount: col.beaten.filter(Boolean).length,
+          totalCount: col.stages.length,
+          starsEarned: totalEarned,
+          starsPossible: totalPossible,
+        });
+      }
       this.renderTopBar();
     }
+  }
+
+  private findNextCollectionIndex(col: ActiveCollectionRun): number {
+    const len = col.stages.length;
+    for (let step = 1; step <= len; step += 1) {
+      const candidate = (col.index + step) % len;
+      if (!col.beaten[candidate]) {
+        return candidate;
+      }
+    }
+    return (col.index + 1) % len;
   }
 
   private renderWinOverlay(): void {
@@ -3162,8 +3209,7 @@ export class PaperBoingApp {
     if (!won) return;
 
     const col = this.activeCollection;
-    const colFinished =
-      col !== null && (col.index >= col.stages.length - 1 || col.beaten.every(Boolean));
+    const colFinished = col !== null && col.beaten.every(Boolean);
 
     this.winOverlayEl.innerHTML = '';
     const card = document.createElement('div');
@@ -3223,7 +3269,7 @@ export class PaperBoingApp {
       replayPackBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('reset')}</span><span class="btn-label">${t(this.lang, 'playStackAgain')}</span>`;
       replayPackBtn.addEventListener('click', () => {
         toySynth.play('cardFlip');
-        this.startCollectionRun(col.stages, { id: col.id, iconId: col.iconId });
+        this.startCollectionRun(col.stages, { id: col.id, iconId: col.iconId, titleId: col.titleId });
       });
       actions.append(replayPackBtn);
 
@@ -3292,8 +3338,9 @@ export class PaperBoingApp {
       nextBtn.type = 'button';
       nextBtn.className = 'toy-btn toy-btn-cobalt win-next-btn';
       nextBtn.dataset.testid = 'win-next-btn';
+      const nextColIdx = col ? this.findNextCollectionIndex(col) : 0;
       const nextLabel = col
-        ? `${t(this.lang, 'nextCard')} (${col.index + 2}/${col.stages.length})`
+        ? `${t(this.lang, 'nextCard')} (${nextColIdx + 1}/${col.stages.length})`
         : t(this.lang, 'nextCard');
       nextBtn.innerHTML = `<span class="btn-label">${nextLabel}</span><span class="btn-icon">${getUiIconSvg('chevronRight')}</span>`;
       nextBtn.addEventListener('click', () => {
@@ -3332,7 +3379,7 @@ export class PaperBoingApp {
   private advanceToNextCard(): void {
     const col = this.activeCollection;
     if (col) {
-      const nextIdx = (col.index + 1) % col.stages.length;
+      const nextIdx = this.findNextCollectionIndex(col);
       this.loadCollectionLevel(nextIdx);
       return;
     }
@@ -3387,20 +3434,36 @@ export class PaperBoingApp {
 
   private startCollectionRun(
     stages: readonly StageData[],
-    opts?: { id?: string | null; iconId?: IconId },
+    opts?: { id?: string | null; iconId?: IconId; titleId?: TitleId; startIndex?: number },
   ): void {
     if (stages.length === 0) return;
     const cloned = stages.map((st) => cloneStage(st));
+    const cardKeys: string[] = [];
+    for (const st of cloned) {
+      const enc = encodeStage(st);
+      if (enc.ok) cardKeys.push(enc.qrText);
+    }
+    const startIdx =
+      opts?.startIndex !== undefined &&
+      Number.isInteger(opts.startIndex) &&
+      opts.startIndex >= 0 &&
+      opts.startIndex < cloned.length
+        ? opts.startIndex
+        : 0;
+    const iconId = opts?.iconId ?? cloned[0]!.iconId;
+    const titleId = opts?.titleId ?? iconId;
     this.activeCollection = {
       id: opts?.id ?? null,
-      iconId: opts?.iconId ?? cloned[0]!.iconId,
+      iconId,
+      titleId,
       stages: cloned,
-      index: 0,
+      cardKeys,
+      index: startIdx,
       beaten: cloned.map(() => false),
       starsEarned: cloned.map(() => 0),
       starsPossible: cloned.map(() => 0),
     };
-    this.loadCollectionLevel(0, false);
+    this.loadCollectionLevel(startIdx, false);
   }
 
   private loadCollectionLevel(index: number, playSfx = true): void {
@@ -3459,12 +3522,32 @@ export class PaperBoingApp {
   private showScanSaveToast(stage: StageData): void {
     this.dismissScanSaveToast();
     this.scanToastStage = stage;
+    this.scanToastPack = null;
     this.renderScanSaveToast();
     this.scanToastTimer = window.setTimeout(() => {
       this.scanToastTimer = null;
       this.scanToastStage = null;
+      this.scanToastPack = null;
       this.renderScanSaveToast();
     }, 8000);
+  }
+
+  private showPackSaveToast(pack: PackData): void {
+    this.dismissScanSaveToast();
+    this.scanToastStage = null;
+    this.scanToastPack = {
+      version: pack.version,
+      iconId: pack.iconId,
+      titleId: pack.titleId,
+      stages: pack.stages.map((s) => cloneStage(s)),
+    };
+    this.renderScanSaveToast();
+    this.scanToastTimer = window.setTimeout(() => {
+      this.scanToastTimer = null;
+      this.scanToastStage = null;
+      this.scanToastPack = null;
+      this.renderScanSaveToast();
+    }, 9000);
   }
 
   private dismissScanSaveToast(): void {
@@ -3473,15 +3556,17 @@ export class PaperBoingApp {
       this.scanToastTimer = null;
     }
     this.scanToastStage = null;
+    this.scanToastPack = null;
     this.renderScanSaveToast();
   }
 
   private renderScanSaveToast(): void {
     const stage = this.scanToastStage;
-    const hidden = !stage || (this.sim.status === 'won' && this.mode === 'play');
+    const pack = this.scanToastPack;
+    const hidden = (!stage && !pack) || (this.sim.status === 'won' && this.mode === 'play');
     this.scanSaveToastEl.classList.toggle('is-hidden', hidden);
     this.scanSaveToastEl.innerHTML = '';
-    if (hidden || !stage) return;
+    if (hidden) return;
 
     const ic = document.createElement('span');
     ic.className = 'scan-toast-ic';
@@ -3489,23 +3574,43 @@ export class PaperBoingApp {
 
     const text = document.createElement('span');
     text.className = 'scan-toast-text';
-    text.textContent = t(this.lang, 'scanSuccess');
+    text.textContent = pack ? t(this.lang, 'packScanned') : t(this.lang, 'scanSuccess');
 
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.className = 'toy-btn toy-btn-emerald scan-save-btn';
-    saveBtn.dataset.testid = 'scan-save-btn';
-    saveBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('save')}</span><span class="btn-label">${t(this.lang, 'saveToBox')}</span>`;
-    saveBtn.addEventListener('click', () => {
-      const res = cardBox.saveCard(stage, 'scanned');
-      if (res.ok) {
-        toySynth.play('scanOk');
-      } else {
-        toySynth.play('scanErr');
-      }
-      this.dismissScanSaveToast();
-      this.renderTopBar();
-    });
+
+    if (pack) {
+      saveBtn.dataset.testid = 'scan-save-pack-btn';
+      saveBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('save')}</span><span class="btn-label">${t(this.lang, 'savePackToBox')}</span>`;
+      saveBtn.addEventListener('click', () => {
+        const res = collectionStore.saveCollection(pack.stages, pack.iconId, pack.titleId);
+        if (res.ok) {
+          toySynth.play('scanOk');
+          this.showNoticeToast(t(this.lang, 'stackSaved'));
+        } else {
+          toySynth.play('scanErr');
+          if (res.code === 'COLLECTIONS_FULL') {
+            this.showNoticeToast(t(this.lang, 'stackFullWarn'));
+          }
+        }
+        this.dismissScanSaveToast();
+        this.renderTopBar();
+      });
+    } else if (stage) {
+      saveBtn.dataset.testid = 'scan-save-btn';
+      saveBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('save')}</span><span class="btn-label">${t(this.lang, 'saveToBox')}</span>`;
+      saveBtn.addEventListener('click', () => {
+        const res = cardBox.saveCard(stage, 'scanned');
+        if (res.ok) {
+          toySynth.play('scanOk');
+        } else {
+          toySynth.play('scanErr');
+        }
+        this.dismissScanSaveToast();
+        this.renderTopBar();
+      });
+    }
 
     const dismissBtn = document.createElement('button');
     dismissBtn.type = 'button';
@@ -3525,11 +3630,11 @@ export class PaperBoingApp {
   private extractRawHashOrPathPayload(): string | null {
     if (typeof window === 'undefined' || !window.location) return null;
     const hash = window.location.hash ?? '';
-    if (/#PB1(?::|%3A)/i.test(hash)) {
+    if (/#PBP?1(?::|%3A)/i.test(hash)) {
       return hash;
     }
     const pathname = window.location.pathname ?? '';
-    if (/\/PB1(?::|%3A)/i.test(pathname)) {
+    if (/\/PBP?1(?::|%3A)/i.test(pathname)) {
       return pathname;
     }
     return null;
@@ -3539,10 +3644,14 @@ export class PaperBoingApp {
     const raw = this.extractRawHashOrPathPayload();
     if (!raw) return;
 
-    const res = decodeQrPayload(raw);
+    const res = decodeAnyQrPayload(raw);
     clearLocationHashSafely();
 
     if (res.ok) {
+      if (res.kind === 'pack') {
+        this.handleImportPack(res.pack, res.qrText, isBoot);
+        return;
+      }
       if (!isBoot) {
         this.pushUndoSnapshot();
         toySynth.play('scanOk');
@@ -4111,6 +4220,42 @@ export class PaperBoingApp {
     this.updateUndoButtonState();
     if (this.mode === 'play') {
       this.showPlayUndoToast();
+    }
+  }
+
+  private handleImportPack(pack: PackData, _qrText: string, isBoot: boolean): void {
+    if (!pack || pack.stages.length === 0) return;
+    if (!isBoot) {
+      this.pushUndoSnapshot();
+      toySynth.play('scanOk');
+    }
+    this.dismissHashErrorToast();
+    this.startCollectionRun(pack.stages, {
+      id: null,
+      iconId: pack.iconId,
+      titleId: pack.titleId,
+    });
+    if (this.playLocked) {
+      this.dismissScanSaveToast();
+      return;
+    }
+    // Check if an identical ordered pack already exists
+    const encodedCards: string[] = [];
+    for (const st of pack.stages) {
+      const enc = encodeStage(st);
+      if (enc.ok) encodedCards.push(enc.qrText);
+    }
+    const alreadySaved = collectionStore
+      .listCollections()
+      .some(
+        (c) =>
+          c.cards.length === encodedCards.length &&
+          c.cards.every((qr, idx) => qr === encodedCards[idx]),
+      );
+    if (!alreadySaved) {
+      this.showPackSaveToast(pack);
+    } else {
+      this.dismissScanSaveToast();
     }
   }
 

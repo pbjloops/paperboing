@@ -1,6 +1,6 @@
 import jsQRImport from 'jsqr';
-import type { ScanErrorCode, ScanResult } from '../core/types';
-import { decodeQrPayload } from './urlCodec';
+import type { ScanAnyResult, ScanErrorCode, ScanResult } from '../core/types';
+import { decodeAnyQrPayload, decodeQrPayload } from './urlCodec';
 
 type JsQrFn = typeof jsQRImport;
 const jsQR: JsQrFn =
@@ -8,10 +8,11 @@ const jsQR: JsQrFn =
     ? jsQRImport
     : (jsQRImport as unknown as { default: JsQrFn }).default;
 
-const MAX_PHOTO_DIM = 1024;
-const MAX_CAMERA_DIM = 720;
+const MAX_PHOTO_DIM = 1440;
+const MAX_CAMERA_DIM = 1080;
 const CAMERA_SCAN_INTERVAL_MS = 166; // ~6 fps
 const ERROR_CALLBACK_COOLDOWN_MS = 1000;
+const SAME_QR_COOLDOWN_MS = 1000;
 const MULTI_SCALES: readonly number[] = [1.0, 0.65, 0.4];
 const SINGLE_SCALE: readonly number[] = [1.0];
 const MIN_DOWNSCALE_DIM = 64;
@@ -146,6 +147,72 @@ function buildContrastStretchedGrayscale(
   return out;
 }
 
+function detectQrTextFromImageData(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  opts?: { multiScale?: boolean },
+): string | null {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    return null;
+  }
+  const pixelCount = width * height;
+  if (data.length < pixelCount * 4) {
+    return null;
+  }
+
+  const multiScale = opts?.multiScale ?? true;
+  const scales = multiScale ? MULTI_SCALES : SINGLE_SCALE;
+
+  for (let i = 0; i < scales.length; i++) {
+    const scale = scales[i]!;
+    let buf = data;
+    let dw = width;
+    let dh = height;
+
+    if (scale < 1) {
+      const targetW = Math.round(width * scale);
+      const targetH = Math.round(height * scale);
+      if (Math.min(targetW, targetH) < MIN_DOWNSCALE_DIM) {
+        continue;
+      }
+      const scaled = downscaleRgba(data, width, height, scale);
+      buf = scaled.data;
+      dw = scaled.width;
+      dh = scaled.height;
+    }
+
+    let found = jsQR(buf, dw, dh, { inversionAttempts: 'attemptBoth' });
+    if (!found) {
+      const stretched = buildContrastStretchedGrayscale(buf, dw * dh);
+      found = jsQR(stretched, dw, dh, { inversionAttempts: 'attemptBoth' });
+    }
+    if (found) {
+      return found.data;
+    }
+  }
+
+  return null;
+}
+
+function decodeImageDataWith<R extends ScanResult | ScanAnyResult>(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  opts: { multiScale?: boolean } | undefined,
+  decodePayload: (qrText: string) => R,
+): R {
+  try {
+    const rawQr = detectQrTextFromImageData(data, width, height, opts);
+    if (rawQr === null) {
+      return { ok: false, code: 'NO_QR_FOUND' } as R;
+    }
+    return decodePayload(rawQr);
+  } catch {
+    return { ok: false, code: 'NO_QR_FOUND' } as R;
+  }
+}
+
 /**
  * Decodes a PaperBoing QR code (raw `PB1:...` or Camera Link URL-wrapped) from RGBA pixels.
  * Runs `jsqr` with `inversionAttempts: 'attemptBoth'` and percentile contrast-stretched
@@ -159,56 +226,11 @@ export function decodeQrFromImageData(
   height: number,
   opts?: { multiScale?: boolean },
 ): ScanResult {
-  try {
-    if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
-      return { ok: false, code: 'NO_QR_FOUND' };
-    }
-    const pixelCount = width * height;
-    if (data.length < pixelCount * 4) {
-      return { ok: false, code: 'NO_QR_FOUND' };
-    }
-
-    const multiScale = opts?.multiScale ?? true;
-    const scales = multiScale ? MULTI_SCALES : SINGLE_SCALE;
-
-    let found: ReturnType<JsQrFn> = null;
-    for (let i = 0; i < scales.length; i++) {
-      const scale = scales[i]!;
-      let buf = data;
-      let dw = width;
-      let dh = height;
-
-      if (scale < 1) {
-        const targetW = Math.round(width * scale);
-        const targetH = Math.round(height * scale);
-        if (Math.min(targetW, targetH) < MIN_DOWNSCALE_DIM) {
-          continue;
-        }
-        const scaled = downscaleRgba(data, width, height, scale);
-        buf = scaled.data;
-        dw = scaled.width;
-        dh = scaled.height;
-      }
-
-      found = jsQR(buf, dw, dh, { inversionAttempts: 'attemptBoth' });
-      if (!found) {
-        const stretched = buildContrastStretchedGrayscale(buf, dw * dh);
-        found = jsQR(stretched, dw, dh, { inversionAttempts: 'attemptBoth' });
-      }
-      if (found) {
-        break;
-      }
-    }
-
-    if (!found) {
-      return { ok: false, code: 'NO_QR_FOUND' };
-    }
-
-    const decoded = decodeQrPayload(found.data);
+  return decodeImageDataWith(data, width, height, opts, (rawQr) => {
+    const decoded = decodeQrPayload(rawQr);
     if (!decoded.ok) {
       return { ok: false, code: decoded.code };
     }
-
     return {
       ok: true,
       stage: decoded.stage,
@@ -216,9 +238,43 @@ export function decodeQrFromImageData(
       rawBytes: decoded.rawBytes,
       qrChars: decoded.qrChars,
     };
-  } catch {
-    return { ok: false, code: 'NO_QR_FOUND' };
-  }
+  });
+}
+
+/**
+ * Decodes either a PaperBoing Stage (`PB1:...`) or Map Pack (`PBP1:...`) QR code
+ * (raw or Camera Link URL-wrapped) from RGBA pixels. Never throws.
+ */
+export function decodeAnyQrFromImageData(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  opts?: { multiScale?: boolean },
+): ScanAnyResult {
+  return decodeImageDataWith(data, width, height, opts, (rawQr) => {
+    const decoded = decodeAnyQrPayload(rawQr);
+    if (!decoded.ok) {
+      return { ok: false, code: decoded.code };
+    }
+    if (decoded.kind === 'pack') {
+      return {
+        ok: true,
+        kind: 'pack',
+        pack: decoded.pack,
+        qrText: decoded.qrText,
+        rawBytes: decoded.rawBytes,
+        qrChars: decoded.qrChars,
+      };
+    }
+    return {
+      ok: true,
+      kind: 'stage',
+      stage: decoded.stage,
+      qrText: decoded.qrText,
+      rawBytes: decoded.rawBytes,
+      qrChars: decoded.qrChars,
+    };
+  });
 }
 
 interface LoadedImageSource {
@@ -284,7 +340,7 @@ async function loadImageWithOrientation(file: File): Promise<LoadedImageSource |
   }
 }
 
-function scanRegionFromSource(
+function scanRegionFromSourceWith<R extends ScanResult | ScanAnyResult>(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
   source: CanvasImageSource,
@@ -293,9 +349,10 @@ function scanRegionFromSource(
   sw: number,
   sh: number,
   maxDim: number,
-): ScanResult {
+  decoder: (data: Uint8ClampedArray, width: number, height: number) => R,
+): R {
   if (sw <= 0 || sh <= 0) {
-    return { ok: false, code: 'NO_QR_FOUND' };
+    return { ok: false, code: 'NO_QR_FOUND' } as R;
   }
   const scale = Math.min(1, maxDim / Math.max(sw, sh));
   const dw = Math.max(1, Math.round(sw * scale));
@@ -310,72 +367,74 @@ function scanRegionFromSource(
   ctx.drawImage(source, sx, sy, sw, sh, 0, 0, dw, dh);
 
   const imgData = ctx.getImageData(0, 0, dw, dh);
-  return decodeQrFromImageData(imgData.data, dw, dh);
+  return decoder(imgData.data, dw, dh);
 }
 
-/**
- * Decodes a PaperBoing QR code from a user-selected photo/image `File`.
- * Normalizes EXIF orientation, downscales large photos to max 1024px, and runs
- * center-crop & card-QR-zone retries for distant trading-card photos.
- * Never throws: always resolves to a typed `ScanResult`.
- */
-export async function decodeQrFromFile(file: File): Promise<ScanResult> {
+async function decodeFileWith<R extends ScanResult | ScanAnyResult>(
+  file: File,
+  decoder: (data: Uint8ClampedArray, width: number, height: number) => R,
+): Promise<R> {
   let loaded: LoadedImageSource | null = null;
   try {
     if (!file || typeof document === 'undefined') {
-      return { ok: false, code: 'IMAGE_LOAD_FAILED' };
+      return { ok: false, code: 'IMAGE_LOAD_FAILED' } as R;
     }
 
     loaded = await loadImageWithOrientation(file);
     if (!loaded || loaded.width <= 0 || loaded.height <= 0) {
-      return { ok: false, code: 'IMAGE_LOAD_FAILED' };
+      return { ok: false, code: 'IMAGE_LOAD_FAILED' } as R;
     }
 
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) {
-      return { ok: false, code: 'IMAGE_LOAD_FAILED' };
+      return { ok: false, code: 'IMAGE_LOAD_FAILED' } as R;
     }
 
     const { source, width, height } = loaded;
-
-    // Pass 1: Full image downscaled to <= 1024px
-    const fullResult = scanRegionFromSource(canvas, ctx, source, 0, 0, width, height, MAX_PHOTO_DIM);
-    if (fullResult.ok) {
-      return fullResult;
-    }
-
-    let bestError: ScanErrorCode = fullResult.code;
-
-    // Pass 2: Center 65% crop for distant card photos
     const cw = Math.round(width * 0.65);
     const ch = Math.round(height * 0.65);
-    const cx = Math.round((width - cw) / 2);
-    const cy = Math.round((height - ch) / 2);
-    const centerResult = scanRegionFromSource(canvas, ctx, source, cx, cy, cw, ch, MAX_PHOTO_DIM);
-    if (centerResult.ok) {
-      return centerResult;
-    }
-    if (bestError === 'NO_QR_FOUND' && centerResult.code !== 'NO_QR_FOUND') {
-      bestError = centerResult.code;
+    const passes: ReadonlyArray<readonly [number, number, number, number]> = [
+      // Pass 1: Full image downscaled to <= MAX_PHOTO_DIM
+      [0, 0, width, height],
+      // Pass 2: Center 65% crop for distant card photos
+      [Math.round((width - cw) / 2), Math.round((height - ch) / 2), cw, ch],
+      // Pass 3: Lower-center crop (typical QR plate position on a 55x85mm trading card)
+      [
+        Math.round(width * 0.15),
+        Math.round(height * 0.35),
+        Math.round(width * 0.7),
+        Math.round(height * 0.6),
+      ],
+    ];
+
+    let bestError: ScanErrorCode = 'NO_QR_FOUND';
+    for (let i = 0; i < passes.length; i++) {
+      const [sx, sy, sw, sh] = passes[i]!;
+      const res = scanRegionFromSourceWith(
+        canvas,
+        ctx,
+        source,
+        sx,
+        sy,
+        sw,
+        sh,
+        MAX_PHOTO_DIM,
+        decoder,
+      );
+      if (res.ok) {
+        return res;
+      }
+      if (i === 0) {
+        bestError = res.code;
+      } else if (bestError === 'NO_QR_FOUND' && res.code !== 'NO_QR_FOUND') {
+        bestError = res.code;
+      }
     }
 
-    // Pass 3: Lower-center crop (typical QR plate position on a 55x85mm trading card)
-    const lw = Math.round(width * 0.7);
-    const lh = Math.round(height * 0.6);
-    const lx = Math.round(width * 0.15);
-    const ly = Math.round(height * 0.35);
-    const lowerResult = scanRegionFromSource(canvas, ctx, source, lx, ly, lw, lh, MAX_PHOTO_DIM);
-    if (lowerResult.ok) {
-      return lowerResult;
-    }
-    if (bestError === 'NO_QR_FOUND' && lowerResult.code !== 'NO_QR_FOUND') {
-      bestError = lowerResult.code;
-    }
-
-    return { ok: false, code: bestError };
+    return { ok: false, code: bestError } as R;
   } catch {
-    return { ok: false, code: 'IMAGE_LOAD_FAILED' };
+    return { ok: false, code: 'IMAGE_LOAD_FAILED' } as R;
   } finally {
     if (loaded) {
       try {
@@ -388,14 +447,29 @@ export async function decodeQrFromFile(file: File): Promise<ScanResult> {
 }
 
 /**
- * Starts live rear-camera QR scanning at ~6fps via a hidden canvas.
- * Immediately stops all MediaStream tracks on `stop()`, successful PaperBoing decode,
- * or `document.visibilitychange` transitioning to `hidden`.
+ * Decodes a PaperBoing QR code from a user-selected photo/image `File`.
+ * Normalizes EXIF orientation, downscales large photos to max 1440px, and runs
+ * center-crop & card-QR-zone retries for distant trading-card photos.
+ * Never throws: always resolves to a typed `ScanResult`.
  */
-export async function startCameraScan(
+export function decodeQrFromFile(file: File): Promise<ScanResult> {
+  return decodeFileWith(file, decodeQrFromImageData);
+}
+
+/**
+ * Decodes either a PaperBoing Stage (`PB1:...`) or Map Pack (`PBP1:...`) QR code
+ * from a user-selected photo/image `File`. Never throws.
+ */
+export function decodeAnyQrFromFile(file: File): Promise<ScanAnyResult> {
+  return decodeFileWith(file, decodeAnyQrFromImageData);
+}
+
+async function startCameraScanLoop<R extends ScanResult | ScanAnyResult>(
   video: HTMLVideoElement,
-  onResult: (res: ScanResult) => void,
+  decodeFrame: (data: Uint8ClampedArray, width: number, height: number) => R,
+  onResult: (res: R) => void,
   onError?: (code: ScanErrorCode) => void,
+  shouldKeepAlive?: (res: Extract<R, { ok: true }>) => boolean,
 ): Promise<CameraScanHandle> {
   const noopHandle: CameraScanHandle = { stop: () => {} };
 
@@ -435,6 +509,8 @@ export async function startCameraScan(
   let timerId: ReturnType<typeof setTimeout> | null = null;
   let lastErrorCode: ScanErrorCode | null = null;
   let lastErrorAt = 0;
+  let lastAcceptedQr: string | null = null;
+  let lastAcceptedAt = 0;
 
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -521,15 +597,22 @@ export async function startCameraScan(
 
       ctx.drawImage(video, 0, 0, dw, dh);
       const imgData = ctx.getImageData(0, 0, dw, dh);
-      const res = decodeQrFromImageData(imgData.data, dw, dh, { multiScale: false });
+      const res = decodeFrame(imgData.data, dw, dh);
 
       if (res.ok) {
-        stop();
-        onResult(res);
-        return;
-      }
-
-      if (res.code !== 'NO_QR_FOUND') {
+        if (shouldKeepAlive?.(res as Extract<R, { ok: true }>)) {
+          const now = Date.now();
+          if (res.qrText !== lastAcceptedQr || now - lastAcceptedAt >= SAME_QR_COOLDOWN_MS) {
+            lastAcceptedQr = res.qrText;
+            lastAcceptedAt = now;
+            onResult(res);
+          }
+        } else {
+          stop();
+          onResult(res);
+          return;
+        }
+      } else if (res.code !== 'NO_QR_FOUND') {
         const now = Date.now();
         if (res.code !== lastErrorCode || now - lastErrorAt >= ERROR_CALLBACK_COOLDOWN_MS) {
           lastErrorCode = res.code;
@@ -547,4 +630,42 @@ export async function startCameraScan(
   timerId = setTimeout(scanFrame, CAMERA_SCAN_INTERVAL_MS);
 
   return { stop };
+}
+
+/**
+ * Starts live rear-camera QR scanning at ~6fps via a hidden canvas.
+ * Immediately stops all MediaStream tracks on `stop()`, successful PaperBoing decode,
+ * or `document.visibilitychange` transitioning to `hidden`.
+ */
+export function startCameraScan(
+  video: HTMLVideoElement,
+  onResult: (res: ScanResult) => void,
+  onError?: (code: ScanErrorCode) => void,
+): Promise<CameraScanHandle> {
+  return startCameraScanLoop(
+    video,
+    (data, dw, dh) => decodeQrFromImageData(data, dw, dh, { multiScale: false }),
+    onResult,
+    onError,
+  );
+}
+
+/**
+ * Starts live rear-camera scanning for both Stage (`PB1:`) and Map Pack (`PBP1:`) QR codes.
+ * When `opts?.keepAlive?.()` returns `true` and a `stage` QR is decoded, keeps the camera
+ * running (debouncing identical `qrText` for 1000ms) for multi-card Scan Pack mode.
+ */
+export function startCameraScanAny(
+  video: HTMLVideoElement,
+  onResult: (res: ScanAnyResult) => void,
+  onError?: (code: ScanErrorCode) => void,
+  opts?: { keepAlive?: () => boolean },
+): Promise<CameraScanHandle> {
+  return startCameraScanLoop(
+    video,
+    (data, dw, dh) => decodeAnyQrFromImageData(data, dw, dh, { multiScale: false }),
+    onResult,
+    onError,
+    (res) => res.kind === 'stage' && Boolean(opts?.keepAlive?.()),
+  );
 }

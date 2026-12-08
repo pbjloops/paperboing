@@ -15,11 +15,21 @@ import { encodeStage } from '../core/codec';
 import { createSim } from '../core/physics';
 import {
   CLASSIC_STARTER_COUNT,
+  CURATED_PACKS,
   STARTER_PACK,
   WINTER_STARTER_START_INDEX,
+  getCuratedPackStages,
   getStarterPackStage,
+  type CuratedPackDef,
 } from '../core/presets';
-import { RULE_TRIGGER, THEME, type IconId, type Lang, type StageData } from '../core/types';
+import {
+  RULE_TRIGGER,
+  THEME,
+  type IconId,
+  type Lang,
+  type StageData,
+  type TitleId,
+} from '../core/types';
 import { toySynth } from '../audio/synth';
 import { formatCardTitle, t } from '../i18n/strings';
 import {
@@ -35,6 +45,7 @@ import {
 } from '../storage/collections';
 import {
   studioState,
+  type PackSeal,
   type StageSeal,
   type StudioStateStore,
 } from '../storage/studioState';
@@ -55,13 +66,16 @@ export interface CardBoxModalCallbacks {
   onLoadStage: (stage: StageData, starterIndex?: number) => void;
   onPlayCollection?: (
     stages: StageData[],
-    opts?: { id?: string | null; iconId?: IconId },
+    opts?: { id?: string | null; iconId?: IconId; titleId?: TitleId; startIndex?: number },
   ) => void;
-  onPrintDeck: (stages: StageData[]) => void;
+  onSharePackQr?: (pack: { iconId: IconId; titleId: TitleId; stages: StageData[] }) => void;
+  onPrintDeck: (stages: StageData[], packMeta?: { iconId: IconId; titleId: TitleId }) => void;
   onPrintSingle: (stage: StageData) => void;
   onDeckChanged: () => void;
   onClose: () => void;
 }
+
+type SelectionEntry = { kind: 'saved'; id: string } | { kind: 'starter'; index: number };
 
 interface CardSelectionRef {
   item: HTMLDivElement;
@@ -86,8 +100,8 @@ export class CardBoxModal {
   private lang: Lang = 'en';
   private activeTab: CardBoxTab = 'saved';
   private starterFilter: StarterFilter = 'all';
-  private selectedSavedIds = new Set<string>();
-  private selectedStarterIds = new Set<number>();
+  private selectionOrder: SelectionEntry[] = [];
+  private editingStackId: string | null = null;
   private justSaved = false;
   private saveFlashTimer: number | null = null;
   private savedStarterIdx: number | null = null;
@@ -165,6 +179,7 @@ export class CardBoxModal {
       this.clearUndoTimer();
       this.undoEntry = null;
       this.undoStackEntry = null;
+      this.editingStackId = null;
     }
     if (this.isOpen()) {
       this.renderModal();
@@ -178,6 +193,7 @@ export class CardBoxModal {
     this.clearStatusToastTimer();
     this.undoEntry = null;
     this.undoStackEntry = null;
+    this.editingStackId = null;
     this.statusToast = null;
     this.selCountEl = null;
     this.selectAllBtnEl = null;
@@ -236,13 +252,47 @@ export class CardBoxModal {
     }, 4000);
   }
 
+  private isEntrySelected(kind: 'saved' | 'starter', key: string | number): boolean {
+    return this.selectionOrder.some((entry) =>
+      kind === 'saved'
+        ? entry.kind === 'saved' && entry.id === key
+        : entry.kind === 'starter' && entry.index === key,
+    );
+  }
+
+  private addSelection(entry: SelectionEntry): void {
+    if (
+      entry.kind === 'saved'
+        ? this.isEntrySelected('saved', entry.id)
+        : this.isEntrySelected('starter', entry.index)
+    ) {
+      return;
+    }
+    this.selectionOrder.push(entry);
+  }
+
+  private removeSelection(kind: 'saved' | 'starter', key: string | number): void {
+    this.selectionOrder = this.selectionOrder.filter((entry) =>
+      kind === 'saved'
+        ? !(entry.kind === 'saved' && entry.id === key)
+        : !(entry.kind === 'starter' && entry.index === key),
+    );
+  }
+
+  private toggleSelection(entry: SelectionEntry): void {
+    const key = entry.kind === 'saved' ? entry.id : entry.index;
+    if (this.isEntrySelected(entry.kind, key)) {
+      this.removeSelection(entry.kind, key);
+    } else {
+      this.selectionOrder.push(entry);
+    }
+  }
+
   private pruneSelection(): void {
     const existingIds = new Set(this.store.listCards().map((c) => c.id));
-    for (const id of Array.from(this.selectedSavedIds)) {
-      if (!existingIds.has(id)) {
-        this.selectedSavedIds.delete(id);
-      }
-    }
+    this.selectionOrder = this.selectionOrder.filter(
+      (entry) => entry.kind !== 'saved' || existingIds.has(entry.id),
+    );
   }
 
   private getVisibleStarterIndices(): number[] {
@@ -310,19 +360,16 @@ export class CardBoxModal {
     return canvas;
   }
 
-  private getSelectionOrder(tab: 'saved' | 'starters', key: string | number): number {
-    if (tab === 'saved') {
-      let idx = 1;
-      for (const id of this.selectedSavedIds) {
-        if (id === key) return idx;
-        idx += 1;
+  private getSelectionOrder(kind: 'saved' | 'starter', key: string | number): number {
+    for (let i = 0; i < this.selectionOrder.length; i += 1) {
+      const entry = this.selectionOrder[i]!;
+      if (
+        kind === 'saved'
+          ? entry.kind === 'saved' && entry.id === key
+          : entry.kind === 'starter' && entry.index === key
+      ) {
+        return i + 1;
       }
-      return 0;
-    }
-    let idx = 1;
-    for (const id of this.selectedStarterIds) {
-      if (id === key) return idx;
-      idx += 1;
     }
     return 0;
   }
@@ -352,7 +399,7 @@ export class CardBoxModal {
       }
     } else if (this.activeTab === 'starters') {
       for (const [idx, ref] of this.starterCardRefs) {
-        const order = this.getSelectionOrder('starters', idx);
+        const order = this.getSelectionOrder('starter', idx);
         this.patchCardCheckState(ref, order > 0, order);
       }
     }
@@ -363,13 +410,16 @@ export class CardBoxModal {
     const visibleStarterIndices = this.getVisibleStarterIndices();
     const totalItems = savedActive ? this.store.count() : visibleStarterIndices.length;
     const activeSelCount = savedActive
-      ? this.selectedSavedIds.size
-      : visibleStarterIndices.filter((idx) => this.selectedStarterIds.has(idx)).length;
+      ? this.selectionOrder.filter((entry) => entry.kind === 'saved').length
+      : visibleStarterIndices.filter((idx) => this.isEntrySelected('starter', idx)).length;
     const allSelected = totalItems > 0 && activeSelCount === totalItems;
-    const totalSelected = savedActive ? this.selectedSavedIds.size : this.selectedStarterIds.size;
+    const totalSelected = this.selectionOrder.length;
 
     if (this.selCountEl) {
-      this.selCountEl.textContent = `${activeSelCount} ${t(this.lang, 'selectedCount')}`;
+      this.selCountEl.textContent =
+        totalSelected > COLLECTION_LIMITS.MAX_CARDS
+          ? `${totalSelected} ${t(this.lang, 'selectedCount')} · ${COLLECTION_LIMITS.MAX_CARDS} max`
+          : `${totalSelected} ${t(this.lang, 'selectedCount')}`;
     }
     if (this.selectAllBtnEl) {
       this.selectAllBtnEl.disabled = totalItems === 0;
@@ -529,12 +579,16 @@ export class CardBoxModal {
     const visibleStarterIndices = this.getVisibleStarterIndices();
     const totalItems = savedActive ? cards.length : visibleStarterIndices.length;
     const activeSelCount = savedActive
-      ? this.selectedSavedIds.size
-      : visibleStarterIndices.filter((idx) => this.selectedStarterIds.has(idx)).length;
+      ? this.selectionOrder.filter((entry) => entry.kind === 'saved').length
+      : visibleStarterIndices.filter((idx) => this.isEntrySelected('starter', idx)).length;
+    const totalSelectedCount = this.selectionOrder.length;
 
     const selCount = document.createElement('span');
     selCount.className = 'cardbox-sel-count';
-    selCount.textContent = `${activeSelCount} ${t(this.lang, 'selectedCount')}`;
+    selCount.textContent =
+      totalSelectedCount > COLLECTION_LIMITS.MAX_CARDS
+        ? `${totalSelectedCount} ${t(this.lang, 'selectedCount')} · ${COLLECTION_LIMITS.MAX_CARDS} max`
+        : `${totalSelectedCount} ${t(this.lang, 'selectedCount')}`;
     this.selCountEl = selCount;
 
     const allSelected = totalItems > 0 && activeSelCount === totalItems;
@@ -552,26 +606,28 @@ export class CardBoxModal {
       if (savedActive) {
         const currentCards = this.store.listCards();
         const currentlyAll =
-          currentCards.length > 0 && this.selectedSavedIds.size === currentCards.length;
+          currentCards.length > 0 &&
+          currentCards.every((c) => this.isEntrySelected('saved', c.id));
         if (currentlyAll) {
-          this.selectedSavedIds.clear();
+          this.selectionOrder = this.selectionOrder.filter((entry) => entry.kind !== 'saved');
         } else {
           for (const c of currentCards) {
-            this.selectedSavedIds.add(c.id);
+            this.addSelection({ kind: 'saved', id: c.id });
           }
         }
       } else {
         const currentVisible = this.getVisibleStarterIndices();
         const currentlyAll =
           currentVisible.length > 0 &&
-          currentVisible.every((idx) => this.selectedStarterIds.has(idx));
+          currentVisible.every((idx) => this.isEntrySelected('starter', idx));
         if (currentlyAll) {
-          for (const idx of currentVisible) {
-            this.selectedStarterIds.delete(idx);
-          }
+          const visibleSet = new Set(currentVisible);
+          this.selectionOrder = this.selectionOrder.filter(
+            (entry) => !(entry.kind === 'starter' && visibleSet.has(entry.index)),
+          );
         } else {
           for (const idx of currentVisible) {
-            this.selectedStarterIds.add(idx);
+            this.addSelection({ kind: 'starter', index: idx });
           }
         }
       }
@@ -659,10 +715,6 @@ export class CardBoxModal {
       deckActions.append(importLabel);
     }
 
-    const totalSelectedCount = savedActive
-      ? this.selectedSavedIds.size
-      : this.selectedStarterIds.size;
-
     const playStackBtn = document.createElement('button');
     playStackBtn.type = 'button';
     playStackBtn.className = 'toy-btn toy-btn-emerald cardbox-stack-play-btn';
@@ -691,13 +743,7 @@ export class CardBoxModal {
     printDeckBtn.dataset.testid = 'card-box-print-selected-btn';
     printDeckBtn.disabled = totalSelectedCount === 0;
     printDeckBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('print')}</span><span class="btn-label">${t(this.lang, 'printA4')}</span>`;
-    printDeckBtn.addEventListener('click', () => {
-      if (savedActive) {
-        this.handlePrintSelectedSaved(this.store.listCards());
-      } else {
-        this.handlePrintSelectedStarters();
-      }
-    });
+    printDeckBtn.addEventListener('click', () => this.handlePrintSelected());
     this.printDeckBtnEl = printDeckBtn;
 
     deckActions.append(playStackBtn, saveStackBtn, printDeckBtn);
@@ -759,14 +805,17 @@ export class CardBoxModal {
         body.append(grid);
       }
     } else if (stacksActive) {
+      const mySection = document.createElement('div');
+      mySection.className = 'cardbox-stacks-section';
+
       if (stacks.length === 0) {
         const empty = document.createElement('div');
-        empty.className = 'cardbox-empty';
+        empty.className = 'cardbox-empty cardbox-stacks-banner';
         empty.dataset.testid = 'stacks-empty';
 
         const emptyArt = document.createElement('div');
         emptyArt.className = 'cardbox-empty-art';
-        emptyArt.innerHTML = `<span class="cardbox-empty-frog">${getUiIconSvg('pack')}</span><span class="cardbox-empty-card">${getUiIconSvg('play')}</span>`;
+        emptyArt.innerHTML = `<span class="cardbox-empty-frog">${getUiIconSvg('pack')}</span>`;
 
         const emptyText = document.createElement('div');
         emptyText.className = 'cardbox-empty-text';
@@ -801,8 +850,13 @@ export class CardBoxModal {
         }
 
         empty.append(emptyArt, emptyText, emptyActions);
-        body.append(empty);
+        mySection.append(empty);
       } else {
+        const myHeader = document.createElement('div');
+        myHeader.className = 'cardbox-section-header';
+        myHeader.textContent = t(this.lang, 'myPacks');
+        mySection.append(myHeader);
+
         const grid = document.createElement('div');
         grid.className = 'cardbox-stacks-grid';
         grid.dataset.testid = 'stacks-grid';
@@ -811,8 +865,27 @@ export class CardBoxModal {
           const stackEl = this.buildStackItem(col);
           if (stackEl) grid.append(stackEl);
         }
-        body.append(grid);
+        mySection.append(grid);
       }
+
+      const curatedSection = document.createElement('div');
+      curatedSection.className = 'cardbox-stacks-section';
+
+      const curatedHeader = document.createElement('div');
+      curatedHeader.className = 'cardbox-section-header';
+      curatedHeader.textContent = t(this.lang, 'curatedPacks');
+      curatedSection.append(curatedHeader);
+
+      const curatedGrid = document.createElement('div');
+      curatedGrid.className = 'cardbox-stacks-grid';
+      curatedGrid.dataset.testid = 'curated-packs-grid';
+
+      for (const def of CURATED_PACKS) {
+        curatedGrid.append(this.buildCuratedPackItem(def));
+      }
+      curatedSection.append(curatedGrid);
+
+      body.append(mySection, curatedSection);
     } else {
       const grid = document.createElement('div');
       grid.className = 'cardbox-grid';
@@ -921,7 +994,8 @@ export class CardBoxModal {
     const resolved = this.store.getCard(card.id);
     if (!resolved) return null;
     const { stage } = resolved;
-    const isSelected = this.selectedSavedIds.has(card.id);
+    const savedOrder = this.getSelectionOrder('saved', card.id);
+    const isSelected = savedOrder > 0;
 
     const item = document.createElement('div');
     item.className = `cardbox-item ${isSelected ? 'is-selected is-card-selected' : ''}`;
@@ -941,7 +1015,6 @@ export class CardBoxModal {
 
     const checkBox = document.createElement('span');
     checkBox.className = `cardbox-check-box ${isSelected ? 'is-selected is-checked' : ''}`;
-    const savedOrder = isSelected ? this.getSelectionOrder('saved', card.id) : 0;
     checkBox.innerHTML = isSelected
       ? `<span class="cardbox-order-num">${savedOrder}</span>`
       : '';
@@ -952,11 +1025,7 @@ export class CardBoxModal {
 
     selectBtn.addEventListener('click', () => {
       toySynth.play('uiPop');
-      if (this.selectedSavedIds.has(card.id)) {
-        this.selectedSavedIds.delete(card.id);
-      } else {
-        this.selectedSavedIds.add(card.id);
-      }
+      this.toggleSelection({ kind: 'saved', id: card.id });
       this.refreshSelectionOrderBadges();
       this.patchDeckBarSelection();
     });
@@ -1069,7 +1138,7 @@ export class CardBoxModal {
       const res = this.store.deleteCard(card.id);
       if (res.ok) {
         toySynth.play('uiPop');
-        this.selectedSavedIds.delete(card.id);
+        this.removeSelection('saved', card.id);
         this.clearStatusToastTimer();
         this.statusToast = null;
         this.undoEntry = { card: res.value.deleted, index: res.value.index };
@@ -1094,7 +1163,8 @@ export class CardBoxModal {
   private buildStarterPackItem(index: number, savedCount: number): HTMLDivElement {
     const stage = getStarterPackStage(index);
     const cacheKey = this.getStarterQrKey(index, stage);
-    const isSelected = this.selectedStarterIds.has(index);
+    const starterOrder = this.getSelectionOrder('starter', index);
+    const isSelected = starterOrder > 0;
     const isJustSaved = this.savedStarterIdx === index;
 
     const item = document.createElement('div');
@@ -1115,7 +1185,6 @@ export class CardBoxModal {
 
     const checkBox = document.createElement('span');
     checkBox.className = `cardbox-check-box ${isSelected ? 'is-selected is-checked' : ''}`;
-    const starterOrder = isSelected ? this.getSelectionOrder('starters', index) : 0;
     checkBox.innerHTML = isSelected
       ? `<span class="cardbox-order-num">${starterOrder}</span>`
       : '';
@@ -1126,11 +1195,7 @@ export class CardBoxModal {
 
     selectBtn.addEventListener('click', () => {
       toySynth.play('uiPop');
-      if (this.selectedStarterIds.has(index)) {
-        this.selectedStarterIds.delete(index);
-      } else {
-        this.selectedStarterIds.add(index);
-      }
+      this.toggleSelection({ kind: 'starter', index });
       this.refreshSelectionOrderBadges();
       this.patchDeckBarSelection();
     });
@@ -1283,7 +1348,7 @@ export class CardBoxModal {
 
   private handleExportDeck(): void {
     try {
-      const json = this.store.exportDeckJson();
+      const json = this.store.exportDeckJson(this.collections.exportCollections());
       const filename = 'paperboing-deck.paperboing.json';
       const triggerAnchor = (href: string): void => {
         const a = document.createElement('a');
@@ -1358,21 +1423,41 @@ export class CardBoxModal {
       return;
     }
 
-    const { added, skippedInvalid, skippedDuplicate, skippedFull, persisted } = res.value;
+    const {
+      added,
+      skippedInvalid,
+      skippedDuplicate,
+      skippedFull,
+      persisted,
+      importedPacks,
+    } = res.value;
+    let packsAdded = 0;
+    let packsPersisted = true;
+    if (importedPacks && importedPacks.length > 0 && !this.locked) {
+      const packImportRes = this.collections.importCollections(importedPacks);
+      packsAdded = packImportRes.added;
+      packsPersisted = packImportRes.persisted;
+    }
+    const totalAdded = added + packsAdded;
+    const allPersisted = persisted && packsPersisted;
+
     if (skippedFull > 0) {
-      toySynth.play(added > 0 ? 'scanOk' : 'scanErr');
+      toySynth.play(totalAdded > 0 ? 'scanOk' : 'scanErr');
       const msg =
-        added > 0
-          ? `${t(this.lang, 'deckImported')} (+${added}) · ${t(this.lang, 'deckFullWarn')}`
+        totalAdded > 0
+          ? `${t(this.lang, 'deckImported')} (+${totalAdded}) · ${t(this.lang, 'deckFullWarn')}`
           : t(this.lang, 'deckFullWarn');
       this.showStatusToast('error', msg);
-      if (added > 0) this.callbacks.onDeckChanged();
-    } else if (added > 0) {
+      if (totalAdded > 0) this.callbacks.onDeckChanged();
+    } else if (totalAdded > 0) {
       toySynth.play('scanOk');
-      if (!persisted) {
-        this.showStatusToast('error', `${t(this.lang, 'deckImported')} (+${added}) · ${t(this.lang, 'sessionOnlyWarn')}`);
+      if (!allPersisted) {
+        this.showStatusToast(
+          'error',
+          `${t(this.lang, 'deckImported')} (+${totalAdded}) · ${t(this.lang, 'sessionOnlyWarn')}`,
+        );
       } else {
-        this.showStatusToast('ok', `${t(this.lang, 'deckImported')} (+${added})`);
+        this.showStatusToast('ok', `${t(this.lang, 'deckImported')} (+${totalAdded})`);
       }
       this.callbacks.onDeckChanged();
     } else if (skippedInvalid > 0 && skippedDuplicate === 0 && skippedFull === 0) {
@@ -1388,16 +1473,375 @@ export class CardBoxModal {
     }
   }
 
+  private buildPackSealBadge(seal: PackSeal, testId: string): HTMLSpanElement | null {
+    if (!seal.completed && seal.beatenCount <= 0) {
+      return null;
+    }
+    const badge = document.createElement('span');
+    badge.className = `cardbox-pack-seal ${seal.completed ? 'is-completed' : ''}`;
+    badge.dataset.testid = testId;
+    const label = t(this.lang, seal.completed ? 'packTrophy' : 'beatenSeal');
+    badge.title = label;
+    badge.setAttribute('aria-label', `${label} (${seal.beatenCount}/${seal.totalCount})`);
+    const iconSvg = seal.completed
+      ? getUiIconSvg('verified')
+      : getTriggerSvg(RULE_TRIGGER.CROWN);
+    badge.innerHTML = `${iconSvg}<span>${seal.beatenCount}/${seal.totalCount}</span>`;
+    return badge;
+  }
+
+  private buildPackMiniThumbs(
+    stages: readonly StageData[],
+    qrKeys: readonly (string | null)[],
+    testIdPrefix: string,
+    onPickStart: (startIndex: number) => void,
+  ): HTMLDivElement {
+    const thumbs = document.createElement('div');
+    thumbs.className = 'cardbox-stack-thumbs';
+    const previewCount = Math.min(4, stages.length);
+    for (let i = 0; i < previewCount; i += 1) {
+      const st = stages[i]!;
+      const qr = qrKeys[i] ?? null;
+      const mini = document.createElement('button');
+      mini.type = 'button';
+      mini.className = 'cardbox-stack-mini';
+      mini.dataset.testid = `${testIdPrefix}-${i}`;
+      const label = `${t(this.lang, 'play')} #${i + 1}`;
+      mini.title = label;
+      mini.setAttribute('aria-label', label);
+      mini.append(this.createThumbElement(st, qr));
+      const num = document.createElement('span');
+      num.className = 'cardbox-stack-mini-num';
+      num.textContent = String(i + 1);
+      mini.append(num);
+      mini.addEventListener('click', () => onPickStart(i));
+      thumbs.append(mini);
+    }
+    if (stages.length > 4) {
+      const more = document.createElement('span');
+      more.className = 'cardbox-stack-more';
+      more.textContent = `+${stages.length - 4}`;
+      thumbs.append(more);
+    }
+    return thumbs;
+  }
+
+  private buildCuratedPackItem(def: CuratedPackDef): HTMLDivElement {
+    const stages = getCuratedPackStages(def.id);
+    const qrKeys = stages.map((st, idx) => {
+      const starterIdx = def.stageIndices[idx];
+      if (starterIdx !== undefined) {
+        return this.getStarterQrKey(starterIdx, st);
+      }
+      const enc = encodeStage(st);
+      return enc.ok ? enc.qrText : null;
+    });
+    const cardQrTexts = qrKeys.filter((q): q is string => q !== null);
+    const packSeal = this.studioState.getPackSeal(cardQrTexts);
+
+    const card = document.createElement('div');
+    card.className = 'cardbox-stack-card';
+    card.dataset.testid = `curated-pack-card-${def.id}`;
+
+    const topRow = document.createElement('div');
+    topRow.className = 'cardbox-stack-top';
+
+    const iconBg = CARD_ICON_BG[def.iconId] ?? CARD_ICON_BG[0];
+    const iconEmblem = document.createElement('div');
+    iconEmblem.className = 'cardbox-stack-icon-emblem';
+    iconEmblem.style.background = iconBg;
+    iconEmblem.innerHTML = getCardIconSvg(def.iconId);
+
+    const meta = document.createElement('div');
+    meta.className = 'cardbox-stack-meta';
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'cardbox-stack-title';
+    titleEl.textContent = t(this.lang, def.titleKey);
+
+    const subEl = document.createElement('div');
+    subEl.className = 'cardbox-stack-sub';
+
+    const countChip = document.createElement('span');
+    countChip.className = 'cardbox-stack-count';
+    countChip.textContent = `${stages.length} ${t(this.lang, 'stackMapsCount')}`;
+    subEl.append(countChip);
+
+    const has2P = stages.some((s) => s.twoPlayer);
+    const has1P = stages.some((s) => !s.twoPlayer);
+    if (has2P) {
+      const coopChip = document.createElement('span');
+      coopChip.className = 'cardbox-2p-chip is-inline';
+      coopChip.textContent = has1P ? '1P+2P' : t(this.lang, 'coop');
+      subEl.append(coopChip);
+    }
+
+    const sealBadge = this.buildPackSealBadge(packSeal, `curated-pack-seal-${def.id}`);
+    if (sealBadge) {
+      subEl.append(sealBadge);
+    }
+
+    meta.append(titleEl, subEl);
+    topRow.append(iconEmblem, meta);
+
+    const thumbs = this.buildPackMiniThumbs(
+      stages,
+      qrKeys,
+      `curated-pack-mini-${def.id}`,
+      (startIndex) => {
+        toySynth.play('cardFlip');
+        this.close(true);
+        this.callbacks.onPlayCollection?.(stages, {
+          id: `curated-${def.id}`,
+          iconId: def.iconId,
+          titleId: def.titleId,
+          startIndex,
+        });
+      },
+    );
+
+    const actions = document.createElement('div');
+    actions.className = 'cardbox-item-actions';
+
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = 'toy-btn toy-btn-emerald cardbox-load-btn';
+    playBtn.dataset.testid = `curated-pack-play-${def.id}`;
+    playBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('play')}</span><span class="btn-label">${t(this.lang, 'playStack')}</span>`;
+    playBtn.addEventListener('click', () => {
+      toySynth.play('cardFlip');
+      this.close(true);
+      this.callbacks.onPlayCollection?.(stages, {
+        id: `curated-${def.id}`,
+        iconId: def.iconId,
+        titleId: def.titleId,
+      });
+    });
+
+    const qrBtn = document.createElement('button');
+    qrBtn.type = 'button';
+    qrBtn.className = 'toy-btn toy-btn-amber cardbox-act-icon-btn';
+    qrBtn.dataset.testid = `curated-pack-qr-${def.id}`;
+    qrBtn.title = t(this.lang, 'sharePackQr');
+    qrBtn.setAttribute('aria-label', t(this.lang, 'sharePackQr'));
+    qrBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('qr')}</span>`;
+    qrBtn.addEventListener('click', () => {
+      toySynth.play('uiPop');
+      if (this.callbacks.onSharePackQr) {
+        this.close(true);
+        this.callbacks.onSharePackQr({ iconId: def.iconId, titleId: def.titleId, stages });
+      } else {
+        this.close();
+      }
+    });
+
+    const printBtn = document.createElement('button');
+    printBtn.type = 'button';
+    printBtn.className = 'toy-btn toy-btn-cobalt cardbox-act-icon-btn cardbox-print-btn';
+    printBtn.dataset.testid = `curated-pack-print-${def.id}`;
+    printBtn.title = t(this.lang, 'printA4');
+    printBtn.setAttribute('aria-label', t(this.lang, 'printA4'));
+    printBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('print')}</span>`;
+    printBtn.addEventListener('click', () => {
+      toySynth.play('uiPop');
+      this.close(true);
+      this.callbacks.onPrintDeck(stages, { iconId: def.iconId, titleId: def.titleId });
+    });
+
+    actions.append(playBtn, qrBtn, printBtn);
+    card.append(topRow, thumbs, actions);
+    return card;
+  }
+
+  private buildStackEditor(col: SavedCollection, stages: readonly StageData[]): HTMLDivElement {
+    const editor = document.createElement('div');
+    editor.className = 'cardbox-stack-editor';
+    editor.dataset.testid = `stack-editor-${col.id}`;
+
+    // Title stepper row: < Title >
+    const titleRow = document.createElement('div');
+    titleRow.className = 'cardbox-stack-title-row';
+
+    const prevTitleBtn = document.createElement('button');
+    prevTitleBtn.type = 'button';
+    prevTitleBtn.className = 'toy-btn toy-btn-cream cardbox-editor-step-btn';
+    prevTitleBtn.dataset.testid = `stack-title-prev-${col.id}`;
+    prevTitleBtn.title = t(this.lang, 'packTitle');
+    prevTitleBtn.setAttribute('aria-label', t(this.lang, 'packTitle'));
+    prevTitleBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('chevronLeft')}</span>`;
+    prevTitleBtn.addEventListener('click', () => {
+      if (this.locked) return;
+      toySynth.play('uiPop');
+      const nextTitle = (((col.titleId - 1) + 16) % 16) as TitleId;
+      this.collections.updateCollectionMeta(col.id, { titleId: nextTitle });
+      this.renderModal();
+    });
+
+    const titleVal = document.createElement('div');
+    titleVal.className = 'cardbox-stack-title-val';
+    titleVal.textContent = formatCardTitle(this.lang, col.iconId, col.titleId);
+
+    const nextTitleBtn = document.createElement('button');
+    nextTitleBtn.type = 'button';
+    nextTitleBtn.className = 'toy-btn toy-btn-cream cardbox-editor-step-btn';
+    nextTitleBtn.dataset.testid = `stack-title-next-${col.id}`;
+    nextTitleBtn.title = t(this.lang, 'packTitle');
+    nextTitleBtn.setAttribute('aria-label', t(this.lang, 'packTitle'));
+    nextTitleBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('chevronRight')}</span>`;
+    nextTitleBtn.addEventListener('click', () => {
+      if (this.locked) return;
+      toySynth.play('uiPop');
+      const nextTitle = ((col.titleId + 1) % 16) as TitleId;
+      this.collections.updateCollectionMeta(col.id, { titleId: nextTitle });
+      this.renderModal();
+    });
+
+    titleRow.append(prevTitleBtn, titleVal, nextTitleBtn);
+    editor.append(titleRow);
+
+    // Ordered map slots (1..N)
+    const list = document.createElement('div');
+    list.className = 'cardbox-stack-editor-list';
+
+    for (let i = 0; i < col.cards.length; i += 1) {
+      const st = stages[i];
+      const qr = col.cards[i];
+      if (!st || !qr) continue;
+
+      const slot = document.createElement('div');
+      slot.className = 'cardbox-stack-editor-slot';
+
+      const thumb = document.createElement('div');
+      thumb.className = 'cardbox-stack-editor-thumb';
+      thumb.append(this.createThumbElement(st, qr));
+      const num = document.createElement('span');
+      num.className = 'cardbox-stack-mini-num';
+      num.textContent = String(i + 1);
+      thumb.append(num);
+
+      const controls = document.createElement('div');
+      controls.className = 'cardbox-stack-editor-controls';
+
+      const moveLeftBtn = document.createElement('button');
+      moveLeftBtn.type = 'button';
+      moveLeftBtn.className = 'toy-btn toy-btn-cream cardbox-editor-btn';
+      moveLeftBtn.dataset.testid = `stack-move-left-${col.id}-${i}`;
+      moveLeftBtn.disabled = i === 0;
+      moveLeftBtn.title = t(this.lang, 'stackPrev');
+      moveLeftBtn.setAttribute('aria-label', `${t(this.lang, 'stackPrev')} #${i + 1}`);
+      moveLeftBtn.textContent = '←';
+      moveLeftBtn.addEventListener('click', () => {
+        if (this.locked || i === 0) return;
+        const nextCards = col.cards.slice();
+        const prev = nextCards[i - 1]!;
+        nextCards[i - 1] = nextCards[i]!;
+        nextCards[i] = prev;
+        const res = this.collections.updateCollectionCards(col.id, nextCards);
+        if (res.ok) {
+          toySynth.play('uiPop');
+          this.renderModal();
+        } else {
+          toySynth.play('scanErr');
+        }
+      });
+
+      const moveRightBtn = document.createElement('button');
+      moveRightBtn.type = 'button';
+      moveRightBtn.className = 'toy-btn toy-btn-cream cardbox-editor-btn';
+      moveRightBtn.dataset.testid = `stack-move-right-${col.id}-${i}`;
+      moveRightBtn.disabled = i === col.cards.length - 1;
+      moveRightBtn.title = t(this.lang, 'stackNext');
+      moveRightBtn.setAttribute('aria-label', `${t(this.lang, 'stackNext')} #${i + 1}`);
+      moveRightBtn.textContent = '→';
+      moveRightBtn.addEventListener('click', () => {
+        if (this.locked || i >= col.cards.length - 1) return;
+        const nextCards = col.cards.slice();
+        const next = nextCards[i + 1]!;
+        nextCards[i + 1] = nextCards[i]!;
+        nextCards[i] = next;
+        const res = this.collections.updateCollectionCards(col.id, nextCards);
+        if (res.ok) {
+          toySynth.play('uiPop');
+          this.renderModal();
+        } else {
+          toySynth.play('scanErr');
+        }
+      });
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'toy-btn toy-btn-cream cardbox-editor-btn cardbox-del-btn';
+      removeBtn.dataset.testid = `stack-remove-map-${col.id}-${i}`;
+      removeBtn.disabled = col.cards.length <= COLLECTION_LIMITS.MIN_CARDS;
+      removeBtn.title = t(this.lang, 'deleteRule');
+      removeBtn.setAttribute('aria-label', `${t(this.lang, 'deleteRule')} #${i + 1}`);
+      removeBtn.textContent = '×';
+      removeBtn.addEventListener('click', () => {
+        if (this.locked || col.cards.length <= COLLECTION_LIMITS.MIN_CARDS) return;
+        const nextCards = col.cards.filter((_, idx) => idx !== i);
+        const res = this.collections.updateCollectionCards(col.id, nextCards);
+        if (res.ok) {
+          toySynth.play('uiPop');
+          this.renderModal();
+        } else {
+          toySynth.play('scanErr');
+        }
+      });
+
+      controls.append(moveLeftBtn, moveRightBtn, removeBtn);
+      slot.append(thumb, controls);
+      list.append(slot);
+    }
+    editor.append(list);
+
+    // + This Map button
+    let currentQrText: string | null = null;
+    if (this.currentStage) {
+      const enc = encodeStage(this.currentStage);
+      if (enc.ok) currentQrText = enc.qrText;
+    }
+    const alreadyInPack = currentQrText !== null && col.cards.includes(currentQrText);
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'toy-btn toy-btn-emerald cardbox-stack-add-btn';
+    addBtn.dataset.testid = `stack-add-current-${col.id}`;
+    addBtn.disabled =
+      !this.currentStage ||
+      currentQrText === null ||
+      col.cards.length >= COLLECTION_LIMITS.MAX_CARDS ||
+      alreadyInPack;
+    addBtn.innerHTML = `<span class="btn-label">${t(this.lang, 'addCurrentMap')}</span>`;
+    addBtn.addEventListener('click', () => {
+      if (this.locked || !this.currentStage) return;
+      const res = this.collections.addCardToCollection(col.id, this.currentStage);
+      if (res.ok) {
+        toySynth.play('scanOk');
+        this.renderModal();
+      } else {
+        toySynth.play('scanErr');
+        if (res.code === 'PACK_FULL') {
+          this.showStatusToast('error', t(this.lang, 'packMaxWarn'));
+          this.renderModal();
+        }
+      }
+    });
+    editor.append(addBtn);
+
+    return editor;
+  }
+
   private buildStackItem(col: SavedCollection): HTMLDivElement | null {
     const resolved = this.collections.getCollection(col.id);
     if (!resolved) return null;
     const { stages } = resolved;
+    const isEditing = this.editingStackId === col.id && !this.locked;
+    const packSeal = this.studioState.getPackSeal(col.cards);
 
     const card = document.createElement('div');
     card.className = 'cardbox-stack-card';
     card.dataset.testid = `stack-card-${col.id}`;
 
-    // Header: Tappable closed-enum Icon Emblem + Title + Count/Player badges
+    // Header: Tappable closed-enum Icon Emblem + Title + Count/Player/Seal badges
     const topRow = document.createElement('div');
     topRow.className = 'cardbox-stack-top';
 
@@ -1424,7 +1868,7 @@ export class CardBoxModal {
 
     const titleEl = document.createElement('div');
     titleEl.className = 'cardbox-stack-title';
-    titleEl.textContent = formatCardTitle(this.lang, col.iconId, col.iconId);
+    titleEl.textContent = formatCardTitle(this.lang, col.iconId, col.titleId);
 
     const subEl = document.createElement('div');
     subEl.className = 'cardbox-stack-sub';
@@ -1443,33 +1887,32 @@ export class CardBoxModal {
       subEl.append(coopChip);
     }
 
+    const sealBadge = this.buildPackSealBadge(packSeal, `stack-seal-${col.id}`);
+    if (sealBadge) {
+      subEl.append(sealBadge);
+    }
+
     meta.append(titleEl, subEl);
     topRow.append(iconBtn, meta);
 
-    // Ordered mini-thumbnail strip (up to 4 previews + "+N" badge)
-    const thumbs = document.createElement('div');
-    thumbs.className = 'cardbox-stack-thumbs';
-    const previewCount = Math.min(4, stages.length);
-    for (let i = 0; i < previewCount; i += 1) {
-      const st = stages[i]!;
-      const qr = col.cards[i] ?? null;
-      const mini = document.createElement('div');
-      mini.className = 'cardbox-stack-mini';
-      mini.append(this.createThumbElement(st, qr));
-      const num = document.createElement('span');
-      num.className = 'cardbox-stack-mini-num';
-      num.textContent = String(i + 1);
-      mini.append(num);
-      thumbs.append(mini);
-    }
-    if (stages.length > 4) {
-      const more = document.createElement('span');
-      more.className = 'cardbox-stack-more';
-      more.textContent = `+${stages.length - 4}`;
-      thumbs.append(more);
-    }
+    // Ordered clickable mini-thumbnail strip (up to 4 previews + "+N" badge)
+    const thumbs = this.buildPackMiniThumbs(
+      stages,
+      col.cards,
+      `stack-mini-${col.id}`,
+      (startIndex) => {
+        toySynth.play('cardFlip');
+        this.close(true);
+        this.callbacks.onPlayCollection?.(stages, {
+          id: col.id,
+          iconId: col.iconId,
+          titleId: col.titleId,
+          startIndex,
+        });
+      },
+    );
 
-    // Bottom Actions: Play Pack | Print A4 | Delete
+    // Bottom Actions: Play Pack | Pack QR | Edit | Print A4 | Delete
     const actions = document.createElement('div');
     actions.className = 'cardbox-item-actions';
 
@@ -1481,7 +1924,45 @@ export class CardBoxModal {
     playBtn.addEventListener('click', () => {
       toySynth.play('cardFlip');
       this.close(true);
-      this.callbacks.onPlayCollection?.(stages, { id: col.id, iconId: col.iconId });
+      this.callbacks.onPlayCollection?.(stages, {
+        id: col.id,
+        iconId: col.iconId,
+        titleId: col.titleId,
+      });
+    });
+
+    const qrBtn = document.createElement('button');
+    qrBtn.type = 'button';
+    qrBtn.className = 'toy-btn toy-btn-amber cardbox-act-icon-btn';
+    qrBtn.dataset.testid = `stack-qr-${col.id}`;
+    qrBtn.title = t(this.lang, 'sharePackQr');
+    qrBtn.setAttribute('aria-label', t(this.lang, 'sharePackQr'));
+    qrBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('qr')}</span>`;
+    qrBtn.addEventListener('click', () => {
+      toySynth.play('uiPop');
+      if (this.callbacks.onSharePackQr) {
+        this.close(true);
+        this.callbacks.onSharePackQr({ iconId: col.iconId, titleId: col.titleId, stages });
+      } else {
+        this.close();
+      }
+    });
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = `toy-btn ${isEditing ? 'toy-btn-amber is-selected' : 'toy-btn-cream'} cardbox-act-icon-btn`;
+    editBtn.dataset.testid = `stack-edit-${col.id}`;
+    editBtn.disabled = this.locked;
+    editBtn.hidden = this.locked;
+    editBtn.setAttribute('aria-pressed', String(isEditing));
+    editBtn.title = t(this.lang, isEditing ? 'doneEdit' : 'editPack');
+    editBtn.setAttribute('aria-label', t(this.lang, isEditing ? 'doneEdit' : 'editPack'));
+    editBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg(isEditing ? 'checkOk' : 'build')}</span>`;
+    editBtn.addEventListener('click', () => {
+      if (this.locked) return;
+      toySynth.play('uiPop');
+      this.editingStackId = this.editingStackId === col.id ? null : col.id;
+      this.renderModal();
     });
 
     const printBtn = document.createElement('button');
@@ -1494,7 +1975,7 @@ export class CardBoxModal {
     printBtn.addEventListener('click', () => {
       toySynth.play('uiPop');
       this.close(true);
-      this.callbacks.onPrintDeck(stages);
+      this.callbacks.onPrintDeck(stages, { iconId: col.iconId, titleId: col.titleId });
     });
 
     const delBtn = document.createElement('button');
@@ -1511,6 +1992,9 @@ export class CardBoxModal {
       const res = this.collections.deleteCollection(col.id);
       if (res.ok) {
         toySynth.play('uiPop');
+        if (this.editingStackId === col.id) {
+          this.editingStackId = null;
+        }
         this.clearStatusToastTimer();
         this.statusToast = null;
         this.undoEntry = null;
@@ -1527,25 +2011,23 @@ export class CardBoxModal {
       }
     });
 
-    actions.append(playBtn, printBtn, delBtn);
+    actions.append(playBtn, qrBtn, editBtn, printBtn, delBtn);
     card.append(topRow, thumbs, actions);
+    if (isEditing) {
+      card.append(this.buildStackEditor(col, stages));
+    }
     return card;
   }
 
-  private resolveSelectedStagesInOrder(): StageData[] {
+  private resolveSelectedStagesInOrder(maxCards: number = COLLECTION_LIMITS.MAX_CARDS): StageData[] {
     const stages: StageData[] = [];
-    if (this.activeTab === 'saved') {
-      for (const id of this.selectedSavedIds) {
-        if (stages.length >= COLLECTION_LIMITS.MAX_CARDS) break;
-        const resolved = this.store.getCard(id);
+    for (const entry of this.selectionOrder) {
+      if (stages.length >= maxCards) break;
+      if (entry.kind === 'saved') {
+        const resolved = this.store.getCard(entry.id);
         if (resolved) stages.push(resolved.stage);
-      }
-    } else if (this.activeTab === 'starters') {
-      for (const idx of this.selectedStarterIds) {
-        if (stages.length >= COLLECTION_LIMITS.MAX_CARDS) break;
-        if (idx >= 0 && idx < STARTER_PACK.length) {
-          stages.push(getStarterPackStage(idx));
-        }
+      } else if (entry.index >= 0 && entry.index < STARTER_PACK.length) {
+        stages.push(getStarterPackStage(entry.index));
       }
     }
     return stages;
@@ -1555,22 +2037,28 @@ export class CardBoxModal {
     const stages = this.resolveSelectedStagesInOrder();
     if (stages.length < COLLECTION_LIMITS.MIN_CARDS) return;
     toySynth.play('cardFlip');
-    const iconId = stages[0]?.iconId ?? 0;
+    const first = stages[0];
+    const iconId = first?.iconId ?? 0;
+    const titleId = first?.titleId ?? iconId;
     this.close(true);
-    this.callbacks.onPlayCollection?.(stages, { id: null, iconId });
+    this.callbacks.onPlayCollection?.(stages, { id: null, iconId, titleId });
   }
 
   private handleSaveSelectedStack(): void {
     if (this.locked) return;
     const stages = this.resolveSelectedStagesInOrder();
     if (stages.length < COLLECTION_LIMITS.MIN_CARDS) return;
+    const truncated = this.selectionOrder.length > COLLECTION_LIMITS.MAX_CARDS;
     const res = this.collections.saveCollection(stages);
     if (res.ok) {
       toySynth.play('scanOk');
-      if (!res.persisted) {
+      const notes: string[] = [];
+      if (truncated) notes.push(t(this.lang, 'packMaxWarn'));
+      if (!res.persisted) notes.push(t(this.lang, 'sessionOnlyWarn'));
+      if (notes.length > 0) {
         this.showStatusToast(
-          'error',
-          `${t(this.lang, 'stackSaved')} · ${t(this.lang, 'sessionOnlyWarn')}`,
+          res.persisted ? 'ok' : 'error',
+          `${t(this.lang, 'stackSaved')} · ${notes.join(' · ')}`,
         );
       } else {
         this.showStatusToast('ok', t(this.lang, 'stackSaved'));
@@ -1614,25 +2102,8 @@ export class CardBoxModal {
     }
   }
 
-  private handlePrintSelectedSaved(cards: readonly SavedCard[]): void {
-    const stages: StageData[] = [];
-    for (const card of cards) {
-      if (!this.selectedSavedIds.has(card.id)) continue;
-      const resolved = this.store.getCard(card.id);
-      if (resolved) stages.push(resolved.stage);
-    }
-    if (stages.length === 0) return;
-    this.close(true);
-    this.callbacks.onPrintDeck(stages);
-  }
-
-  private handlePrintSelectedStarters(): void {
-    const stages: StageData[] = [];
-    for (let i = 0; i < STARTER_PACK.length; i++) {
-      if (this.selectedStarterIds.has(i)) {
-        stages.push(getStarterPackStage(i));
-      }
-    }
+  private handlePrintSelected(): void {
+    const stages = this.resolveSelectedStagesInOrder(Number.POSITIVE_INFINITY);
     if (stages.length === 0) return;
     this.close(true);
     this.callbacks.onPrintDeck(stages);

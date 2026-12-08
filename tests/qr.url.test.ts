@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { base45Encode, decodeStage, encodeStage } from '../src/core/codec';
+import { base45Encode, decodeStage, encodePack, encodeStage } from '../src/core/codec';
 import { STARTER_PACK, STARTER_STAGES } from '../src/core/presets';
 import { encodeQrMatrix, measureQrVersion } from '../src/core/qr';
 import {
   ACTOR,
   GRID_W,
+  PACK_LIMITS,
   QR_PREFIX,
   RULE_ACTION,
   RULE_SUBJECT,
@@ -28,12 +29,18 @@ import {
   downloadTradingCardPng,
   renderTradingCardPngCanvas,
 } from '../src/qr/cardPng';
-import { decodeQrFromImageData, downscaleRgba } from '../src/qr/scanner';
+import {
+  decodeAnyQrFromImageData,
+  decodeQrFromImageData,
+  downscaleRgba,
+} from '../src/qr/scanner';
 import {
   CAMERA_LINK_LIMITS,
   clearLocationHashSafely,
+  decodeAnyQrPayload,
   decodeQrPayload,
   encodeCameraUrl,
+  encodePackCameraUrl,
   escapeBase45ForFragment,
   resolvePublicQrBase,
   utf8ByteLength,
@@ -972,5 +979,78 @@ describe('Pure Canvas2D Trading-Card PNG Renderer (cardPng.ts)', () => {
     expect(clicked).toEqual([
       { href: 'data:image/png;base64,FALLBACK', download: 'paperboing-card-2.png' },
     ]);
+  });
+});
+
+describe('Map Pack Camera Link URLs & Unified Payload Decoder (PBP1: + PB1:)', () => {
+  it('encodes pack camera links and decodes raw, #PBP1:, #PBP1%3A, and /PBP1: payloads', () => {
+    const stages = [STARTER_PACK[0]!, STARTER_PACK[1]!, STARTER_PACK[12]!];
+    const packEnc = encodePack({ iconId: 3, titleId: 11, stages });
+    expect(packEnc.ok).toBe(true);
+    if (!packEnc.ok) return;
+
+    // Missing base returns NO_BASE cleanly
+    expect(encodePackCameraUrl(packEnc.qrText, '')).toEqual({
+      ok: false,
+      reason: 'NO_BASE',
+      byteLength: 0,
+    });
+
+    const cam = encodePackCameraUrl(packEnc.qrText, TEST_BASE);
+    expect(cam.ok).toBe(true);
+    if (!cam.ok) return;
+    expect(cam.url.startsWith(`${TEST_BASE}#PBP1:`)).toBe(true);
+    expect(cam.fitsQr).toBe(true);
+    expect(cam.version).not.toBeNull();
+    expect(cam.version!).toBeLessThanOrEqual(PACK_LIMITS.MAX_COVER_QR_VERSION);
+
+    // 1. Raw PBP1:
+    const rawDec = decodeAnyQrPayload(packEnc.qrText);
+    expect(rawDec.ok).toBe(true);
+    if (rawDec.ok && rawDec.kind === 'pack') {
+      expect(rawDec.source).toBe('raw');
+      expect(rawDec.qrText).toBe(packEnc.qrText);
+      expect(rawDec.pack.iconId).toBe(3);
+      expect(rawDec.pack.titleId).toBe(11);
+      expect(rawDec.pack.stages.length).toBe(3);
+    }
+
+    // 2. Camera URL (#PBP1:...)
+    const urlDec = decodeAnyQrPayload(cam.url);
+    expect(urlDec.ok).toBe(true);
+    if (urlDec.ok && urlDec.kind === 'pack') {
+      expect(urlDec.source).toBe('url');
+      expect(urlDec.qrText).toBe(packEnc.qrText);
+      expect(urlDec.pack.stages.length).toBe(3);
+    }
+
+    // 3. Share-sheet %3A encoded fragment and /PBP1: path
+    const colonEscaped = `${TEST_BASE}#${encodeURIComponent(packEnc.qrText)}`;
+    const escDec = decodeAnyQrPayload(colonEscaped);
+    expect(escDec.ok).toBe(true);
+    if (escDec.ok) expect(escDec.kind).toBe('pack');
+
+    const pathDec = decodeAnyQrPayload(`${TEST_BASE}PBP1:${packEnc.qrText.slice(5)}`);
+    expect(pathDec.ok).toBe(true);
+    if (pathDec.ok) expect(pathDec.kind).toBe('pack');
+
+    // 4. Single-stage PB1: still routes through decodeAnyQrPayload cleanly
+    const singleEnc = encodeStage(STARTER_PACK[0]!);
+    expect(singleEnc.ok).toBe(true);
+    if (singleEnc.ok) {
+      const singleDec = decodeAnyQrPayload(`${TEST_BASE}#${escapeBase45ForFragment(singleEnc.qrText)}`);
+      expect(singleDec.ok).toBe(true);
+      if (singleDec.ok) expect(singleDec.kind).toBe('stage');
+    }
+
+    // 5. Pixel-level Camera Link Pack QR round-trip via jsQR
+    const camMatrix = encodeQrMatrix(cam.url, { maxVersion: PACK_LIMITS.MAX_COVER_QR_VERSION });
+    const rgba = renderQrToRgba(camMatrix, { quietZone: 4, scale: 6 });
+    const scanned = decodeAnyQrFromImageData(rgba.data, rgba.width, rgba.height);
+    expect(scanned.ok).toBe(true);
+    if (scanned.ok && scanned.kind === 'pack') {
+      expect(scanned.qrText).toBe(packEnc.qrText);
+      expect(scanned.pack.stages.length).toBe(3);
+    }
   });
 });

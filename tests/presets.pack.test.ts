@@ -19,13 +19,15 @@ import {
   type SimState,
   type StageData,
 } from '../src/core/types';
-import { decodeStage, encodeStage } from '../src/core/codec';
+import { decodePack, decodeStage, encodePack, encodeStage } from '../src/core/codec';
 import { encodeQrMatrix } from '../src/core/qr';
 import { encodeCameraUrl } from '../src/qr/urlCodec';
 import { createSim, findSafeSpawn, stepSim } from '../src/core/physics';
 import {
+  CURATED_PACKS,
   STARTER_PACK,
   STARTER_STAGES,
+  getCuratedPackStages,
   getStarterPackStage,
   getStarterStage,
 } from '../src/core/presets';
@@ -1089,5 +1091,31 @@ describe('Distinct P1/P2 jump & boing pitches and ToySynth Wave 3 polish', () =>
       env.oscillators[0]!.initialFreq! * 1.22,
       2,
     );
+  });
+});
+
+describe('Built-in Adventure Packs (CURATED_PACKS)', () => {
+  it('validates all 4 curated packs, encodes each into PBP1: <= V14-M, and round-trips cleanly', () => {
+    expect(CURATED_PACKS.length).toBe(4);
+    for (const def of CURATED_PACKS) {
+      const stages = getCuratedPackStages(def.id);
+      expect(stages.length).toBe(def.stageIndices.length);
+      expect(stages.length).toBeGreaterThanOrEqual(2);
+
+      const enc = encodePack({ iconId: def.iconId, titleId: def.titleId, stages });
+      expect(enc.ok, `curated pack ${def.id} encodePack`).toBe(true);
+      if (!enc.ok) continue;
+
+      expect(enc.fitsCoverQr).toBe(true);
+      expect(enc.qrVersion).not.toBeNull();
+      expect(enc.qrVersion!).toBeLessThanOrEqual(14);
+
+      const dec = decodePack(enc.qrText);
+      expect(dec.ok).toBe(true);
+      if (dec.ok) {
+        expect(dec.pack.stages.length).toBe(stages.length);
+      }
+    }
+    expect(getCuratedPackStages('unknown-pack')).toEqual([]);
   });
 });

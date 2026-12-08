@@ -20,12 +20,21 @@ export const STUDIO_STATE_LIMITS = {
   SCHEMA_VERSION: 1,
   MAX_STARTER_INDEX: 15,
   MAX_STAGE_SEALS: 128,
+  MAX_PACK_SEALS: 32,
 } as const;
 
 export interface StageSeal {
   beaten: boolean;
   allStars: boolean;
   verified: boolean;
+}
+
+export interface PackSeal {
+  completed: boolean;
+  beatenCount: number;
+  totalCount: number;
+  bestStars: number;
+  maxStars: number;
 }
 
 export interface StudioStateStore {
@@ -39,12 +48,23 @@ export interface StudioStateStore {
     qrText: string,
     opts: { allStars: boolean; creatorVerified?: boolean },
   ): StageSeal;
+  getPackSeal(cards: readonly string[]): PackSeal;
+  recordPackProgress(
+    cards: readonly string[],
+    progress: {
+      beatenCount: number;
+      totalCount: number;
+      starsEarned: number;
+      starsPossible: number;
+    },
+  ): PackSeal;
 }
 
 interface PersistedSealsV1 {
   version: typeof STUDIO_STATE_LIMITS.SCHEMA_VERSION;
   starters: Record<string, StageSeal>;
   stages: Record<string, StageSeal>;
+  packs?: Record<string, PackSeal>;
 }
 
 const VALID_STARTER_KEY_RE = /^(?:[0-9]|1[0-5])$/;
@@ -54,11 +74,35 @@ function emptySeal(): StageSeal {
   return { beaten: false, allStars: false, verified: false };
 }
 
+function emptyPackSeal(totalCount = 0): PackSeal {
+  const safeTotal =
+    typeof totalCount === 'number' && Number.isFinite(totalCount) && totalCount >= 0
+      ? Math.trunc(totalCount)
+      : 0;
+  return {
+    completed: false,
+    beatenCount: 0,
+    totalCount: safeTotal,
+    bestStars: 0,
+    maxStars: 0,
+  };
+}
+
 function cloneSeal(seal: StageSeal): StageSeal {
   return {
     beaten: Boolean(seal.beaten),
     allStars: Boolean(seal.allStars),
     verified: Boolean(seal.verified),
+  };
+}
+
+function clonePackSeal(seal: PackSeal): PackSeal {
+  return {
+    completed: Boolean(seal.completed),
+    beatenCount: seal.beatenCount,
+    totalCount: seal.totalCount,
+    bestStars: seal.bestStars,
+    maxStars: seal.maxStars,
   };
 }
 
@@ -74,6 +118,45 @@ function sanitizeSeal(raw: unknown): StageSeal | null {
     return null;
   }
   return { beaten, allStars, verified };
+}
+
+function isNonNegFiniteInt(val: unknown): val is number {
+  return typeof val === 'number' && Number.isInteger(val) && Number.isFinite(val) && val >= 0;
+}
+
+function sanitizePackSeal(raw: unknown): PackSeal | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as {
+    completed?: unknown;
+    beatenCount?: unknown;
+    totalCount?: unknown;
+    bestStars?: unknown;
+    maxStars?: unknown;
+  };
+  if (typeof obj.completed !== 'boolean') {
+    return null;
+  }
+  if (
+    !isNonNegFiniteInt(obj.beatenCount) ||
+    !isNonNegFiniteInt(obj.totalCount) ||
+    !isNonNegFiniteInt(obj.bestStars) ||
+    !isNonNegFiniteInt(obj.maxStars)
+  ) {
+    return null;
+  }
+  if (obj.totalCount < 2 || obj.totalCount > 9) {
+    return null;
+  }
+  const beatenCount = Math.min(obj.totalCount, obj.beatenCount);
+  return {
+    completed: obj.completed,
+    beatenCount,
+    totalCount: obj.totalCount,
+    bestStars: obj.bestStars,
+    maxStars: obj.maxStars,
+  };
 }
 
 function isQuotaExceededError(err: unknown): boolean {
@@ -122,12 +205,27 @@ function hashQrText(qrText: string): string {
   return `h${(hash >>> 0).toString(16).padStart(8, '0')}`;
 }
 
+function hashPackKey(cards: readonly string[]): string {
+  return hashQrText(cards.map((c) => c.trim()).join('|'));
+}
+
 function cloneSealsMap(src: Record<string, StageSeal>): Record<string, StageSeal> {
   const copy: Record<string, StageSeal> = {};
   for (const key of Object.keys(src)) {
     const val = src[key];
     if (val) {
       copy[key] = cloneSeal(val);
+    }
+  }
+  return copy;
+}
+
+function clonePackSealsMap(src: Record<string, PackSeal>): Record<string, PackSeal> {
+  const copy: Record<string, PackSeal> = {};
+  for (const key of Object.keys(src)) {
+    const val = src[key];
+    if (val) {
+      copy[key] = clonePackSeal(val);
     }
   }
   return copy;
@@ -144,6 +242,7 @@ export function createStudioStateStore(storage?: StorageLike | null): StudioStat
   let draftQrText: string | null = null;
   let starterSeals: Record<string, StageSeal> = {};
   let stageSeals: Record<string, StageSeal> = {};
+  let packSeals: Record<string, PackSeal> = {};
 
   if (activeStorage !== null) {
     // Hydrate draft (validated PB1: string only)
@@ -181,6 +280,7 @@ export function createStudioStateStore(storage?: StorageLike | null): StudioStat
               version?: unknown;
               starters?: unknown;
               stages?: unknown;
+              packs?: unknown;
             };
             if (obj.version === STUDIO_STATE_LIMITS.SCHEMA_VERSION) {
               if (obj.starters && typeof obj.starters === 'object' && !Array.isArray(obj.starters)) {
@@ -213,12 +313,33 @@ export function createStudioStateStore(storage?: StorageLike | null): StudioStat
                   stageSeals[k] = v;
                 }
               }
+
+              if (obj.packs && typeof obj.packs === 'object' && !Array.isArray(obj.packs)) {
+                const rawPacks = obj.packs as Record<string, unknown>;
+                const validPackEntries: Array<[string, PackSeal]> = [];
+                for (const key of Object.keys(rawPacks)) {
+                  if (!VALID_STAGE_HASH_KEY_RE.test(key)) continue;
+                  const clean = sanitizePackSeal(rawPacks[key]);
+                  if (clean) {
+                    validPackEntries.push([key, clean]);
+                  }
+                }
+                const startIdx = Math.max(
+                  0,
+                  validPackEntries.length - STUDIO_STATE_LIMITS.MAX_PACK_SEALS,
+                );
+                for (let i = startIdx; i < validPackEntries.length; i += 1) {
+                  const [k, v] = validPackEntries[i]!;
+                  packSeals[k] = v;
+                }
+              }
             }
           }
         } catch {
           // Corrupt JSON -> start with clean empty seals
           starterSeals = {};
           stageSeals = {};
+          packSeals = {};
         }
       }
     }
@@ -288,6 +409,9 @@ export function createStudioStateStore(storage?: StorageLike | null): StudioStat
       starters: starterSeals,
       stages: stageSeals,
     };
+    if (Object.keys(packSeals).length > 0) {
+      payload.packs = packSeals;
+    }
     try {
       activeStorage.setItem(STUDIO_STATE_LIMITS.SEALS_KEY, JSON.stringify(payload));
       return 'persisted';
@@ -386,6 +510,85 @@ export function createStudioStateStore(storage?: StorageLike | null): StudioStat
     return cloneSeal(next);
   }
 
+  function getPackSeal(cards: readonly string[]): PackSeal {
+    if (!Array.isArray(cards) || cards.length === 0) {
+      return emptyPackSeal(0);
+    }
+    if (cards.some((c) => typeof c !== 'string' || c.trim().length === 0)) {
+      return emptyPackSeal(cards.length);
+    }
+    const key = hashPackKey(cards);
+    const found = packSeals[key];
+    return found ? clonePackSeal(found) : emptyPackSeal(cards.length);
+  }
+
+  function recordPackProgress(
+    cards: readonly string[],
+    progress: {
+      beatenCount: number;
+      totalCount: number;
+      starsEarned: number;
+      starsPossible: number;
+    },
+  ): PackSeal {
+    if (
+      !Array.isArray(cards) ||
+      cards.length < 2 ||
+      cards.length > 9 ||
+      cards.some((c) => typeof c !== 'string' || c.trim().length === 0)
+    ) {
+      return emptyPackSeal(Array.isArray(cards) ? cards.length : 0);
+    }
+    const totalCount =
+      Number.isInteger(progress?.totalCount) && progress.totalCount >= 2 && progress.totalCount <= 9
+        ? progress.totalCount
+        : cards.length;
+    const beatenRaw =
+      typeof progress?.beatenCount === 'number' && Number.isFinite(progress.beatenCount)
+        ? Math.max(0, Math.trunc(progress.beatenCount))
+        : 0;
+    const starsEarned =
+      typeof progress?.starsEarned === 'number' && Number.isFinite(progress.starsEarned)
+        ? Math.max(0, Math.trunc(progress.starsEarned))
+        : 0;
+    const starsPossible =
+      typeof progress?.starsPossible === 'number' && Number.isFinite(progress.starsPossible)
+        ? Math.max(0, Math.trunc(progress.starsPossible))
+        : 0;
+
+    const key = hashPackKey(cards);
+    const prev = packSeals[key] ?? emptyPackSeal(totalCount);
+    const next: PackSeal = {
+      completed: prev.completed || (totalCount >= 2 && beatenRaw >= totalCount),
+      beatenCount: Math.max(prev.beatenCount, Math.min(totalCount, beatenRaw)),
+      totalCount,
+      bestStars: Math.max(prev.bestStars, starsEarned),
+      maxStars: Math.max(prev.maxStars, starsPossible),
+    };
+
+    const prevMap = clonePackSealsMap(packSeals);
+
+    if (Object.prototype.hasOwnProperty.call(packSeals, key)) {
+      delete packSeals[key];
+    } else {
+      const existingKeys = Object.keys(packSeals);
+      while (existingKeys.length >= STUDIO_STATE_LIMITS.MAX_PACK_SEALS) {
+        const oldestKey = existingKeys.shift();
+        if (oldestKey !== undefined) {
+          delete packSeals[oldestKey];
+        }
+      }
+    }
+    packSeals[key] = next;
+
+    const status = persistSeals();
+    if (status === 'quota') {
+      packSeals = prevMap;
+      return clonePackSeal(prev);
+    }
+    return clonePackSeal(next);
+  }
+
   return {
     loadDraft,
     saveDraft,
@@ -394,6 +597,8 @@ export function createStudioStateStore(storage?: StorageLike | null): StudioStat
     getStageSeal,
     recordStarterWin,
     recordStageWin,
+    getPackSeal,
+    recordPackProgress,
   };
 }
 

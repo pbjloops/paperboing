@@ -6,9 +6,16 @@
  * `window.location` (only for standard web protocols).
  */
 
-import { decodeStage } from '../core/codec';
+import { decodePack, decodeStage } from '../core/codec';
 import { measureQrVersion } from '../core/qr';
-import { QR_PREFIX, type CodecErrorCode, type StageData } from '../core/types';
+import {
+  PACK_LIMITS,
+  PACK_QR_PREFIX,
+  QR_PREFIX,
+  type CodecErrorCode,
+  type PackData,
+  type StageData,
+} from '../core/types';
 
 export type QrLinkMode = 'offline' | 'camera';
 
@@ -48,6 +55,21 @@ export type CameraUrlResult =
       capacityBits?: number;
     };
 
+export type PackCameraUrlResult =
+  | {
+      ok: true;
+      url: string;
+      byteLength: number;
+      version: number | null;
+      fitsQr: boolean;
+      fitsCardQr: boolean;
+    }
+  | {
+      ok: false;
+      reason: 'NO_BASE';
+      byteLength: number;
+    };
+
 export type PayloadDecodeResult =
   | {
       ok: true;
@@ -62,8 +84,34 @@ export type PayloadDecodeResult =
       code: CodecErrorCode;
     };
 
+export type AnyPayloadDecodeResult =
+  | {
+      ok: true;
+      kind: 'stage';
+      stage: StageData;
+      qrText: string;
+      rawBytes: number;
+      qrChars: number;
+      source: 'raw' | 'url';
+    }
+  | {
+      ok: true;
+      kind: 'pack';
+      pack: PackData;
+      qrText: string;
+      rawBytes: number;
+      qrChars: number;
+      source: 'raw' | 'url';
+    }
+  | {
+      ok: false;
+      code: CodecErrorCode;
+    };
+
 const HASH_PB1_MARKER_RE = /#PB1(?::|%3[Aa])/;
 const PATH_PB1_MARKER_RE = /\/PB1(?::|%3[Aa])/;
+const HASH_PBP1_MARKER_RE = /#PBP1(?::|%3[Aa])/;
+const PATH_PBP1_MARKER_RE = /\/PBP1(?::|%3[Aa])/;
 
 /**
  * Pure JavaScript UTF-8 byte counter (handles UTF-16 surrogate pairs identically
@@ -158,17 +206,22 @@ export function escapeBase45ForFragment(pb1Text: string): string {
   return pb1Text.replace(/%/g, '%25').replace(/ /g, '%20');
 }
 
+function resolveCleanBase(overrideBase?: string): string | null {
+  const base = resolvePublicQrBase(overrideBase);
+  if (!base) {
+    return null;
+  }
+
+  const cleanBase = stripQueryAndHash(base);
+  return cleanBase || null;
+}
+
 /**
  * Wraps a raw `PB1:...` payload into a Camera Link URL (`<base>#<escapedPB1>`)
  * and checks ISO/IEC 18004 ECC M bit/version budgets via `measureQrVersion`.
  */
 export function encodeCameraUrl(pb1Text: string, overrideBase?: string): CameraUrlResult {
-  const base = resolvePublicQrBase(overrideBase);
-  if (!base) {
-    return { ok: false, reason: 'NO_BASE', byteLength: 0 };
-  }
-
-  const cleanBase = stripQueryAndHash(base);
+  const cleanBase = resolveCleanBase(overrideBase);
   if (!cleanBase) {
     return { ok: false, reason: 'NO_BASE', byteLength: 0 };
   }
@@ -193,6 +246,36 @@ export function encodeCameraUrl(pb1Text: string, overrideBase?: string): CameraU
       measure.version <= CAMERA_LINK_LIMITS.RECOMMENDED_MAX_VERSION &&
       measure.bits <= CAMERA_LINK_LIMITS.RECOMMENDED_MAX_BITS,
     fitsHardCap: true,
+  };
+}
+
+/**
+ * Wraps a raw `PBP1:...` Map-Pack payload into a Camera Link URL (`<base>#<escapedPBP1>`)
+ * and checks QR ECC M fit up to `PACK_LIMITS.MAX_COVER_QR_VERSION` (V22).
+ * Always returns `ok: true` with `url` whenever a base exists, even when `fitsQr` is false,
+ * so link sharing/copying remains available.
+ */
+export function encodePackCameraUrl(
+  pbp1Text: string,
+  overrideBase?: string,
+): PackCameraUrlResult {
+  const cleanBase = resolveCleanBase(overrideBase);
+  if (!cleanBase) {
+    return { ok: false, reason: 'NO_BASE', byteLength: 0 };
+  }
+
+  const escaped = escapeBase45ForFragment(pbp1Text.trim());
+  const url = `${cleanBase}#${escaped}`;
+  const byteLength = utf8ByteLength(url);
+  const m = measureQrVersion(url, PACK_LIMITS.MAX_COVER_QR_VERSION);
+
+  return {
+    ok: true,
+    url,
+    byteLength,
+    version: m ? m.version : null,
+    fitsQr: m !== null,
+    fitsCardQr: m !== null && m.version <= PACK_LIMITS.MAX_CARD_QR_VERSION,
   };
 }
 
@@ -248,6 +331,52 @@ function isPostBase45Error(code: CodecErrorCode): boolean {
   );
 }
 
+function decodeFromUrlMarker<R extends { ok: true }>(
+  trimmed: string,
+  hashMarkerRe: RegExp,
+  pathMarkerRe: RegExp,
+  decodeFn: (candidate: string) => R | { ok: false; code: CodecErrorCode },
+): { ok: true; decoded: R; qrText: string } | { ok: false; code: CodecErrorCode } | null {
+  const hashMatch = hashMarkerRe.exec(trimmed);
+  const match = hashMatch ?? pathMarkerRe.exec(trimmed);
+  if (!match) {
+    return null;
+  }
+
+  const start = match.index + 1; // Skip leading '#' or '/'
+  const sliceStrict = extractTailUntil(trimmed, start, /[#?\s]/);
+  const sliceWithSpaces = extractTailUntil(trimmed, start, /[#?\r\n\t]/);
+
+  const slices =
+    sliceWithSpaces.length > sliceStrict.length
+      ? [sliceStrict, sliceWithSpaces]
+      : [sliceStrict];
+
+  let primaryError: CodecErrorCode | null = null;
+
+  for (let sIdx = 0; sIdx < slices.length; sIdx++) {
+    const slice = slices[sIdx]!;
+    const candidates = buildUrlCandidates(slice);
+    for (const cand of candidates) {
+      const decoded = decodeFn(cand);
+      if (decoded.ok) {
+        return { ok: true, decoded, qrText: cand };
+      }
+      if (primaryError === null) {
+        primaryError = decoded.code;
+      } else if (
+        sIdx > 0 &&
+        !isPostBase45Error(primaryError) &&
+        isPostBase45Error(decoded.code)
+      ) {
+        primaryError = decoded.code;
+      }
+    }
+  }
+
+  return { ok: false, code: primaryError ?? 'BAD_PREFIX' };
+}
+
 /**
  * Decodes either a raw `PB1:...` payload or a Camera Link URL / fragment / path
  * containing `#PB1:...`, `#PB1%3A...`, `/PB1:...`, or `/PB1%3A...`.
@@ -282,51 +411,101 @@ export function decodeQrPayload(rawText: string): PayloadDecodeResult {
     }
 
     // 2. Search URL fragment (#PB1: / #PB1%3A) first, then path (/PB1: / /PB1%3A)
-    const hashMatch = HASH_PB1_MARKER_RE.exec(trimmed);
-    const match = hashMatch ?? PATH_PB1_MARKER_RE.exec(trimmed);
-    if (!match) {
+    const urlRes = decodeFromUrlMarker(
+      trimmed,
+      HASH_PB1_MARKER_RE,
+      PATH_PB1_MARKER_RE,
+      decodeStage,
+    );
+    if (!urlRes) {
+      return { ok: false, code: 'BAD_PREFIX' };
+    }
+    if (!urlRes.ok) {
+      return urlRes;
+    }
+
+    return {
+      ok: true,
+      stage: urlRes.decoded.stage,
+      qrText: urlRes.qrText,
+      rawBytes: urlRes.decoded.rawBytes,
+      qrChars: urlRes.decoded.qrChars,
+      source: 'url',
+    };
+  } catch {
+    return { ok: false, code: 'BAD_PREFIX' };
+  }
+}
+
+/**
+ * Decodes either a `PBP1:` Map Pack or a `PB1:` Stage payload (raw or URL-wrapped).
+ * Always returns canonical raw `PBP1:...` or `PB1:...` as `qrText` on success. Never throws.
+ */
+export function decodeAnyQrPayload(rawText: string): AnyPayloadDecodeResult {
+  try {
+    if (typeof rawText !== 'string') {
       return { ok: false, code: 'BAD_PREFIX' };
     }
 
-    const start = match.index + 1; // Skip leading '#' or '/'
-    const sliceStrict = extractTailUntil(trimmed, start, /[#?\s]/);
-    const sliceWithSpaces = extractTailUntil(trimmed, start, /[#?\r\n\t]/);
-
-    const slices =
-      sliceWithSpaces.length > sliceStrict.length
-        ? [sliceStrict, sliceWithSpaces]
-        : [sliceStrict];
-
-    let primaryError: CodecErrorCode | null = null;
-
-    for (let sIdx = 0; sIdx < slices.length; sIdx++) {
-      const slice = slices[sIdx]!;
-      const candidates = buildUrlCandidates(slice);
-      for (const cand of candidates) {
-        const decoded = decodeStage(cand);
-        if (decoded.ok) {
-          return {
-            ok: true,
-            stage: decoded.stage,
-            qrText: cand,
-            rawBytes: decoded.rawBytes,
-            qrChars: decoded.qrChars,
-            source: 'url',
-          };
-        }
-        if (primaryError === null) {
-          primaryError = decoded.code;
-        } else if (
-          sIdx > 0 &&
-          !isPostBase45Error(primaryError) &&
-          isPostBase45Error(decoded.code)
-        ) {
-          primaryError = decoded.code;
-        }
-      }
+    const trimmed = rawText.trim();
+    if (trimmed.length === 0) {
+      return { ok: false, code: 'BAD_PREFIX' };
     }
 
-    return { ok: false, code: primaryError ?? 'BAD_PREFIX' };
+    // 1. Direct raw PBP1:... Map Pack payload
+    if (trimmed.startsWith(PACK_QR_PREFIX)) {
+      const decoded = decodePack(trimmed);
+      if (!decoded.ok) {
+        return { ok: false, code: decoded.code };
+      }
+      return {
+        ok: true,
+        kind: 'pack',
+        pack: decoded.pack,
+        qrText: trimmed,
+        rawBytes: decoded.rawBytes,
+        qrChars: decoded.qrChars,
+        source: 'raw',
+      };
+    }
+
+    // 2. URL-wrapped Map Pack (#PBP1: / #PBP1%3A / /PBP1: / /PBP1%3A)
+    const packUrlRes = decodeFromUrlMarker(
+      trimmed,
+      HASH_PBP1_MARKER_RE,
+      PATH_PBP1_MARKER_RE,
+      decodePack,
+    );
+    if (packUrlRes) {
+      if (!packUrlRes.ok) {
+        return packUrlRes;
+      }
+      return {
+        ok: true,
+        kind: 'pack',
+        pack: packUrlRes.decoded.pack,
+        qrText: packUrlRes.qrText,
+        rawBytes: packUrlRes.decoded.rawBytes,
+        qrChars: packUrlRes.decoded.qrChars,
+        source: 'url',
+      };
+    }
+
+    // 3. Delegate to single-stage PB1: decoder
+    const stageRes = decodeQrPayload(rawText);
+    if (!stageRes.ok) {
+      return stageRes;
+    }
+
+    return {
+      ok: true,
+      kind: 'stage',
+      stage: stageRes.stage,
+      qrText: stageRes.qrText,
+      rawBytes: stageRes.rawBytes,
+      qrChars: stageRes.qrChars,
+      source: stageRes.source,
+    };
   } catch {
     return { ok: false, code: 'BAD_PREFIX' };
   }

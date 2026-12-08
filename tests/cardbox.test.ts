@@ -815,6 +815,24 @@ describe('Offline Card Box Storage (src/storage/cardBox.ts)', () => {
       expect(afterRollback.value.id).toBe('card-2');
       expect(afterRollback.value.seq).toBe(2);
     }
+
+    // exportDeckJson(packs) includes packs only when non-empty, and importDeckJson surfaces importedPacks even if all cards are duplicates
+    const packs = [{ iconId: 2 as const, titleId: 5 as const, cards: [encodeOrThrow(s0), encodeOrThrow(s1)] }];
+    const withPacksJson = srcBox.exportDeckJson(packs);
+    const parsedWithPacks = JSON.parse(withPacksJson) as DeckExportV1;
+    expect(parsedWithPacks.packs).toEqual(packs);
+
+    const dupCardBox = createCardBox(makeMemoryStorage());
+    dupCardBox.saveCard(s0, 'created');
+    dupCardBox.saveCard(s1, 'created');
+    dupCardBox.saveCard(s2, 'created');
+    const dupImport = dupCardBox.importDeckJson(withPacksJson);
+    expect(dupImport.ok).toBe(true);
+    if (dupImport.ok) {
+      expect(dupImport.value.added).toBe(0);
+      expect(dupImport.value.skippedDuplicate).toBe(3);
+      expect(dupImport.value.importedPacks).toEqual(packs);
+    }
   });
 });
 
@@ -1090,5 +1108,93 @@ describe('Offline Studio Draft & Seal Storage (src/storage/studioState.ts)', () 
     expect(tampered.getStarterSeal(99)).toEqual({ beaten: false, allStars: false, verified: false });
     expect(typeof studioState.loadDraft).toBe('function');
     expect(typeof studioState.getStageSeal).toBe('function');
+  });
+
+  it('tracks PackSeal progress monotonically, caps at 32 packs, validates on load, and rolls back on QuotaExceededError', () => {
+    let failWrites = false;
+    const backing = makeMemoryStorage();
+    const storage: StorageLike = {
+      getItem: (k) => backing.getItem(k),
+      removeItem: (k) => backing.removeItem(k),
+      setItem(k, v) {
+        if (failWrites) {
+          throw Object.assign(new Error('Quota exceeded'), { name: 'QuotaExceededError' });
+        }
+        backing.setItem(k, v);
+      },
+    };
+    const store = createStudioStateStore(storage);
+    const packCards = [encodeOrThrow(makeStageWithSeed(1, 0)), encodeOrThrow(makeStageWithSeed(2, 1))];
+
+    expect(store.getPackSeal(packCards)).toEqual({
+      completed: false,
+      beatenCount: 0,
+      totalCount: 2,
+      bestStars: 0,
+      maxStars: 0,
+    });
+
+    const step1 = store.recordPackProgress(packCards, {
+      beatenCount: 1,
+      totalCount: 2,
+      starsEarned: 3,
+      starsPossible: 4,
+    });
+    expect(step1).toEqual({
+      completed: false,
+      beatenCount: 1,
+      totalCount: 2,
+      bestStars: 3,
+      maxStars: 4,
+    });
+
+    const step2 = store.recordPackProgress(packCards, {
+      beatenCount: 2,
+      totalCount: 2,
+      starsEarned: 2,
+      starsPossible: 4,
+    });
+    expect(step2).toEqual({
+      completed: true,
+      beatenCount: 2,
+      totalCount: 2,
+      bestStars: 3,
+      maxStars: 4,
+    });
+
+    // Reload preserves pack seal
+    const reloaded = createStudioStateStore(storage);
+    expect(reloaded.getPackSeal(packCards)).toEqual(step2);
+
+    // QuotaExceededError rolls back pack seal
+    const otherPack = [encodeOrThrow(makeStageWithSeed(3, 0)), encodeOrThrow(makeStageWithSeed(4, 1))];
+    failWrites = true;
+    const quotaFail = reloaded.recordPackProgress(otherPack, {
+      beatenCount: 2,
+      totalCount: 2,
+      starsEarned: 2,
+      starsPossible: 2,
+    });
+    expect(quotaFail.completed).toBe(false);
+    expect(reloaded.getPackSeal(otherPack).beatenCount).toBe(0);
+    failWrites = false;
+
+    // Caps at MAX_PACK_SEALS (32)
+    for (let i = 0; i < 40; i += 1) {
+      const p = [
+        encodeOrThrow(makeStageWithSeed(100 + i, 0)),
+        encodeOrThrow(makeStageWithSeed(200 + i, 1)),
+      ];
+      reloaded.recordPackProgress(p, {
+        beatenCount: 2,
+        totalCount: 2,
+        starsEarned: 2,
+        starsPossible: 2,
+      });
+    }
+    const raw = JSON.parse(backing.getItem(STUDIO_STATE_LIMITS.SEALS_KEY)!) as {
+      packs?: Record<string, unknown>;
+    };
+    expect(Object.keys(raw.packs ?? {}).length).toBe(STUDIO_STATE_LIMITS.MAX_PACK_SEALS);
   });
 });

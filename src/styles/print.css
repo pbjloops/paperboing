@@ -413,6 +413,173 @@
     right: 1.6mm;
   }
 
+  .print-pack-seq {
+    position: absolute;
+    top: 5mm;
+    left: 5mm;
+    z-index: 2;
+    min-width: 7.5mm;
+    height: 4.2mm;
+    padding: 0 1.4mm;
+    box-sizing: border-box;
+    border-radius: 999px;
+    background: #24303f !important;
+    border: 0.35mm solid #fffbf2;
+    color: #ffffff !important;
+    font-family: ui-rounded, system-ui, sans-serif;
+    font-size: 6.5pt;
+    font-weight: 900;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+
+  .print-stage-svg .print-pack-seq {
+    top: 1.6mm;
+    left: 1.6mm;
+  }
+
+  .print-sheet.is-crayon-mode .print-pack-seq {
+    background: #ffffff !important;
+    border: 0.35mm solid #1e293b;
+    color: #1e293b !important;
+  }
+
+  /* =========================================================================
+   * Mode 4: A4 Pack Cover Sheet (95mm x 95mm Pure B/W QR Plate + Thumbs)
+   * ========================================================================= */
+  .print-pack-cover-page {
+    justify-content: space-between;
+    padding: 14mm 12mm;
+    background: #fffbf2 !important;
+    border: 0.5mm dashed #8c99aa;
+    border-radius: 5mm;
+  }
+
+  .print-pack-header {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5mm;
+  }
+
+  .print-pack-emblem {
+    width: 16mm;
+    height: 16mm;
+    border-radius: 4mm;
+    border: 0.5mm solid #24303f;
+    padding: 2.2mm;
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+
+  .print-pack-emblem svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .print-pack-heading {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5mm;
+  }
+
+  .print-pack-title {
+    font-family: ui-rounded, system-ui, sans-serif;
+    font-size: 20pt;
+    font-weight: 900;
+    color: #24303f;
+    line-height: 1.1;
+  }
+
+  .print-pack-count {
+    font-family: ui-rounded, system-ui, sans-serif;
+    font-size: 11pt;
+    font-weight: 800;
+    color: #627082;
+  }
+
+  .print-pack-qr-plate {
+    width: 95mm !important;
+    height: 95mm !important;
+    background: #ffffff !important;
+    border: 0.5mm solid #24303f;
+    border-radius: 3mm;
+    padding: 3mm;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0 auto;
+  }
+
+  .print-pack-qr-plate svg {
+    width: 89mm !important;
+    height: 89mm !important;
+    display: block;
+    shape-rendering: crispEdges !important;
+    image-rendering: pixelated !important;
+  }
+
+  .print-pack-thumbs {
+    display: grid;
+    grid-template-columns: repeat(3, 46mm);
+    gap: 4mm;
+    justify-content: center;
+    margin: 0 auto;
+  }
+
+  .print-pack-thumb-item {
+    position: relative;
+    width: 46mm;
+    height: 29mm;
+    border-radius: 2mm;
+    border: 0.35mm solid #8c99aa;
+    overflow: hidden;
+    background: #bfe3ff;
+  }
+
+  .print-pack-thumb-img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .print-pack-thumb-num {
+    position: absolute;
+    top: 1mm;
+    left: 1mm;
+    min-width: 5mm;
+    height: 5mm;
+    padding: 0 1mm;
+    border-radius: 999px;
+    background: #24303f !important;
+    color: #ffffff !important;
+    font-family: ui-rounded, system-ui, sans-serif;
+    font-size: 7.5pt;
+    font-weight: 900;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .print-pack-foot {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4mm;
+    height: 10mm;
+  }
+
   .print-card-title {
     font-family: ui-rounded, system-ui, sans-serif;
     font-size: 9pt;

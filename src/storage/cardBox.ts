@@ -18,6 +18,7 @@ import {
   type ThemeId,
   type TitleId,
 } from '../core/types';
+import type { ExportedPackV1 } from './collections';
 
 export const CARD_BOX_LIMITS = {
   STORAGE_KEY: 'paperboing_cardbox_v1',
@@ -54,6 +55,7 @@ export interface DeckExportV1 {
   format: 'paperboing-deck';
   version: 1;
   cards: string[]; // validated PB1:... strings (newest-first)
+  packs?: ExportedPackV1[];
 }
 
 export type DeckImportErrorCode = 'INVALID_JSON' | 'INVALID_FORMAT' | 'QUOTA_EXCEEDED';
@@ -65,6 +67,7 @@ export interface DeckImportSummary {
   skippedFull: number;
   total: number;
   persisted: boolean;
+  importedPacks?: unknown[];
 }
 
 export type DeckImportResult =
@@ -83,7 +86,7 @@ export interface CardBoxStore {
   deleteCard(id: string): CardBoxResult<{ deleted: SavedCard; index: number }>;
   restoreCard(card: SavedCard, index?: number): CardBoxResult<SavedCard>;
   count(): number;
-  exportDeckJson(): string;
+  exportDeckJson(packs?: readonly ExportedPackV1[]): string;
   importDeckJson(json: string): DeckImportResult;
 }
 
@@ -617,12 +620,19 @@ export function createCardBox(storage?: StorageLike | null): CardBoxStore {
     return cards.length;
   }
 
-  function exportDeckJson(): string {
+  function exportDeckJson(packs?: readonly ExportedPackV1[]): string {
     const payload: DeckExportV1 = {
       format: 'paperboing-deck',
       version: CARD_BOX_LIMITS.SCHEMA_VERSION,
       cards: cards.map((c) => c.qrText),
     };
+    if (packs && packs.length > 0) {
+      payload.packs = packs.map((p) => ({
+        iconId: p.iconId,
+        titleId: p.titleId,
+        cards: p.cards.slice(),
+      }));
+    }
     return JSON.stringify(payload, null, 2);
   }
 
@@ -642,7 +652,7 @@ export function createCardBox(storage?: StorageLike | null): CardBoxStore {
       return { ok: false, code: 'INVALID_FORMAT' };
     }
 
-    const obj = parsed as { format?: unknown; version?: unknown; cards?: unknown };
+    const obj = parsed as { format?: unknown; version?: unknown; cards?: unknown; packs?: unknown };
     if (
       obj.format !== 'paperboing-deck' ||
       obj.version !== CARD_BOX_LIMITS.SCHEMA_VERSION ||
@@ -650,6 +660,9 @@ export function createCardBox(storage?: StorageLike | null): CardBoxStore {
     ) {
       return { ok: false, code: 'INVALID_FORMAT' };
     }
+
+    const importedPacks =
+      Array.isArray(obj.packs) && obj.packs.length > 0 ? obj.packs.slice() : undefined;
 
     const seenBatch = new Set<string>();
     const toAdd: Array<{ qrText: string; stage: StageData }> = [];
@@ -682,16 +695,20 @@ export function createCardBox(storage?: StorageLike | null): CardBoxStore {
     }
 
     if (toAdd.length === 0) {
+      const summary: DeckImportSummary = {
+        added: 0,
+        skippedDuplicate,
+        skippedInvalid,
+        skippedFull,
+        total: cards.length,
+        persisted: activeStorage !== null,
+      };
+      if (importedPacks) {
+        summary.importedPacks = importedPacks;
+      }
       return {
         ok: true,
-        value: {
-          added: 0,
-          skippedDuplicate,
-          skippedInvalid,
-          skippedFull,
-          total: cards.length,
-          persisted: activeStorage !== null,
-        },
+        value: summary,
       };
     }
 
@@ -709,16 +726,21 @@ export function createCardBox(storage?: StorageLike | null): CardBoxStore {
       return { ok: false, code: 'QUOTA_EXCEEDED' };
     }
 
+    const summary: DeckImportSummary = {
+      added: committed.value,
+      skippedDuplicate,
+      skippedInvalid,
+      skippedFull,
+      total: cards.length,
+      persisted: committed.persisted,
+    };
+    if (importedPacks) {
+      summary.importedPacks = importedPacks;
+    }
+
     return {
       ok: true,
-      value: {
-        added: committed.value,
-        skippedDuplicate,
-        skippedInvalid,
-        skippedFull,
-        total: cards.length,
-        persisted: committed.persisted,
-      },
+      value: summary,
     };
   }
 
@@ -771,8 +793,8 @@ export function restoreCard(card: SavedCard, index?: number): CardBoxResult<Save
   return cardBox.restoreCard(card, index);
 }
 
-export function exportDeckJson(): string {
-  return cardBox.exportDeckJson();
+export function exportDeckJson(packs?: readonly ExportedPackV1[]): string {
+  return cardBox.exportDeckJson(packs);
 }
 
 export function importDeckJson(json: string): DeckImportResult {

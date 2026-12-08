@@ -19,6 +19,17 @@ export type StageVersion =
   | typeof SCHEMA_VERSION_V2
   | typeof SCHEMA_VERSION_V3;
 export const QR_PREFIX = 'PB1:' as const;
+export const PACK_QR_PREFIX = 'PBP1:' as const;
+export const PACK_SCHEMA_VERSION = 1 as const;
+
+export const PACK_LIMITS = {
+  MIN_STAGES: 2,
+  MAX_STAGES: 9,
+  MAX_RAW_BYTES: 1320,
+  MAX_QR_RAW_BYTES: 750,
+  MAX_CARD_QR_VERSION: 12,
+  MAX_COVER_QR_VERSION: 22,
+} as const;
 
 export const LIMITS = {
   MAX_RAW_BYTES: 144,
@@ -342,8 +353,37 @@ export type ScanErrorCode =
   | 'CAMERA_UNAVAILABLE'
   | 'IMAGE_LOAD_FAILED';
 
+export interface PackData {
+  version: typeof PACK_SCHEMA_VERSION;
+  iconId: IconId;
+  titleId: TitleId;
+  stages: StageData[];
+}
+
+export type EncodePackResult =
+  | {
+      ok: true;
+      qrText: string;
+      rawBytes: Uint8Array;
+      byteLength: number;
+      qrChars: number;
+      qrVersion: number | null;
+      fitsCardQr: boolean;
+      fitsCoverQr: boolean;
+    }
+  | { ok: false; code: CodecErrorCode };
+
+export type DecodePackResult =
+  | { ok: true; pack: PackData; rawBytes: number; qrChars: number }
+  | { ok: false; code: CodecErrorCode };
+
 export type ScanResult =
   | { ok: true; stage: StageData; qrText: string; rawBytes: number; qrChars: number }
+  | { ok: false; code: ScanErrorCode };
+
+export type ScanAnyResult =
+  | { ok: true; kind: 'stage'; stage: StageData; qrText: string; rawBytes: number; qrChars: number }
+  | { ok: true; kind: 'pack'; pack: PackData; qrText: string; rawBytes: number; qrChars: number }
   | { ok: false; code: ScanErrorCode };
 
 export type Lang = 'en' | 'de';

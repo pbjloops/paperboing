@@ -20,21 +20,24 @@
  * - Immediate import + 320ms auto-close; calm icon feedback on corrupt/non-PaperBoing QR.
  */
 
-import { encodeStage } from '../core/codec';
+import { encodePack, encodeStage } from '../core/codec';
 import { createSim } from '../core/physics';
 import { encodeQrMatrix } from '../core/qr';
 import {
   ACTOR,
   ICON_IDS,
   LIMITS,
+  PACK_LIMITS,
+  PACK_SCHEMA_VERSION,
   RULE_ACTION,
   THEME,
   cloneStage,
   type IconId,
   type Lang,
+  type PackData,
   type QrMatrix,
+  type ScanAnyResult,
   type ScanErrorCode,
-  type ScanResult,
   type SimState,
   type StageData,
   type TitleId,
@@ -47,13 +50,19 @@ import {
 } from '../qr/cardPng';
 import { renderQrSvg } from '../qr/cardSvg';
 import { renderCrayonSceneSvg } from '../qr/crayonArt';
-import { decodeQrFromFile, startCameraScan, type CameraScanHandle } from '../qr/scanner';
+import {
+  decodeAnyQrFromFile,
+  startCameraScanAny,
+  type CameraScanHandle,
+} from '../qr/scanner';
 import {
   CAMERA_LINK_LIMITS,
   encodeCameraUrl,
+  encodePackCameraUrl,
   resolvePublicQrBase,
   type QrLinkMode,
 } from '../qr/urlCodec';
+import { COLLECTION_LIMITS, collectionStore } from '../storage/collections';
 import {
   CARD_ICON_BG,
   getActionSvg,
@@ -74,6 +83,8 @@ const CAMERA_MAX_CODEWORDS = Math.ceil(CAMERA_LINK_LIMITS.HARD_MAX_BITS / 8); //
 
 export interface QrModalCallbacks {
   onImportStage: (stage: StageData, qrText?: string) => void;
+  onImportPack?: (pack: PackData, qrText: string) => void;
+  onImportStackStages?: (stages: StageData[], qrTexts: string[]) => void;
   onStageMetaChange?: (patch: { iconId?: IconId; titleId?: TitleId; locked?: boolean }) => void;
   onClose: () => void;
 }
@@ -124,13 +135,25 @@ export class QrModal {
   private sim: SimState | null = null;
   private deck: StageData[] = [];
   private locked = false;
+  private packShare: { iconId: IconId; titleId: TitleId; stages: StageData[] } | null = null;
+  private deckPackMeta: { iconId: IconId; titleId: TitleId } | null = null;
+  private packCopyFeedback = false;
+  private packCopyTimer: number | null = null;
 
   private deckCacheKey: string | null = null;
   private deckCacheCards: PreparedPrintCard[] = [];
+  private packThumbCacheKey: string | null = null;
+  private packThumbCache: Array<{ title: string; thumbDataUrl: string }> = [];
+
+  private scanMode: 'single' | 'stack' = 'single';
+  private scannedStack: Array<{ stage: StageData; qrText: string; thumbUrl: string }> = [];
 
   private cameraHandle: CameraScanHandle | null = null;
   private cameraActive = false;
   private scanStatusEl: HTMLDivElement | null = null;
+  private scanStackTrayEl: HTMLDivElement | null = null;
+  private scanModeSingleBtnEl: HTMLButtonElement | null = null;
+  private scanModeStackBtnEl: HTMLButtonElement | null = null;
   private cameraBtnEl: HTMLButtonElement | null = null;
   private viewfinderEl: HTMLDivElement | null = null;
   private videoEl: HTMLVideoElement | null = null;
@@ -176,6 +199,11 @@ export class QrModal {
   }
 
   public open(stage: StageData, sim: SimState, lang: Lang, tab: QrTab = 'print'): void {
+    this.packShare = null;
+    this.deckPackMeta = null;
+    this.packCopyFeedback = false;
+    this.scanMode = 'single';
+    this.scannedStack = [];
     this.stage = stage;
     this.sim = sim;
     this.deck = [stage];
@@ -187,14 +215,24 @@ export class QrModal {
     this.a4PageSide = 'fronts';
     this.invalidateDeckCache();
     this.clearAutoClose();
+    this.clearPackCopyTimer();
     this.stopCamera();
     this.renderModal();
     this.syncPrintSheet();
   }
 
-  public openDeck(stages: StageData[], lang: Lang): void {
+  public openDeck(
+    stages: StageData[],
+    lang: Lang,
+    packMeta?: { iconId: IconId; titleId: TitleId },
+  ): void {
     const valid = stages.filter((s) => encodeStage(s).ok).map((s) => cloneStage(s));
     if (valid.length === 0) return;
+    this.packShare = null;
+    this.deckPackMeta = packMeta ?? null;
+    this.packCopyFeedback = false;
+    this.scanMode = 'single';
+    this.scannedStack = [];
     this.deck = valid;
     this.stage = valid[0] ?? null;
     this.sim = this.stage ? createSim(this.stage) : null;
@@ -206,6 +244,35 @@ export class QrModal {
     this.a4PageSide = 'fronts';
     this.invalidateDeckCache();
     this.clearAutoClose();
+    this.clearPackCopyTimer();
+    this.stopCamera();
+    this.renderModal();
+    this.syncPrintSheet();
+  }
+
+  public openPack(
+    pack: { iconId: IconId; titleId: TitleId; stages: StageData[] },
+    lang: Lang,
+  ): void {
+    const valid = pack.stages.filter((s) => encodeStage(s).ok).map((s) => cloneStage(s));
+    if (valid.length === 0) return;
+    this.packShare = { iconId: pack.iconId, titleId: pack.titleId, stages: valid };
+    this.deck = valid;
+    this.deckPackMeta = { iconId: pack.iconId, titleId: pack.titleId };
+    this.stage = valid[0] ?? null;
+    this.sim = this.stage ? createSim(this.stage) : null;
+    this.lang = lang;
+    this.activeTab = 'print';
+    this.printMode = valid.length <= 4 ? 'a4-fold' : 'a4-9up';
+    this.qrLinkMode = 'offline';
+    this.inkMode = 'color';
+    this.a4PageSide = 'fronts';
+    this.packCopyFeedback = false;
+    this.scanMode = 'single';
+    this.scannedStack = [];
+    this.invalidateDeckCache();
+    this.clearAutoClose();
+    this.clearPackCopyTimer();
     this.stopCamera();
     this.renderModal();
     this.syncPrintSheet();
@@ -233,11 +300,15 @@ export class QrModal {
 
   public close(): void {
     this.clearAutoClose();
+    this.clearPackCopyTimer();
     this.stopCamera();
     if (this.backdropEl) {
       this.backdropEl.remove();
       this.backdropEl = null;
       this.scanStatusEl = null;
+      this.scanStackTrayEl = null;
+      this.scanModeSingleBtnEl = null;
+      this.scanModeStackBtnEl = null;
       this.cameraBtnEl = null;
       this.viewfinderEl = null;
       this.videoEl = null;
@@ -248,12 +319,21 @@ export class QrModal {
   private invalidateDeckCache(): void {
     this.deckCacheKey = null;
     this.deckCacheCards = [];
+    this.packThumbCacheKey = null;
+    this.packThumbCache = [];
   }
 
   private clearAutoClose(): void {
     if (this.autoCloseTimer !== null) {
       window.clearTimeout(this.autoCloseTimer);
       this.autoCloseTimer = null;
+    }
+  }
+
+  private clearPackCopyTimer(): void {
+    if (this.packCopyTimer !== null) {
+      window.clearTimeout(this.packCopyTimer);
+      this.packCopyTimer = null;
     }
   }
 
@@ -392,6 +472,11 @@ export class QrModal {
   }
 
   private buildPrintTab(container: HTMLElement): void {
+    if (this.packShare !== null) {
+      this.buildPackShareView(container, this.packShare);
+      return;
+    }
+
     const stage = this.stage;
     const sim = this.sim;
     if (!stage || !sim) return;
@@ -897,6 +982,13 @@ export class QrModal {
       frontCard.append(badge2p);
     }
 
+    if (this.deckPackMeta !== null && this.deck.length > 1) {
+      const seqBadge = document.createElement('span');
+      seqBadge.className = `card-pack-seq${isCrayon ? ' is-crayon-outline' : ''}`;
+      seqBadge.textContent = `1/${this.deck.length}`;
+      frontCard.append(seqBadge);
+    }
+
     const frontTitle = document.createElement('div');
     frontTitle.className = isCrayon ? 'card-front-title is-crayon-ribbon' : 'card-front-title';
     if (isCrayon) {
@@ -1124,8 +1216,13 @@ export class QrModal {
             isCrayon && card.crayonSvg
               ? `<div class="qr-mini-thumb card-stage-svg">${card.crayonSvg}</div>`
               : `<img class="qr-mini-thumb" src="${card.thumbDataUrl}" alt="" />`;
+          const packSeqBadge =
+            this.deckPackMeta !== null && cards.length > 1
+              ? `<span class="card-pack-seq is-mini${isCrayon ? ' is-crayon-outline' : ''}">${i + 1}/${cards.length}</span>`
+              : '';
           slot.innerHTML = `
             <div class="qr-mini-fold-half qr-mini-fold-front">
+              ${packSeqBadge}
               ${frontArtHtml}
             </div>
             <div class="qr-mini-fold-crease" aria-hidden="true"></div>
@@ -1152,15 +1249,21 @@ export class QrModal {
             const badge2p = card.stage.twoPlayer
               ? `<span class="card-badge-2p is-mini${isCrayon ? ' is-crayon-outline' : ''}">${t(this.lang, 'coop')}</span>`
               : '';
+            const packSeqBadge =
+              this.deckPackMeta !== null && cards.length > 1
+                ? `<span class="card-pack-seq is-mini${isCrayon ? ' is-crayon-outline' : ''}">${i + 1}/${cards.length}</span>`
+                : '';
             if (isCrayon) {
               cell.innerHTML = `
                 ${badge2p}
+                ${packSeqBadge}
                 <div class="qr-mini-thumb card-stage-svg">${card.crayonSvg ?? ''}</div>
                 <span class="qr-mini-crayon-line" aria-hidden="true"></span>
               `;
             } else {
               cell.innerHTML = `
                 ${badge2p}
+                ${packSeqBadge}
                 <img class="qr-mini-thumb" src="${card.thumbDataUrl}" alt="" />
                 <span class="qr-mini-title">${card.title}</span>
               `;
@@ -1258,7 +1361,357 @@ export class QrModal {
     container.append(stageWrap, this.buildPrintTipsStrip(), footer);
   }
 
+  private resolvePackShareState(pack: {
+    iconId: IconId;
+    titleId: TitleId;
+    stages: StageData[];
+  }): {
+    encoded: ReturnType<typeof encodePack>;
+    urlRes: ReturnType<typeof encodePackCameraUrl> | null;
+    cameraDisabled: boolean;
+    resolvedMode: QrLinkMode;
+    payload: string | null;
+    qrVersion: number | null;
+    qrMatrix: QrMatrix | null;
+    fitsCardQr: boolean;
+    fitsCoverQr: boolean;
+  } {
+    const encoded = encodePack(pack);
+    const urlRes = encoded.ok ? encodePackCameraUrl(encoded.qrText) : null;
+    const cameraDisabled = !(urlRes && urlRes.ok && urlRes.fitsQr);
+
+    if (cameraDisabled && this.qrLinkMode === 'camera') {
+      this.qrLinkMode = 'offline';
+    }
+    const resolvedMode: QrLinkMode =
+      this.qrLinkMode === 'camera' && !cameraDisabled ? 'camera' : 'offline';
+
+    let payload: string | null = null;
+    let qrVersion: number | null = null;
+    let fitsCardQr = false;
+    let fitsCoverQr = false;
+
+    if (resolvedMode === 'camera' && urlRes && urlRes.ok && urlRes.fitsQr) {
+      payload = urlRes.url;
+      qrVersion = urlRes.version;
+      fitsCardQr = urlRes.fitsCardQr;
+      fitsCoverQr = urlRes.fitsQr;
+    } else if (encoded.ok && encoded.fitsCoverQr) {
+      payload = encoded.qrText;
+      qrVersion = encoded.qrVersion;
+      fitsCardQr = encoded.fitsCardQr;
+      fitsCoverQr = encoded.fitsCoverQr;
+    }
+
+    let qrMatrix: QrMatrix | null = null;
+    if (payload !== null && qrVersion !== null) {
+      try {
+        qrMatrix = encodeQrMatrix(payload, { maxVersion: PACK_LIMITS.MAX_COVER_QR_VERSION });
+      } catch {
+        qrMatrix = null;
+      }
+    }
+
+    return {
+      encoded,
+      urlRes,
+      cameraDisabled,
+      resolvedMode,
+      payload,
+      qrVersion,
+      qrMatrix,
+      fitsCardQr,
+      fitsCoverQr,
+    };
+  }
+
+  private preparePackThumbs(stages: StageData[]): Array<{ title: string; thumbDataUrl: string }> {
+    const keyParts: string[] = [];
+    const validStages: StageData[] = [];
+    for (const s of stages) {
+      const enc = encodeStage(s);
+      if (!enc.ok) continue;
+      keyParts.push(enc.qrText);
+      validStages.push(s);
+    }
+
+    const cacheKey = `${keyParts.join(',')}::${this.lang}`;
+    if (this.packThumbCacheKey === cacheKey) {
+      return this.packThumbCache;
+    }
+
+    const thumbs: Array<{ title: string; thumbDataUrl: string }> = [];
+    const scratchCanvas = document.createElement('canvas');
+    for (let i = 0; i < validStages.length; i++) {
+      const st = validStages[i]!;
+      const sim = createSim(st);
+      let thumbDataUrl = '';
+      try {
+        this.renderer.renderThumbnailToCanvas(scratchCanvas, st, sim, 240, 260);
+        thumbDataUrl = scratchCanvas.toDataURL('image/png');
+      } catch {
+        thumbDataUrl = '';
+      }
+      thumbs.push({
+        title: formatCardTitle(this.lang, st.iconId, st.titleId),
+        thumbDataUrl,
+      });
+    }
+
+    this.packThumbCacheKey = cacheKey;
+    this.packThumbCache = thumbs;
+    return thumbs;
+  }
+
+  private buildPackShareView(
+    container: HTMLElement,
+    pack: { iconId: IconId; titleId: TitleId; stages: StageData[] },
+  ): void {
+    const state = this.resolvePackShareState(pack);
+    const thumbs = this.preparePackThumbs(pack.stages);
+    const iconBg = CARD_ICON_BG[pack.iconId] ?? CARD_ICON_BG[0];
+    const packTitle = formatCardTitle(this.lang, pack.iconId, pack.titleId);
+
+    // 1. Top Header Card (.qr-pack-hero)
+    const hero = document.createElement('div');
+    hero.className = 'qr-pack-hero';
+
+    const heroMeta = document.createElement('div');
+    heroMeta.className = 'qr-pack-hero-meta';
+    heroMeta.innerHTML = `
+      <span class="qr-pack-hero-emblem" style="background:${iconBg}">${getCardIconSvg(pack.iconId)}</span>
+      <div class="qr-pack-hero-text">
+        <div class="qr-pack-hero-title">${packTitle}</div>
+        <span class="qr-pack-hero-count">${pack.stages.length} ${t(this.lang, 'stackMapsCount')}</span>
+      </div>
+    `;
+
+    const heroThumbs = document.createElement('div');
+    heroThumbs.className = 'qr-pack-hero-thumbs';
+    const previewLimit = Math.min(4, thumbs.length);
+    for (let i = 0; i < previewLimit; i++) {
+      const item = thumbs[i]!;
+      if (item.thumbDataUrl) {
+        const img = document.createElement('img');
+        img.className = 'qr-pack-hero-thumb';
+        img.src = item.thumbDataUrl;
+        img.alt = item.title;
+        heroThumbs.append(img);
+      }
+    }
+    if (pack.stages.length > 4) {
+      const more = document.createElement('span');
+      more.className = 'qr-pack-hero-more';
+      more.textContent = `+${pack.stages.length - 4}`;
+      heroThumbs.append(more);
+    }
+
+    hero.append(heroMeta, heroThumbs);
+
+    // 2. Payload Toggle Bar (Offline PBP1: vs Camera Link #PBP1:...) + Compatibility Pill
+    const payloadBar = document.createElement('div');
+    payloadBar.className = 'qr-payload-bar';
+    payloadBar.dataset.testid = 'qr-payload-bar';
+
+    const toggle = document.createElement('div');
+    toggle.className = 'qr-payload-toggle';
+    toggle.setAttribute('role', 'group');
+
+    const offlineBtn = document.createElement('button');
+    offlineBtn.type = 'button';
+    const offlineActive = state.resolvedMode === 'offline';
+    offlineBtn.className = `qr-payload-btn ${offlineActive ? 'is-selected is-offline' : ''}`;
+    offlineBtn.dataset.testid = 'qr-mode-offline';
+    offlineBtn.setAttribute('aria-pressed', String(offlineActive));
+    offlineBtn.innerHTML = `<span class="qr-payload-ic">${getUiIconSvg('airplane')}</span><span>${t(this.lang, 'qrModeOffline')}</span>`;
+    offlineBtn.addEventListener('click', () => {
+      if (this.qrLinkMode === 'offline') return;
+      toySynth.play('uiPop');
+      this.qrLinkMode = 'offline';
+      this.renderModal();
+      this.syncPrintSheet();
+    });
+
+    const urlBtn = document.createElement('button');
+    urlBtn.type = 'button';
+    const urlActive = state.resolvedMode === 'camera' && !state.cameraDisabled;
+    urlBtn.className = `qr-payload-btn ${urlActive ? 'is-selected is-camera' : ''}`;
+    urlBtn.dataset.testid = 'qr-mode-url';
+    urlBtn.disabled = state.cameraDisabled;
+    urlBtn.setAttribute('aria-pressed', String(urlActive));
+    urlBtn.innerHTML = `<span class="qr-payload-ic">${getUiIconSvg('link')}</span><span>${t(this.lang, 'qrModeLink')}</span>`;
+    urlBtn.addEventListener('click', () => {
+      if (state.cameraDisabled || this.qrLinkMode === 'camera') return;
+      toySynth.play('uiPop');
+      this.qrLinkMode = 'camera';
+      this.renderModal();
+      this.syncPrintSheet();
+    });
+
+    toggle.append(offlineBtn, urlBtn);
+
+    const compatPill = document.createElement('div');
+    compatPill.dataset.testid = 'pack-qr-compat';
+    const byteLabel = state.encoded.ok
+      ? `${state.encoded.byteLength}B`
+      : `>${PACK_LIMITS.MAX_RAW_BYTES}B`;
+    const charLabel = state.payload
+      ? `${state.payload.length}c`
+      : state.encoded.ok
+        ? `${state.encoded.qrChars}c`
+        : '>';
+    const statsText = `${byteLabel} · ${charLabel} · V${state.qrVersion ?? '-'}`;
+    compatPill.title = statsText;
+    compatPill.dataset.qrStats = statsText;
+
+    if (state.fitsCardQr && state.qrVersion !== null) {
+      compatPill.className = 'qr-pack-compat gauge-green';
+      compatPill.innerHTML = `<span class="qr-hint-ic">${getUiIconSvg('checkOk')}</span><span>${t(this.lang, 'packCardReady')} (V${state.qrVersion})</span>`;
+    } else if (state.fitsCoverQr && state.qrVersion !== null) {
+      compatPill.className = 'qr-pack-compat gauge-amber';
+      compatPill.innerHTML = `<span class="qr-hint-ic">${getUiIconSvg('qr')}</span><span>${t(this.lang, 'packQrReady')} (V${state.qrVersion})</span>`;
+    } else {
+      compatPill.className = 'qr-pack-compat gauge-amber';
+      compatPill.innerHTML = `<span class="qr-hint-ic">${getUiIconSvg('link')}</span><span>${t(this.lang, 'packLinkOnly')}</span>`;
+    }
+
+    payloadBar.append(toggle, compatPill);
+
+    // 3. Crisp QR Plate (data-testid="pack-qr-svg")
+    const qrWrap = document.createElement('div');
+    qrWrap.className = 'qr-pack-qr-wrap';
+
+    const qrPlate = document.createElement('div');
+    qrPlate.className = 'qr-pack-qr-plate';
+    qrPlate.dataset.testid = 'pack-qr-svg';
+    qrPlate.dataset.qrMode = state.resolvedMode;
+
+    if (state.qrMatrix) {
+      qrPlate.innerHTML = renderQrSvg(state.qrMatrix, { quietZone: 4, sizePx: 216 });
+    } else {
+      qrPlate.innerHTML = `
+        <div class="qr-pack-fallback">
+          <div class="qr-overflow-icon">${getUiIconSvg('frogCurious')}</div>
+          <span>${t(this.lang, 'packLinkOnly')}</span>
+        </div>
+      `;
+    }
+    qrWrap.append(qrPlate);
+
+    // 4. Action Row (all >= 48px tall .toy-btn)
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'qr-pack-actions';
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = `toy-btn toy-btn-cream qr-pack-copy-btn${this.packCopyFeedback ? ' is-copied' : ''}`;
+    copyBtn.dataset.testid = 'pack-copy-link-btn';
+    copyBtn.disabled = !(state.urlRes && state.urlRes.ok);
+    copyBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg(this.packCopyFeedback ? 'checkOk' : 'link')}</span><span class="btn-label">${t(this.lang, this.packCopyFeedback ? 'linkCopied' : 'copyPackLink')}</span>`;
+    copyBtn.addEventListener('click', () => {
+      if (!state.urlRes || !state.urlRes.ok) return;
+      void this.copyPackLink(state.urlRes.url, copyBtn);
+    });
+
+    const printCoverBtn = document.createElement('button');
+    printCoverBtn.type = 'button';
+    printCoverBtn.className = 'toy-btn toy-btn-cobalt qr-pack-print-cover-btn';
+    printCoverBtn.dataset.testid = 'pack-print-cover-btn';
+    printCoverBtn.disabled = !state.qrMatrix;
+    printCoverBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('print')}</span><span class="btn-label">${t(this.lang, 'printPackCover')}</span>`;
+    printCoverBtn.addEventListener('click', () => {
+      if (!state.qrMatrix) return;
+      toySynth.play('uiPop');
+      this.syncPackCoverPrintSheet(pack, state.qrMatrix, state.resolvedMode);
+      window.print();
+    });
+
+    const printCardsBtn = document.createElement('button');
+    printCardsBtn.type = 'button';
+    printCardsBtn.className = 'toy-btn toy-btn-emerald qr-pack-print-cards-btn';
+    printCardsBtn.dataset.testid = 'pack-print-cards-btn';
+    printCardsBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('sheetGrid')}</span><span class="btn-label">${t(this.lang, 'printPackCards')}</span>`;
+    printCardsBtn.addEventListener('click', () => {
+      toySynth.play('uiPop');
+      this.openDeck(pack.stages, this.lang, { iconId: pack.iconId, titleId: pack.titleId });
+    });
+
+    actionsRow.append(copyBtn, printCoverBtn, printCardsBtn);
+    container.append(hero, payloadBar, qrWrap, actionsRow);
+  }
+
+  private async copyPackLink(url: string, btn: HTMLButtonElement): Promise<void> {
+    let copied = false;
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(url);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.pointerEvents = 'none';
+        document.body.append(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      } catch {
+        // Ignore clipboard fallback errors
+      }
+    }
+
+    toySynth.play('uiPop');
+    this.packCopyFeedback = true;
+    if (btn.isConnected) {
+      btn.classList.add('is-copied');
+      btn.innerHTML = `<span class="btn-icon">${getUiIconSvg('checkOk')}</span><span class="btn-label">${t(this.lang, 'linkCopied')}</span>`;
+    }
+
+    this.clearPackCopyTimer();
+    this.packCopyTimer = window.setTimeout(() => {
+      this.packCopyTimer = null;
+      this.packCopyFeedback = false;
+      if (btn.isConnected) {
+        btn.classList.remove('is-copied');
+        btn.innerHTML = `<span class="btn-icon">${getUiIconSvg('link')}</span><span class="btn-label">${t(this.lang, 'copyPackLink')}</span>`;
+      }
+    }, 1800);
+  }
+
   private buildScanTab(container: HTMLElement): void {
+    // 2-pill mode toggle: 1 Card | Scan Pack
+    const modeToggle = document.createElement('div');
+    modeToggle.className = 'qr-scan-mode-toggle';
+    modeToggle.dataset.testid = 'qr-scan-mode-toggle';
+    modeToggle.setAttribute('role', 'group');
+
+    const singleBtn = document.createElement('button');
+    singleBtn.type = 'button';
+    singleBtn.className = `qr-scan-mode-btn${this.scanMode === 'single' ? ' is-selected' : ''}`;
+    singleBtn.dataset.testid = 'qr-scan-mode-single';
+    singleBtn.setAttribute('aria-pressed', String(this.scanMode === 'single'));
+    singleBtn.innerHTML = `<span class="qr-mode-ic">${getUiIconSvg('qr')}</span><span>${t(this.lang, 'scanSingleMode')}</span>`;
+    singleBtn.addEventListener('click', () => this.setScanMode('single'));
+
+    const stackBtn = document.createElement('button');
+    stackBtn.type = 'button';
+    stackBtn.className = `qr-scan-mode-btn${this.scanMode === 'stack' ? ' is-selected' : ''}`;
+    stackBtn.dataset.testid = 'qr-scan-mode-stack';
+    stackBtn.setAttribute('aria-pressed', String(this.scanMode === 'stack'));
+    stackBtn.innerHTML = `<span class="qr-mode-ic">${getUiIconSvg('pack')}</span><span>${t(this.lang, 'scanStackMode')}</span>`;
+    stackBtn.addEventListener('click', () => this.setScanMode('stack'));
+
+    this.scanModeSingleBtnEl = singleBtn;
+    this.scanModeStackBtnEl = stackBtn;
+    modeToggle.append(singleBtn, stackBtn);
+
     const actionsRow = document.createElement('div');
     actionsRow.className = 'qr-scan-actions';
 
@@ -1319,10 +1772,196 @@ export class QrModal {
     statusBox.className = 'qr-scan-status';
     statusBox.dataset.testid = 'qr-scan-status';
     statusBox.dataset.status = 'idle';
-    statusBox.innerHTML = `<span class="scan-status-icon">${getUiIconSvg('cardScan')}</span><span class="scan-status-text">${t(this.lang, 'offlineReady')}</span>`;
+    const idleText =
+      this.scanMode === 'stack'
+        ? this.scannedStack.length > 0
+          ? `${this.scannedStack.length}/${COLLECTION_LIMITS.MAX_CARDS} ${t(this.lang, 'stackMapsCount')}`
+          : t(this.lang, 'scanStackHint')
+        : t(this.lang, 'offlineReady');
+    statusBox.innerHTML = `<span class="scan-status-icon">${getUiIconSvg('cardScan')}</span><span class="scan-status-text">${idleText}</span>`;
     this.scanStatusEl = statusBox;
 
-    container.append(actionsRow, viewfinder, statusBox);
+    // Multi-card Scan Pack tray (kept in its own container so updates never disturb live <video>)
+    const stackTray = document.createElement('div');
+    stackTray.className = 'qr-scan-stack-tray';
+    stackTray.dataset.testid = 'qr-scan-stack-tray';
+    this.scanStackTrayEl = stackTray;
+
+    container.append(modeToggle, actionsRow, viewfinder, statusBox, stackTray);
+    this.renderScanStackTray();
+  }
+
+  private setScanMode(mode: 'single' | 'stack'): void {
+    if (this.scanMode === mode) return;
+    toySynth.play('uiPop');
+    this.scanMode = mode;
+    if (this.scanModeSingleBtnEl) {
+      const active = mode === 'single';
+      this.scanModeSingleBtnEl.classList.toggle('is-selected', active);
+      this.scanModeSingleBtnEl.setAttribute('aria-pressed', String(active));
+    }
+    if (this.scanModeStackBtnEl) {
+      const active = mode === 'stack';
+      this.scanModeStackBtnEl.classList.toggle('is-selected', active);
+      this.scanModeStackBtnEl.setAttribute('aria-pressed', String(active));
+    }
+    if (this.scanStatusEl && this.scanStatusEl.dataset.status === 'idle') {
+      const idleText =
+        mode === 'stack'
+          ? this.scannedStack.length > 0
+            ? `${this.scannedStack.length}/${COLLECTION_LIMITS.MAX_CARDS} ${t(this.lang, 'stackMapsCount')}`
+            : t(this.lang, 'scanStackHint')
+          : t(this.lang, 'offlineReady');
+      this.setScanStatus('idle', 'cardScan', idleText);
+    }
+    this.renderScanStackTray();
+  }
+
+  private setScanStatus(
+    status: 'idle' | 'ok' | 'error',
+    icon: 'cardScan' | 'checkOk' | 'frogCurious',
+    text: string,
+    errorCode?: ScanErrorCode,
+  ): void {
+    if (!this.scanStatusEl) return;
+    this.scanStatusEl.dataset.status = status;
+    if (errorCode) {
+      this.scanStatusEl.dataset.errorCode = errorCode;
+    } else {
+      delete this.scanStatusEl.dataset.errorCode;
+    }
+    this.scanStatusEl.classList.toggle('is-ok', status === 'ok');
+    this.scanStatusEl.classList.toggle('is-error', status === 'error');
+    this.scanStatusEl.innerHTML = `<span class="scan-status-icon">${getUiIconSvg(icon)}</span><span class="scan-status-text">${text}</span>`;
+  }
+
+  private renderScanStackTray(): void {
+    const tray = this.scanStackTrayEl;
+    if (!tray) return;
+
+    if (this.scanMode !== 'stack') {
+      tray.hidden = true;
+      tray.innerHTML = '';
+      return;
+    }
+
+    tray.hidden = false;
+    tray.innerHTML = '';
+
+    const head = document.createElement('div');
+    head.className = 'qr-scan-stack-head';
+    head.textContent = `${this.scannedStack.length}/${COLLECTION_LIMITS.MAX_CARDS} ${t(this.lang, 'stackMapsCount')}`;
+
+    const list = document.createElement('div');
+    list.className = 'qr-scan-stack-list';
+
+    for (let i = 0; i < this.scannedStack.length; i++) {
+      const item = this.scannedStack[i]!;
+      const pill = document.createElement('div');
+      pill.className = 'qr-scan-stack-pill';
+      pill.dataset.testid = `qr-scan-stack-item-${i}`;
+
+      const idxSpan = document.createElement('span');
+      idxSpan.className = 'qr-scan-stack-idx';
+      idxSpan.textContent = String(i + 1);
+
+      const iconSpan = document.createElement('span');
+      iconSpan.className = 'qr-scan-stack-ic';
+      iconSpan.style.background = CARD_ICON_BG[item.stage.iconId] ?? CARD_ICON_BG[0];
+      iconSpan.innerHTML = getCardIconSvg(item.stage.iconId);
+
+      const titleSpan = document.createElement('span');
+      titleSpan.className = 'qr-scan-stack-title';
+      titleSpan.textContent = formatCardTitle(this.lang, item.stage.iconId, item.stage.titleId);
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'qr-scan-stack-remove';
+      removeBtn.dataset.testid = `qr-scan-stack-remove-${i}`;
+      removeBtn.setAttribute('aria-label', t(this.lang, 'deleteRule'));
+      removeBtn.textContent = '×';
+      removeBtn.addEventListener('click', () => {
+        this.scannedStack.splice(i, 1);
+        toySynth.play('uiPop');
+        this.renderScanStackTray();
+        if (this.scannedStack.length === 0) {
+          this.setScanStatus('idle', 'cardScan', t(this.lang, 'scanStackHint'));
+        } else {
+          this.setScanStatus(
+            'ok',
+            'checkOk',
+            `${this.scannedStack.length}/${COLLECTION_LIMITS.MAX_CARDS} ${t(this.lang, 'stackMapsCount')}`,
+          );
+        }
+      });
+
+      pill.append(idxSpan, iconSpan, titleSpan, removeBtn);
+      list.append(pill);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'qr-scan-stack-actions';
+
+    const canPlayOrSave = this.scannedStack.length >= COLLECTION_LIMITS.MIN_CARDS;
+
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = 'toy-btn toy-btn-emerald qr-scan-stack-play-btn';
+    playBtn.dataset.testid = 'qr-scan-play-stack-btn';
+    playBtn.disabled = !canPlayOrSave;
+    playBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('play')}</span><span class="btn-label">${t(this.lang, 'playStack')}</span>`;
+    playBtn.addEventListener('click', () => {
+      if (this.scannedStack.length < COLLECTION_LIMITS.MIN_CARDS) return;
+      const stages = this.scannedStack.map((entry) => cloneStage(entry.stage));
+      const qrTexts = this.scannedStack.map((entry) => entry.qrText);
+      const first = stages[0]!;
+      const pack: PackData = {
+        version: PACK_SCHEMA_VERSION,
+        iconId: first.iconId,
+        titleId: first.titleId,
+        stages,
+      };
+      const enc = encodePack(pack);
+      const packQrText = enc.ok ? enc.qrText : '';
+      toySynth.play('scanOk');
+      if (this.callbacks.onImportStackStages) {
+        this.callbacks.onImportStackStages(stages, qrTexts);
+      } else {
+        this.callbacks.onImportPack?.(pack, packQrText);
+      }
+      this.close();
+    });
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'toy-btn toy-btn-cobalt qr-scan-stack-save-btn';
+    saveBtn.dataset.testid = 'qr-scan-save-stack-btn';
+    saveBtn.disabled = !canPlayOrSave || this.locked;
+    saveBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('save')}</span><span class="btn-label">${t(this.lang, 'savePackToBox')}</span>`;
+    saveBtn.addEventListener('click', () => {
+      if (this.scannedStack.length < COLLECTION_LIMITS.MIN_CARDS || this.locked) return;
+      const qrTexts = this.scannedStack.map((entry) => entry.qrText);
+      const first = this.scannedStack[0]!;
+      const res = collectionStore.saveCollection(
+        qrTexts,
+        first.stage.iconId,
+        first.stage.titleId,
+      );
+      if (res.ok) {
+        toySynth.play('scanOk');
+        this.setScanStatus('ok', 'checkOk', t(this.lang, 'stackSaved'));
+      } else {
+        toySynth.play('scanErr');
+        const msg =
+          res.code === 'COLLECTIONS_FULL'
+            ? t(this.lang, 'stackFullWarn')
+            : t(this.lang, 'scanRetry');
+        this.setScanStatus('error', 'frogCurious', msg);
+      }
+    });
+
+    actions.append(playBtn, saveBtn);
+    tray.append(head, list, actions);
   }
 
   private async beginCameraScan(): Promise<void> {
@@ -1334,10 +1973,11 @@ export class QrModal {
     this.cameraBtnEl.innerHTML = `<span class="btn-icon">${getUiIconSvg('stop')}</span><span class="btn-label">${t(this.lang, 'stopCamera')}</span>`;
 
     try {
-      const handle = await startCameraScan(
+      const handle = await startCameraScanAny(
         this.videoEl,
-        (res) => this.handleScanResult(res),
+        (res) => this.handleScanAnyResult(res),
         (code) => this.showScanError(code),
+        { keepAlive: () => this.scanMode === 'stack' },
       );
       if (!this.cameraActive || !this.isOpen()) {
         handle.stop();
@@ -1353,23 +1993,36 @@ export class QrModal {
   private async handlePhotoUpload(file: File): Promise<void> {
     this.stopCamera();
     try {
-      const res = await decodeQrFromFile(file);
-      this.handleScanResult(res);
+      const res = await decodeAnyQrFromFile(file);
+      this.handleScanAnyResult(res);
     } catch {
       this.showScanError('IMAGE_LOAD_FAILED');
     }
   }
 
-  private handleScanResult(res: ScanResult): void {
-    if (res.ok) {
+  private handleScanAnyResult(res: ScanAnyResult): void {
+    if (!res.ok) {
+      this.showScanError(res.code);
+      return;
+    }
+
+    if (res.kind === 'pack') {
       this.stopCamera();
       toySynth.play('scanOk');
-      if (this.scanStatusEl) {
-        this.scanStatusEl.dataset.status = 'ok';
-        this.scanStatusEl.classList.remove('is-error');
-        this.scanStatusEl.classList.add('is-ok');
-        this.scanStatusEl.innerHTML = `<span class="scan-status-icon">${getUiIconSvg('checkOk')}</span><span class="scan-status-text">${t(this.lang, 'scanSuccess')}</span>`;
-      }
+      this.setScanStatus('ok', 'checkOk', t(this.lang, 'packScanned'));
+      this.callbacks.onImportPack?.(res.pack, res.qrText);
+      this.clearAutoClose();
+      this.autoCloseTimer = window.setTimeout(() => {
+        this.autoCloseTimer = null;
+        this.close();
+      }, 320);
+      return;
+    }
+
+    if (this.scanMode === 'single') {
+      this.stopCamera();
+      toySynth.play('scanOk');
+      this.setScanStatus('ok', 'checkOk', t(this.lang, 'scanSuccess'));
       // Load immediately into Play mode so there is never a timing race
       this.callbacks.onImportStage(res.stage, res.qrText);
       this.clearAutoClose();
@@ -1377,9 +2030,41 @@ export class QrModal {
         this.autoCloseTimer = null;
         this.close();
       }, 320);
-    } else {
-      this.showScanError(res.code);
+      return;
     }
+
+    // Multi-card Scan Pack mode: keep camera alive & update stack tray in-place
+    if (this.scannedStack.some((entry) => entry.qrText === res.qrText)) {
+      return;
+    }
+    if (this.scannedStack.length >= COLLECTION_LIMITS.MAX_CARDS) {
+      toySynth.play('scanErr');
+      this.setScanStatus('error', 'frogCurious', t(this.lang, 'packMaxWarn'));
+      return;
+    }
+
+    let thumbUrl = '';
+    try {
+      const c = document.createElement('canvas');
+      this.renderer.renderThumbnailToCanvas(c, res.stage, createSim(res.stage), 144, 156);
+      thumbUrl = c.toDataURL('image/png');
+    } catch {
+      thumbUrl = '';
+    }
+
+    this.scannedStack.push({
+      stage: cloneStage(res.stage),
+      qrText: res.qrText,
+      thumbUrl,
+    });
+    toySynth.play('scanOk');
+    const cardTitle = formatCardTitle(this.lang, res.stage.iconId, res.stage.titleId);
+    this.setScanStatus(
+      'ok',
+      'checkOk',
+      `${this.scannedStack.length}/${COLLECTION_LIMITS.MAX_CARDS} · ${cardTitle}`,
+    );
+    this.renderScanStackTray();
   }
 
   private showScanError(code: ScanErrorCode): void {
@@ -1387,16 +2072,11 @@ export class QrModal {
     if (code === 'CAMERA_DENIED' || code === 'CAMERA_UNAVAILABLE') {
       this.stopCamera();
     }
-    if (!this.scanStatusEl) return;
     const msgKey: StringKey =
       code === 'CAMERA_DENIED' || code === 'CAMERA_UNAVAILABLE'
         ? 'scanCameraErr'
         : 'scanRetry';
-    this.scanStatusEl.dataset.status = 'error';
-    this.scanStatusEl.dataset.errorCode = code;
-    this.scanStatusEl.classList.remove('is-ok');
-    this.scanStatusEl.classList.add('is-error');
-    this.scanStatusEl.innerHTML = `<span class="scan-status-icon">${getUiIconSvg('frogCurious')}</span><span class="scan-status-text">${t(this.lang, msgKey)}</span>`;
+    this.setScanStatus('error', 'frogCurious', t(this.lang, msgKey), code);
   }
 
   private prepareDeckCards(): PreparedPrintCard[] {
@@ -1425,7 +2105,10 @@ export class QrModal {
       keyParts.push(encoded.qrText);
     }
 
-    const cacheKey = `${keyParts.join(',')}::${this.qrLinkMode}::${this.inkMode}::${this.lang}`;
+    const packMetaKey = this.deckPackMeta
+      ? `${this.deckPackMeta.iconId}:${this.deckPackMeta.titleId}`
+      : 'none';
+    const cacheKey = `${keyParts.join(',')}::${packMetaKey}::${this.qrLinkMode}::${this.inkMode}::${this.lang}`;
     if (this.deckCacheKey === cacheKey) {
       return this.deckCacheCards;
     }
@@ -1481,7 +2164,11 @@ export class QrModal {
     return prepared;
   }
 
-  private createPrintFrontEl(card: PreparedPrintCard): HTMLDivElement {
+  private createPrintFrontEl(
+    card: PreparedPrintCard,
+    cardIdx?: number,
+    totalCards?: number,
+  ): HTMLDivElement {
     const isWinter = card.stage.themeId === THEME.WINTER;
     const isCrayon = this.inkMode === 'crayon';
     const front = document.createElement('div');
@@ -1509,6 +2196,18 @@ export class QrModal {
       badge2p.className = `print-badge-2p ${isCrayon ? 'is-crayon-outline' : ''}`;
       badge2p.textContent = t(this.lang, 'coop');
       front.append(badge2p);
+    }
+
+    if (
+      this.deckPackMeta !== null &&
+      totalCards !== undefined &&
+      totalCards > 1 &&
+      cardIdx !== undefined
+    ) {
+      const seqEl = document.createElement('span');
+      seqEl.className = `print-pack-seq${isCrayon ? ' is-crayon-outline' : ''}`;
+      seqEl.textContent = `${cardIdx + 1}/${totalCards}`;
+      front.append(seqEl);
     }
 
     const iconBg = CARD_ICON_BG[card.stage.iconId] ?? CARD_ICON_BG[0];
@@ -1600,13 +2299,82 @@ export class QrModal {
     return legend;
   }
 
+  private syncPackCoverPrintSheet(
+    pack: { iconId: IconId; titleId: TitleId; stages: StageData[] },
+    qrMatrix: QrMatrix,
+    mode: QrLinkMode,
+  ): void {
+    this.printSheetEl.innerHTML = '';
+    this.printSheetEl.dataset.printMode = 'pack-cover';
+    this.printSheetEl.dataset.qrMode = mode;
+    this.printSheetEl.dataset.inkMode = 'color';
+    this.printSheetEl.classList.remove('is-crayon-mode');
+
+    const page = document.createElement('div');
+    page.className = 'print-a4-page print-pack-cover-page';
+    page.dataset.testid = 'print-pack-cover-page';
+
+    const iconBg = CARD_ICON_BG[pack.iconId] ?? CARD_ICON_BG[0];
+    const packTitle = formatCardTitle(this.lang, pack.iconId, pack.titleId);
+
+    const header = document.createElement('div');
+    header.className = 'print-pack-header';
+    header.innerHTML = `
+      <span class="print-pack-emblem" style="background:${iconBg}">${getCardIconSvg(pack.iconId)}</span>
+      <div class="print-pack-heading">
+        <div class="print-pack-title">${packTitle}</div>
+        <div class="print-pack-count">${pack.stages.length} ${t(this.lang, 'stackMapsCount')}</div>
+      </div>
+    `;
+
+    const qrPlate = document.createElement('div');
+    qrPlate.className = 'print-pack-qr-plate';
+    qrPlate.innerHTML = renderQrSvg(qrMatrix, { quietZone: 4, sizePx: 420 });
+
+    const thumbs = this.preparePackThumbs(pack.stages).slice(0, 9);
+    const strip = document.createElement('div');
+    strip.className = 'print-pack-thumbs';
+    for (let i = 0; i < thumbs.length; i++) {
+      const item = thumbs[i]!;
+      const thumbBox = document.createElement('div');
+      thumbBox.className = 'print-pack-thumb-item';
+      thumbBox.innerHTML = `
+        <span class="print-pack-thumb-num">${i + 1}</span>
+        ${item.thumbDataUrl ? `<img class="print-pack-thumb-img" src="${item.thumbDataUrl}" alt="${item.title}" />` : ''}
+      `;
+      strip.append(thumbBox);
+    }
+
+    const footer = document.createElement('div');
+    footer.className = 'print-pack-foot';
+    footer.innerHTML = this.createBackFooterIconsMarkup(mode, true);
+
+    page.append(header, qrPlate, strip, footer);
+    this.printSheetEl.append(page);
+  }
+
   /**
    * Populates the hidden @media print sheet for the active print mode:
+   * - 'pack-cover': A4 Pack Cover page with 95mm x 95mm PBP1: / Camera Link QR
    * - 'single': exact v0.1 55mm x 85mm Front + Back side-by-side
    * - 'a4-fold': 2x2 rotated foldable Front+Back pairs on A4 portrait
    * - 'a4-9up': 2-page A4 duplex (Page 1 = 3x3 Fronts, Page 2 = row-mirrored 3x3 Backs)
    */
   public syncPrintSheet(): void {
+    if (this.packShare !== null) {
+      const state = this.resolvePackShareState(this.packShare);
+      if (state.qrMatrix) {
+        this.syncPackCoverPrintSheet(this.packShare, state.qrMatrix, state.resolvedMode);
+      } else {
+        this.printSheetEl.innerHTML = '';
+        this.printSheetEl.dataset.printMode = 'pack-cover';
+        this.printSheetEl.dataset.qrMode = state.resolvedMode;
+        this.printSheetEl.dataset.inkMode = 'color';
+        this.printSheetEl.classList.remove('is-crayon-mode');
+      }
+      return;
+    }
+
     this.printSheetEl.innerHTML = '';
     this.printSheetEl.dataset.printMode = this.printMode;
     this.printSheetEl.dataset.qrMode = this.qrLinkMode;
@@ -1621,7 +2389,10 @@ export class QrModal {
       if (!card) return;
       const sheet = document.createElement('div');
       sheet.className = 'print-single-sheet';
-      sheet.append(this.createPrintFrontEl(card), this.createPrintBackEl(card));
+      sheet.append(
+        this.createPrintFrontEl(card, 0, cards.length),
+        this.createPrintBackEl(card),
+      );
       this.printSheetEl.append(sheet);
       return;
     }
@@ -1656,7 +2427,10 @@ export class QrModal {
 
           const pair = document.createElement('div');
           pair.className = 'print-fold-pair';
-          pair.append(this.createPrintFrontEl(card), this.createPrintBackEl(card));
+          pair.append(
+            this.createPrintFrontEl(card, offset + i, cards.length),
+            this.createPrintBackEl(card),
+          );
           slot.append(pair);
           grid.append(slot);
         }
@@ -1688,7 +2462,7 @@ export class QrModal {
         const cell = document.createElement('div');
         cell.className = 'print-9up-cell';
         cell.dataset.slotIndex = String(i);
-        cell.append(this.createPrintFrontEl(card));
+        cell.append(this.createPrintFrontEl(card, offset + i, cards.length));
         frontsGrid.append(cell);
       }
       frontsPage.append(frontsGrid, this.createA4LegendEl('9up-front'));

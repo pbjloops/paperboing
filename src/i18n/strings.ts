@@ -237,7 +237,34 @@ export type StringKey =
   | 'stackPrev'
   | 'stackNext'
   | 'stackIconHint'
-  | 'stackRemoved';
+  | 'stackRemoved'
+  | 'curatedPacks'
+  | 'myPacks'
+  | 'curatedPackMeadow'
+  | 'curatedPackWinter'
+  | 'curatedPackCoop'
+  | 'curatedPackPuzzle'
+  | 'sharePackQr'
+  | 'editPack'
+  | 'doneEdit'
+  | 'copyPackLink'
+  | 'linkCopied'
+  | 'printPackCover'
+  | 'printPackCards'
+  | 'packQrReady'
+  | 'packCardReady'
+  | 'packCoverOnly'
+  | 'packLinkOnly'
+  | 'packScanned'
+  | 'savePackToBox'
+  | 'scanSingleMode'
+  | 'scanStackMode'
+  | 'scanStackHint'
+  | 'packMaxWarn'
+  | 'nextUnbeaten'
+  | 'addCurrentMap'
+  | 'packTitle'
+  | 'packTrophy';
 
 export const STRINGS: Record<Lang, Record<StringKey, string>> = {
   en: {
@@ -476,6 +503,33 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     stackNext: 'Next Map',
     stackIconHint: 'Tap icon to change',
     stackRemoved: 'Pack removed',
+    curatedPacks: 'Adventure Packs',
+    myPacks: 'My Packs',
+    curatedPackMeadow: 'Meadow Warm-Up',
+    curatedPackWinter: 'Snowflake Tour',
+    curatedPackCoop: '2P Buddy Cup',
+    curatedPackPuzzle: 'Switch & Critter',
+    sharePackQr: 'Pack QR',
+    editPack: 'Edit',
+    doneEdit: 'Done',
+    copyPackLink: 'Copy Link',
+    linkCopied: 'Link copied!',
+    printPackCover: 'Print Cover',
+    printPackCards: 'Print Cards',
+    packQrReady: 'Big Cover QR',
+    packCardReady: 'Fits 55mm Card!',
+    packCoverOnly: 'Print Cover / Screen',
+    packLinkOnly: 'Use Copy Link',
+    packScanned: 'Pack loaded!',
+    savePackToBox: 'Save Pack',
+    scanSingleMode: '1 Card',
+    scanStackMode: 'Scan Pack',
+    scanStackHint: 'Scan 2–9 cards in a row',
+    packMaxWarn: 'Max 9 maps in a pack',
+    nextUnbeaten: 'Next Map',
+    addCurrentMap: '+ This Map',
+    packTitle: 'Pack Name',
+    packTrophy: 'Pack Complete!',
   },
   de: {
     appName: 'PaperBoing',
@@ -713,6 +767,33 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     stackNext: 'Nächste Karte',
     stackIconHint: 'Symbol antippen',
     stackRemoved: 'Paket entfernt',
+    curatedPacks: 'Abenteuer-Pakete',
+    myPacks: 'Meine Pakete',
+    curatedPackMeadow: 'Wiesen-Start',
+    curatedPackWinter: 'Schnee-Tour',
+    curatedPackCoop: '2P-Team-Cup',
+    curatedPackPuzzle: 'Schalter & Käfer',
+    sharePackQr: 'Paket-QR',
+    editPack: 'Ändern',
+    doneEdit: 'Fertig',
+    copyPackLink: 'Link kopieren',
+    linkCopied: 'Link kopiert!',
+    printPackCover: 'Deckblatt',
+    printPackCards: 'Karten drucken',
+    packQrReady: 'Großer Paket-QR',
+    packCardReady: 'Passt auf Karte!',
+    packCoverOnly: 'Für Deckblatt / Screen',
+    packLinkOnly: 'Per Link teilen',
+    packScanned: 'Paket geladen!',
+    savePackToBox: 'Paket sichern',
+    scanSingleMode: '1 Karte',
+    scanStackMode: 'Paket-Scan',
+    scanStackHint: '2–9 Karten nacheinander',
+    packMaxWarn: 'Max. 9 Karten pro Paket',
+    nextUnbeaten: 'Nächste Karte',
+    addCurrentMap: '+ Aktuelle',
+    packTitle: 'Paket-Name',
+    packTrophy: 'Paket geschafft!',
   },
 };
 

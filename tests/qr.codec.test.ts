@@ -4,7 +4,9 @@ import {
   base45Decode,
   base45Encode,
   crc16Ccitt,
+  decodePack,
   decodeStage,
+  encodePack,
   encodeStage,
   needsV2Encoding,
   needsV3Encoding,
@@ -23,6 +25,8 @@ import {
   GRID_H,
   GRID_W,
   LIMITS,
+  PACK_LIMITS,
+  PACK_QR_PREFIX,
   QR_PREFIX,
   RULE_ACTION,
   RULE_SUBJECT,
@@ -48,6 +52,7 @@ import {
 } from '../src/core/types';
 import { renderQrSvg, renderQrToCanvas, renderQrToRgba } from '../src/qr/cardSvg';
 import {
+  decodeAnyQrFromImageData,
   decodeQrFromFile,
   decodeQrFromImageData,
   startCameraScan,
@@ -1561,5 +1566,122 @@ describe('Codec Fuzz & Adversarial Payload Resilience (1,500+ cases, 0 throws)',
     }
 
     expect(checked).toBeGreaterThanOrEqual(1500);
+  });
+});
+
+describe('Map Pack Binary Codec (PBP1:) & V11..V22 QR Pixel Round-Trip', () => {
+  it('round-trips 2, 4, 6, and 9 mixed v1/v2/v3 stages cleanly through encodePack/decodePack', () => {
+    for (const count of [2, 4, 6, 9] as const) {
+      const stages = [
+        STARTER_PACK[0]!,
+        STARTER_PACK[3]!,
+        STARTER_PACK[8]!, // v2
+        STARTER_PACK[10]!, // v2
+        STARTER_PACK[12]!, // v3
+        STARTER_PACK[13]!, // v3
+        STARTER_PACK[14]!, // v3
+        STARTER_PACK[15]!, // v3
+        STARTER_PACK[4]!,
+      ].slice(0, count);
+
+      const enc = encodePack({ iconId: 11, titleId: 7, stages });
+      expect(enc.ok, `encodePack(${count}) failed`).toBe(true);
+      if (!enc.ok) continue;
+
+      expect(enc.qrText.startsWith(PACK_QR_PREFIX)).toBe(true);
+      expect(enc.byteLength).toBeLessThanOrEqual(PACK_LIMITS.MAX_RAW_BYTES);
+      expect(enc.fitsCoverQr).toBe(true);
+      expect(enc.qrVersion).not.toBeNull();
+      expect(enc.qrVersion!).toBeLessThanOrEqual(PACK_LIMITS.MAX_COVER_QR_VERSION);
+
+      const dec = decodePack(enc.qrText);
+      expect(dec.ok).toBe(true);
+      if (!dec.ok) continue;
+
+      expect(dec.pack.iconId).toBe(11);
+      expect(dec.pack.titleId).toBe(7);
+      expect(dec.pack.stages.length).toBe(count);
+      for (let i = 0; i < count; i++) {
+        expectStagesEqual(dec.pack.stages[i]!, stages[i]!);
+      }
+    }
+  });
+
+  it('rejects corrupt CRC, bad prefix, unsupported version, and invalid stage counts without throwing', () => {
+    const valid = encodePack({
+      iconId: 2,
+      titleId: 5,
+      stages: [STARTER_PACK[0]!, STARTER_PACK[1]!],
+    });
+    expect(valid.ok).toBe(true);
+    if (!valid.ok) return;
+
+    // Bad prefix
+    expect(decodePack('PB1:ABC')).toEqual({ ok: false, code: 'BAD_PREFIX' });
+    expect(decodePack('')).toEqual({ ok: false, code: 'BAD_PREFIX' });
+
+    // CRC corruption
+    const flipped = new Uint8Array(valid.rawBytes);
+    flipped[1] = flipped[1]! ^ 0x01;
+    expect(decodePack(PACK_QR_PREFIX + base45Encode(flipped))).toEqual({
+      ok: false,
+      code: 'CRC_MISMATCH',
+    });
+
+    // Unsupported pack version (version = 2)
+    const badVer = new Uint8Array(valid.rawBytes.subarray(0, valid.rawBytes.length - 2));
+    badVer[0] = (2 << 4) | (badVer[0]! & 0x0f);
+    const badVerCrc = crc16Ccitt(badVer);
+    const badVerFull = new Uint8Array(badVer.length + 2);
+    badVerFull.set(badVer, 0);
+    badVerFull[badVer.length] = (badVerCrc >>> 8) & 0xff;
+    badVerFull[badVer.length + 1] = badVerCrc & 0xff;
+    expect(decodePack(PACK_QR_PREFIX + base45Encode(badVerFull))).toEqual({
+      ok: false,
+      code: 'UNSUPPORTED_VERSION',
+    });
+
+    // Invalid count (< 2 and > 9)
+    expect(encodePack({ iconId: 0, titleId: 0, stages: [STARTER_PACK[0]!] })).toEqual({
+      ok: false,
+      code: 'INVALID_DATA',
+    });
+    expect(
+      encodePack({
+        iconId: 0,
+        titleId: 0,
+        stages: Array.from({ length: 10 }, () => STARTER_PACK[0]!),
+      }),
+    ).toEqual({ ok: false, code: 'INVALID_DATA' });
+  });
+
+  it('round-trips 2-map, 4-map, and 9-map PBP1: QR matrices (V11..V22) through renderQrToRgba -> jsQR', () => {
+    for (const count of [2, 4, 9] as const) {
+      const stages = STARTER_PACK.slice(0, count);
+      const enc = encodePack({ iconId: 4, titleId: 9, stages });
+      expect(enc.ok).toBe(true);
+      if (!enc.ok) continue;
+      expect(enc.fitsCoverQr).toBe(true);
+
+      const matrix = encodeQrMatrix(enc.qrText, { maxVersion: PACK_LIMITS.MAX_COVER_QR_VERSION });
+      expect(matrix.version).toBeGreaterThanOrEqual(1);
+      expect(matrix.version).toBeLessThanOrEqual(PACK_LIMITS.MAX_COVER_QR_VERSION);
+      if (count === 9) {
+        expect(matrix.version).toBeGreaterThanOrEqual(11);
+      }
+
+      const rgba = renderQrToRgba(matrix, { quietZone: 4, scale: 6 });
+      const scanned = decodeAnyQrFromImageData(rgba.data, rgba.width, rgba.height);
+      expect(scanned.ok, `jsQR pixel scan failed for ${count}-map V${matrix.version}`).toBe(true);
+      if (!scanned.ok || scanned.kind !== 'pack') continue;
+
+      expect(scanned.qrText).toBe(enc.qrText);
+      expect(scanned.pack.iconId).toBe(4);
+      expect(scanned.pack.titleId).toBe(9);
+      expect(scanned.pack.stages.length).toBe(count);
+      for (let i = 0; i < count; i++) {
+        expectStagesEqual(scanned.pack.stages[i]!, stages[i]!);
+      }
+    }
   });
 });

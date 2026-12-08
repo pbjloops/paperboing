@@ -19,8 +19,10 @@ import {
   TILE_COUNT,
   cloneStage,
   tileIndex,
+  type IconId,
   type StageData,
   type TileId,
+  type TitleId,
 } from './types';
 
 function makeGrid(): Uint8Array {
@@ -1167,4 +1169,34 @@ export function getStarterPackStage(index: number): StageData {
     return buildSpringCrown();
   }
   return cloneStage(stage);
+}
+
+export type CuratedPackTitleKey =
+  | 'curatedPackMeadow'
+  | 'curatedPackWinter'
+  | 'curatedPackCoop'
+  | 'curatedPackPuzzle';
+
+export interface CuratedPackDef {
+  readonly id: 'meadow' | 'winter' | 'coop' | 'puzzle';
+  readonly titleKey: CuratedPackTitleKey;
+  readonly iconId: IconId;
+  readonly titleId: TitleId;
+  readonly stageIndices: readonly number[];
+}
+
+export const CURATED_PACKS: readonly CuratedPackDef[] = [
+  { id: 'meadow', titleKey: 'curatedPackMeadow', iconId: 0, titleId: 0, stageIndices: [0, 1, 3, 4] },
+  { id: 'winter', titleKey: 'curatedPackWinter', iconId: 12, titleId: 12, stageIndices: [12, 13, 14, 15] },
+  { id: 'coop', titleKey: 'curatedPackCoop', iconId: 6, titleId: 6, stageIndices: [2, 6, 11, 15] },
+  { id: 'puzzle', titleKey: 'curatedPackPuzzle', iconId: 8, titleId: 8, stageIndices: [8, 9, 10, 5] },
+];
+
+/**
+ * Returns cloned stages for a built-in Adventure Pack by id.
+ */
+export function getCuratedPackStages(packId: string): StageData[] {
+  const def = CURATED_PACKS.find((p) => p.id === packId);
+  if (!def) return [];
+  return def.stageIndices.map((idx) => getStarterPackStage(idx));
 }
