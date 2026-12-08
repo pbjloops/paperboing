@@ -223,7 +223,21 @@ export type StringKey =
   | 'keyHintMove'
   | 'playLockHint'
   | 'autoRuleAdded'
-  | 'crayonHandwriteHint';
+  | 'crayonHandwriteHint'
+  | 'stacksTab'
+  | 'playStack'
+  | 'saveStack'
+  | 'stackSaved'
+  | 'stackFullWarn'
+  | 'stacksEmpty'
+  | 'stackMapsCount'
+  | 'stackComplete'
+  | 'exitStack'
+  | 'playStackAgain'
+  | 'stackPrev'
+  | 'stackNext'
+  | 'stackIconHint'
+  | 'stackRemoved';
 
 export const STRINGS: Record<Lang, Record<StringKey, string>> = {
   en: {
@@ -448,6 +462,20 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     playLockHint: 'Unlock in Controllers',
     autoRuleAdded: 'Rule added!',
     crayonHandwriteHint: 'Write name by hand',
+    stacksTab: 'Packs',
+    playStack: 'Play Pack',
+    saveStack: 'Save Pack',
+    stackSaved: 'Pack saved!',
+    stackFullWarn: 'Packs full (8/8)',
+    stacksEmpty: 'Pick 2+ maps to make a Pack!',
+    stackMapsCount: 'Maps',
+    stackComplete: 'Pack Complete!',
+    exitStack: 'Exit Pack',
+    playStackAgain: 'Replay Pack',
+    stackPrev: 'Previous Map',
+    stackNext: 'Next Map',
+    stackIconHint: 'Tap icon to change',
+    stackRemoved: 'Pack removed',
   },
   de: {
     appName: 'PaperBoing',
@@ -671,6 +699,20 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     playLockHint: 'In Steuerung entsperren',
     autoRuleAdded: 'Regel ergänzt!',
     crayonHandwriteHint: 'Name per Hand schreiben',
+    stacksTab: 'Pakete',
+    playStack: 'Paket spielen',
+    saveStack: 'Als Paket',
+    stackSaved: 'Paket gesichert!',
+    stackFullWarn: 'Pakete voll (8/8)',
+    stacksEmpty: '2+ Karten für ein Paket!',
+    stackMapsCount: 'Karten',
+    stackComplete: 'Paket geschafft!',
+    exitStack: 'Paket verlassen',
+    playStackAgain: 'Paket nochmal',
+    stackPrev: 'Vorherige Karte',
+    stackNext: 'Nächste Karte',
+    stackIconHint: 'Symbol antippen',
+    stackRemoved: 'Paket entfernt',
   },
 };
 

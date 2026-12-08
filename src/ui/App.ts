@@ -44,6 +44,7 @@ import {
   tileIndex,
   type ActorKind,
   type ActorSpawn,
+  type IconId,
   type Lang,
   type Rule,
   type RuleAction,
@@ -60,8 +61,10 @@ import { studioState } from '../storage/studioState';
 import { CardBoxModal } from './CardBoxModal';
 import { InputManager, type CouchAction, type PlayerInputSource } from './input';
 import {
+  CARD_ICON_BG,
   getActionSvg,
   getActorStampSvg,
+  getCardIconSvg,
   getSubjectSvg,
   getTileStampSvg,
   getTriggerSvg,
@@ -80,6 +83,16 @@ import {
 } from './touchControls';
 
 export type StudioMode = 'play' | 'edit';
+
+interface ActiveCollectionRun {
+  id: string | null;
+  iconId: IconId;
+  stages: StageData[];
+  index: number;
+  beaten: boolean[];
+  starsEarned: number[];
+  starsPossible: number[];
+}
 
 const MAX_UNDO_STEPS = 25;
 const MAX_GHOST_TRAIL_POINTS = 64;
@@ -263,6 +276,7 @@ export class PaperBoingApp {
   private mode: StudioMode = 'play';
   private activeStarterIdx = 0;
   private activePackIdx = 0;
+  private activeCollection: ActiveCollectionRun | null = null;
   private snowEnabled: boolean;
   private stage: StageData;
   private sim: SimState;
@@ -644,6 +658,7 @@ export class PaperBoingApp {
 
     this.cardBoxModal = new CardBoxModal(cardBox, this.renderer, {
       onLoadStage: (loaded, starterIndex) => this.handleLoadFromCardBox(loaded, starterIndex),
+      onPlayCollection: (stages, opts) => this.startCollectionRun(stages, opts),
       onPrintDeck: (stages) => {
         toySynth.play('cardFlip');
         this.dismissScanSaveToast();
@@ -813,6 +828,13 @@ export class PaperBoingApp {
           getStage: () => StageData;
           getQrText: () => string;
           getCardBoxCount: () => number;
+          getCollectionState: () => {
+            active: boolean;
+            id: string | null;
+            index: number;
+            total: number;
+            beatenCount: number;
+          };
         };
       }
     ).__PAPERBOING__ = {
@@ -823,6 +845,19 @@ export class PaperBoingApp {
         return res.ok ? res.qrText : '';
       },
       getCardBoxCount: () => cardBox.count(),
+      getCollectionState: () => {
+        const col = this.activeCollection;
+        if (!col) {
+          return { active: false, id: null, index: -1, total: 0, beatenCount: 0 };
+        }
+        return {
+          active: true,
+          id: col.id,
+          index: col.index,
+          total: col.stages.length,
+          beatenCount: col.beaten.filter(Boolean).length,
+        };
+      },
     };
 
     // Restore silent local draft if present (URL #PB1: hash below takes priority!)
@@ -1132,36 +1167,116 @@ export class PaperBoingApp {
     brand.className = 'brand-lockup';
     brand.innerHTML = `<span class="brand-badge">${getUiIconSvg('frogBadge')}</span><span class="brand-name">${t(this.lang, 'appName')}</span>`;
 
-    const starterTray = document.createElement('div');
-    starterTray.className = 'starter-tray';
-    const starterTriggers = [0, 3, 5] as const; // Spring, Chili, Portal icons
-    for (let i = 0; i < 3; i++) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'toy-btn toy-btn-cream starter-pill';
-      if (this.activeStarterIdx === i) btn.classList.add('is-starter-active');
-      btn.dataset.testid = `starter-${i}`;
-      const titleKey = `starter_${i}` as StringKey;
-      btn.title = t(this.lang, titleKey);
-      btn.setAttribute('aria-label', t(this.lang, titleKey));
-      const trigId = starterTriggers[i] ?? 0;
-      btn.innerHTML = `<span class="starter-icon">${getTriggerSvg(trigId)}</span><span class="starter-num">${i + 1}</span>`;
-      btn.addEventListener('click', () => this.selectStarter(i));
-      starterTray.append(btn);
+    const col = this.activeCollection;
+    if (col) {
+      // Collection Play Mode: replace starter tray with unmistakable Pack Stepper/Pills
+      const collectionTray = document.createElement('div');
+      collectionTray.className = 'collection-tray';
+      collectionTray.dataset.testid = 'collection-tray';
+
+      const emblem = document.createElement('span');
+      emblem.className = 'collection-tray-emblem';
+      emblem.style.background = CARD_ICON_BG[col.iconId] ?? CARD_ICON_BG[0];
+      emblem.innerHTML = getCardIconSvg(col.iconId);
+      collectionTray.append(emblem);
+
+      if (col.stages.length <= 5) {
+        for (let i = 0; i < col.stages.length; i += 1) {
+          const isCurrent = i === col.index;
+          const isBeaten = Boolean(col.beaten[i]);
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `toy-btn toy-btn-cream collection-level-pill ${isCurrent ? 'is-col-active' : ''} ${isBeaten ? 'is-col-beaten' : ''}`;
+          btn.dataset.testid = `collection-level-${i}`;
+          btn.setAttribute('aria-current', isCurrent ? 'step' : 'false');
+          const stageAt = col.stages[i]!;
+          const label = `${i + 1}/${col.stages.length} · ${formatCardTitle(this.lang, stageAt.iconId, stageAt.titleId)}`;
+          btn.title = label;
+          btn.setAttribute('aria-label', label);
+          btn.innerHTML = isBeaten
+            ? `<span class="col-pill-num">${i + 1}</span><span class="col-pill-check">${getUiIconSvg('checkOk')}</span>`
+            : `<span class="col-pill-num">${i + 1}</span>`;
+          btn.addEventListener('click', () => this.loadCollectionLevel(i));
+          collectionTray.append(btn);
+        }
+      } else {
+        const prevBtn = document.createElement('button');
+        prevBtn.type = 'button';
+        prevBtn.className = 'toy-btn toy-btn-cream collection-step-btn';
+        prevBtn.dataset.testid = 'collection-prev-btn';
+        prevBtn.disabled = col.index <= 0;
+        prevBtn.title = t(this.lang, 'stackPrev');
+        prevBtn.setAttribute('aria-label', t(this.lang, 'stackPrev'));
+        prevBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('chevronLeft')}</span>`;
+        prevBtn.addEventListener('click', () => {
+          if (col.index > 0) this.loadCollectionLevel(col.index - 1);
+        });
+
+        const counter = document.createElement('span');
+        counter.className = 'collection-step-counter';
+        counter.dataset.testid = 'collection-counter';
+        counter.textContent = `${col.index + 1} / ${col.stages.length}`;
+
+        const nextBtn = document.createElement('button');
+        nextBtn.type = 'button';
+        nextBtn.className = 'toy-btn toy-btn-cream collection-step-btn';
+        nextBtn.dataset.testid = 'collection-next-btn';
+        nextBtn.disabled = col.index >= col.stages.length - 1;
+        nextBtn.title = t(this.lang, 'stackNext');
+        nextBtn.setAttribute('aria-label', t(this.lang, 'stackNext'));
+        nextBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('chevronRight')}</span>`;
+        nextBtn.addEventListener('click', () => {
+          if (col.index < col.stages.length - 1) this.loadCollectionLevel(col.index + 1);
+        });
+
+        collectionTray.append(prevBtn, counter, nextBtn);
+      }
+
+      if (!this.playLocked) {
+        const exitBtn = document.createElement('button');
+        exitBtn.type = 'button';
+        exitBtn.className = 'toy-btn toy-btn-cream collection-exit-btn';
+        exitBtn.dataset.testid = 'collection-exit-btn';
+        exitBtn.title = t(this.lang, 'exitStack');
+        exitBtn.setAttribute('aria-label', t(this.lang, 'exitStack'));
+        exitBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('close')}</span>`;
+        exitBtn.addEventListener('click', () => this.exitCollectionRun());
+        collectionTray.append(exitBtn);
+      }
+
+      leftGroup.append(brand, collectionTray);
+    } else {
+      const starterTray = document.createElement('div');
+      starterTray.className = 'starter-tray';
+      const starterTriggers = [0, 3, 5] as const; // Spring, Chili, Portal icons
+      for (let i = 0; i < 3; i++) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'toy-btn toy-btn-cream starter-pill';
+        if (this.activeStarterIdx === i) btn.classList.add('is-starter-active');
+        btn.dataset.testid = `starter-${i}`;
+        const titleKey = `starter_${i}` as StringKey;
+        btn.title = t(this.lang, titleKey);
+        btn.setAttribute('aria-label', t(this.lang, titleKey));
+        const trigId = starterTriggers[i] ?? 0;
+        btn.innerHTML = `<span class="starter-icon">${getTriggerSvg(trigId)}</span><span class="starter-num">${i + 1}</span>`;
+        btn.addEventListener('click', () => this.selectStarter(i));
+        starterTray.append(btn);
+      }
+
+      // Surprise Remix Dice Button (Amber)
+      const remixBtn = document.createElement('button');
+      remixBtn.type = 'button';
+      remixBtn.className = 'toy-btn toy-btn-amber remix-btn';
+      remixBtn.dataset.testid = 'remix-btn';
+      remixBtn.title = t(this.lang, 'remix');
+      remixBtn.setAttribute('aria-label', t(this.lang, 'remix'));
+      remixBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('dice')}</span>`;
+      remixBtn.addEventListener('click', () => this.handleSurpriseRemix());
+      starterTray.append(remixBtn);
+
+      leftGroup.append(brand, starterTray);
     }
-
-    // Surprise Remix Dice Button (Amber)
-    const remixBtn = document.createElement('button');
-    remixBtn.type = 'button';
-    remixBtn.className = 'toy-btn toy-btn-amber remix-btn';
-    remixBtn.dataset.testid = 'remix-btn';
-    remixBtn.title = t(this.lang, 'remix');
-    remixBtn.setAttribute('aria-label', t(this.lang, 'remix'));
-    remixBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('dice')}</span>`;
-    remixBtn.addEventListener('click', () => this.handleSurpriseRemix());
-    starterTray.append(remixBtn);
-
-    leftGroup.append(brand, starterTray);
 
     // Right: Play, Stamp, Reset, 2P, Card Box, QR, Touch Pad, EN/DE, Mute
     const rightGroup = document.createElement('div');
@@ -1417,7 +1532,30 @@ export class PaperBoingApp {
       this.handleReset();
     });
 
-    leftGroup.append(brand, menuBtn, resetBtn);
+    if (this.activeCollection) {
+      const col = this.activeCollection;
+      const colPill = document.createElement('button');
+      colPill.type = 'button';
+      colPill.className = 'toy-btn toy-btn-amber pocket-collection-pill';
+      colPill.dataset.testid = 'collection-tray';
+      colPill.title = t(this.lang, 'stacksTab');
+      colPill.setAttribute('aria-label', `${col.index + 1}/${col.stages.length}`);
+      colPill.innerHTML =
+        `<span class="pocket-col-ic">${getCardIconSvg(col.iconId)}</span>` +
+        `<span class="pocket-col-count">${col.index + 1}/${col.stages.length}</span>`;
+      colPill.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toySynth.play('uiPop');
+        if (this.pocketMenuOpen) {
+          this.closePocketMenu();
+        } else {
+          this.openPocketMenu();
+        }
+      });
+      leftGroup.append(brand, menuBtn, colPill, resetBtn);
+    } else {
+      leftGroup.append(brand, menuBtn, resetBtn);
+    }
 
     // Right: Surprise Remix (portrait top bar; also inside Pocket Menu), Card Box, QR Scan/Card
     const rightGroup = document.createElement('div');
@@ -2571,42 +2709,78 @@ export class PaperBoingApp {
     });
     header.append(title, closeBtn);
 
-    // Row 1: 3 Quick Starters + Surprise Remix Dice
+    // Row 1: Active Collection Levels OR 3 Quick Starters + Surprise Remix Dice
     const starterRow = document.createElement('div');
     starterRow.className = 'pocket-starter-row';
-    const starterTriggers = [0, 3, 5] as const;
-    for (let i = 0; i < 3; i++) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'toy-btn toy-btn-cream starter-pill';
-      if (this.activeStarterIdx === i) btn.classList.add('is-starter-active');
-      btn.dataset.testid = `starter-${i}`;
-      const titleKey = `starter_${i}` as StringKey;
-      btn.title = t(this.lang, titleKey);
-      btn.setAttribute('aria-label', t(this.lang, titleKey));
-      const trigId = starterTriggers[i] ?? 0;
-      btn.innerHTML = `<span class="starter-icon">${getTriggerSvg(trigId)}</span><span class="starter-num">${i + 1}</span>`;
-      btn.addEventListener('click', (e) => {
+    if (this.activeCollection) {
+      const col = this.activeCollection;
+      for (let i = 0; i < col.stages.length; i += 1) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        const isCurrent = i === col.index;
+        const isBeaten = Boolean(col.beaten[i]);
+        btn.className = `toy-btn toy-btn-cream collection-level-pill ${isCurrent ? 'is-col-active' : ''} ${isBeaten ? 'is-col-beaten' : ''}`;
+        btn.dataset.testid = `collection-level-${i}`;
+        btn.innerHTML = isBeaten
+          ? `<span class="col-pill-num">${i + 1}</span><span class="col-pill-check">${getUiIconSvg('checkOk')}</span>`
+          : `<span class="col-pill-num">${i + 1}</span>`;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.closePocketMenu();
+          this.loadCollectionLevel(i);
+        });
+        starterRow.append(btn);
+      }
+      if (!this.playLocked) {
+        const exitBtn = document.createElement('button');
+        exitBtn.type = 'button';
+        exitBtn.className = 'toy-btn toy-btn-cream collection-exit-btn';
+        exitBtn.dataset.testid = 'collection-exit-btn';
+        exitBtn.title = t(this.lang, 'exitStack');
+        exitBtn.setAttribute('aria-label', t(this.lang, 'exitStack'));
+        exitBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('close')}</span>`;
+        exitBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.closePocketMenu();
+          this.exitCollectionRun();
+        });
+        starterRow.append(exitBtn);
+      }
+    } else {
+      const starterTriggers = [0, 3, 5] as const;
+      for (let i = 0; i < 3; i++) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'toy-btn toy-btn-cream starter-pill';
+        if (this.activeStarterIdx === i) btn.classList.add('is-starter-active');
+        btn.dataset.testid = `starter-${i}`;
+        const titleKey = `starter_${i}` as StringKey;
+        btn.title = t(this.lang, titleKey);
+        btn.setAttribute('aria-label', t(this.lang, titleKey));
+        const trigId = starterTriggers[i] ?? 0;
+        btn.innerHTML = `<span class="starter-icon">${getTriggerSvg(trigId)}</span><span class="starter-num">${i + 1}</span>`;
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.closePocketMenu();
+          this.selectStarter(i);
+        });
+        starterRow.append(btn);
+      }
+
+      const remixBtn = document.createElement('button');
+      remixBtn.type = 'button';
+      remixBtn.className = 'toy-btn toy-btn-amber remix-btn';
+      remixBtn.dataset.testid = 'pocket-remix-btn';
+      remixBtn.title = t(this.lang, 'remix');
+      remixBtn.setAttribute('aria-label', t(this.lang, 'remix'));
+      remixBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('dice')}</span>`;
+      remixBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this.closePocketMenu();
-        this.selectStarter(i);
+        this.handleSurpriseRemix();
       });
-      starterRow.append(btn);
+      starterRow.append(remixBtn);
     }
-
-    const remixBtn = document.createElement('button');
-    remixBtn.type = 'button';
-    remixBtn.className = 'toy-btn toy-btn-amber remix-btn';
-    remixBtn.dataset.testid = 'pocket-remix-btn';
-    remixBtn.title = t(this.lang, 'remix');
-    remixBtn.setAttribute('aria-label', t(this.lang, 'remix'));
-    remixBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('dice')}</span>`;
-    remixBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.closePocketMenu();
-      this.handleSurpriseRemix();
-    });
-    starterRow.append(remixBtn);
 
     // Row 2: View Rules + EN/DE + Sound Mute
     const utilRow = document.createElement('div');
@@ -2970,6 +3144,16 @@ export class PaperBoingApp {
         creatorVerified: this.stageOrigin === 'custom',
       });
     }
+    const col = this.activeCollection;
+    if (col) {
+      const starSlots = this.sim.coinsTotal > 0 ? Math.min(5, this.sim.coinsTotal) : 3;
+      const earnedCount =
+        this.sim.coinsTotal > 0 ? Math.min(starSlots, this.sim.coinsCollected) : starSlots;
+      col.beaten[col.index] = true;
+      col.starsEarned[col.index] = Math.max(col.starsEarned[col.index] ?? 0, earnedCount);
+      col.starsPossible[col.index] = starSlots;
+      this.renderTopBar();
+    }
   }
 
   private renderWinOverlay(): void {
@@ -2977,9 +3161,13 @@ export class PaperBoingApp {
     this.winOverlayEl.classList.toggle('is-hidden', !won);
     if (!won) return;
 
+    const col = this.activeCollection;
+    const colFinished =
+      col !== null && (col.index >= col.stages.length - 1 || col.beaten.every(Boolean));
+
     this.winOverlayEl.innerHTML = '';
     const card = document.createElement('div');
-    card.className = 'win-pill';
+    card.className = `win-pill ${colFinished ? 'is-collection-finale' : ''}`;
 
     const icon = document.createElement('span');
     icon.className = 'win-pill-icon';
@@ -2987,7 +3175,25 @@ export class PaperBoingApp {
 
     const text = document.createElement('span');
     text.className = 'win-pill-text';
-    text.textContent = t(this.lang, 'winBanner');
+    text.textContent = colFinished ? t(this.lang, 'stackComplete') : t(this.lang, 'winBanner');
+
+    // Collection Progress Chip (e.g., "2 / 4") when playing inside a collection
+    let colBadge: HTMLSpanElement | null = null;
+    if (col) {
+      colBadge = document.createElement('span');
+      colBadge.className = 'win-collection-badge';
+      colBadge.dataset.testid = 'win-collection-badge';
+      if (colFinished) {
+        const totalEarned = col.starsEarned.reduce((acc, v) => acc + v, 0);
+        const totalPossible = col.starsPossible.reduce((acc, v) => acc + v, 0);
+        colBadge.textContent =
+          totalPossible > 0
+            ? `${col.beaten.filter(Boolean).length}/${col.stages.length} · ★ ${totalEarned}/${totalPossible}`
+            : `${col.beaten.filter(Boolean).length}/${col.stages.length}`;
+      } else {
+        colBadge.textContent = `${col.index + 1} / ${col.stages.length}`;
+      }
+    }
 
     // Win Banner Stars (★ ★ ☆)
     const starsWrap = document.createElement('div');
@@ -3009,84 +3215,226 @@ export class PaperBoingApp {
     const actions = document.createElement('div');
     actions.className = 'win-actions-row';
 
-    const replayBtn = document.createElement('button');
-    replayBtn.type = 'button';
-    replayBtn.className = 'toy-btn toy-btn-emerald win-replay-btn';
-    replayBtn.dataset.testid = 'win-replay-btn';
-    replayBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('reset')}</span><span class="btn-label">${t(this.lang, 'playAgain')}</span>`;
-    replayBtn.addEventListener('click', () => {
-      toySynth.play('uiPop');
-      this.resetSim();
-    });
-    actions.append(replayBtn);
+    if (col && colFinished) {
+      const replayPackBtn = document.createElement('button');
+      replayPackBtn.type = 'button';
+      replayPackBtn.className = 'toy-btn toy-btn-emerald win-replay-btn';
+      replayPackBtn.dataset.testid = 'win-replay-pack-btn';
+      replayPackBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('reset')}</span><span class="btn-label">${t(this.lang, 'playStackAgain')}</span>`;
+      replayPackBtn.addEventListener('click', () => {
+        toySynth.play('cardFlip');
+        this.startCollectionRun(col.stages, { id: col.id, iconId: col.iconId });
+      });
+      actions.append(replayPackBtn);
 
-    // For unsaved custom creations on desktop/tablet, offer 1-tap Save & Build right on Win Banner!
-    if (this.stageOrigin === 'custom' && !this.playLocked && !this.phonePocket) {
-      const enc = encodeStage(this.stage);
-      const alreadySaved = enc.ok && cardBox.hasQrText(enc.qrText);
-      if (!alreadySaved) {
-        const saveBtn = document.createElement('button');
-        saveBtn.type = 'button';
-        saveBtn.className = 'toy-btn toy-btn-amber win-save-btn';
-        saveBtn.dataset.testid = 'win-save-btn';
-        saveBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('save')}</span><span class="btn-label">${t(this.lang, 'saveCard')}</span>`;
-        saveBtn.addEventListener('click', () => {
-          const res = cardBox.saveCard(this.stage, 'created');
-          if (res.ok) {
-            toySynth.play('scanOk');
-            this.showNoticeToast(t(this.lang, 'savedOk'));
-          } else {
-            toySynth.play('scanErr');
-            if (res.code === 'DECK_FULL') {
-              this.showNoticeToast(t(this.lang, 'deckFullWarn'));
-            }
-          }
-          this.renderWinOverlay();
+      if (!this.playLocked) {
+        const exitPackBtn = document.createElement('button');
+        exitPackBtn.type = 'button';
+        exitPackBtn.className = 'toy-btn toy-btn-cream win-exit-pack-btn';
+        exitPackBtn.dataset.testid = 'win-exit-pack-btn';
+        exitPackBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('close')}</span><span class="btn-label">${t(this.lang, 'exitStack')}</span>`;
+        exitPackBtn.addEventListener('click', () => {
+          this.exitCollectionRun();
         });
-        actions.append(saveBtn);
+        actions.append(exitPackBtn);
+      }
+    } else {
+      const replayBtn = document.createElement('button');
+      replayBtn.type = 'button';
+      replayBtn.className = 'toy-btn toy-btn-emerald win-replay-btn';
+      replayBtn.dataset.testid = 'win-replay-btn';
+      replayBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('reset')}</span><span class="btn-label">${t(this.lang, 'playAgain')}</span>`;
+      replayBtn.addEventListener('click', () => {
+        toySynth.play('uiPop');
+        this.resetSim();
+      });
+      actions.append(replayBtn);
+
+      // For unsaved custom creations on desktop/tablet (outside a collection), offer 1-tap Save & Build
+      if (!col && this.stageOrigin === 'custom' && !this.playLocked && !this.phonePocket) {
+        const enc = encodeStage(this.stage);
+        const alreadySaved = enc.ok && cardBox.hasQrText(enc.qrText);
+        if (!alreadySaved) {
+          const saveBtn = document.createElement('button');
+          saveBtn.type = 'button';
+          saveBtn.className = 'toy-btn toy-btn-amber win-save-btn';
+          saveBtn.dataset.testid = 'win-save-btn';
+          saveBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('save')}</span><span class="btn-label">${t(this.lang, 'saveCard')}</span>`;
+          saveBtn.addEventListener('click', () => {
+            const res = cardBox.saveCard(this.stage, 'created');
+            if (res.ok) {
+              toySynth.play('scanOk');
+              this.showNoticeToast(t(this.lang, 'savedOk'));
+            } else {
+              toySynth.play('scanErr');
+              if (res.code === 'DECK_FULL') {
+                this.showNoticeToast(t(this.lang, 'deckFullWarn'));
+              }
+            }
+            this.renderWinOverlay();
+          });
+          actions.append(saveBtn);
+        }
+
+        const buildBtn = document.createElement('button');
+        buildBtn.type = 'button';
+        buildBtn.className = 'toy-btn toy-btn-craft win-build-btn';
+        buildBtn.dataset.testid = 'win-build-btn';
+        buildBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('build')}</span><span class="btn-label">${t(this.lang, 'edit')}</span>`;
+        buildBtn.addEventListener('click', () => {
+          toySynth.play('uiPop');
+          this.enterEditMode();
+        });
+        actions.append(buildBtn);
       }
 
-      const buildBtn = document.createElement('button');
-      buildBtn.type = 'button';
-      buildBtn.className = 'toy-btn toy-btn-craft win-build-btn';
-      buildBtn.dataset.testid = 'win-build-btn';
-      buildBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('build')}</span><span class="btn-label">${t(this.lang, 'edit')}</span>`;
-      buildBtn.addEventListener('click', () => {
-        toySynth.play('uiPop');
-        this.enterEditMode();
+      const nextBtn = document.createElement('button');
+      nextBtn.type = 'button';
+      nextBtn.className = 'toy-btn toy-btn-cobalt win-next-btn';
+      nextBtn.dataset.testid = 'win-next-btn';
+      const nextLabel = col
+        ? `${t(this.lang, 'nextCard')} (${col.index + 2}/${col.stages.length})`
+        : t(this.lang, 'nextCard');
+      nextBtn.innerHTML = `<span class="btn-label">${nextLabel}</span><span class="btn-icon">${getUiIconSvg('chevronRight')}</span>`;
+      nextBtn.addEventListener('click', () => {
+        toySynth.play('cardFlip');
+        this.advanceToNextCard();
       });
-      actions.append(buildBtn);
+      actions.append(nextBtn);
     }
 
-    const nextBtn = document.createElement('button');
-    nextBtn.type = 'button';
-    nextBtn.className = 'toy-btn toy-btn-cobalt win-next-btn';
-    nextBtn.dataset.testid = 'win-next-btn';
-    nextBtn.innerHTML = `<span class="btn-label">${t(this.lang, 'nextCard')}</span><span class="btn-icon">${getUiIconSvg('chevronRight')}</span>`;
-    nextBtn.addEventListener('click', () => {
-      toySynth.play('cardFlip');
-      this.advanceToNextCard();
-    });
-    actions.append(nextBtn);
-
-    card.append(icon, text, starsWrap, actions);
+    if (colBadge) {
+      card.append(icon, text, colBadge, starsWrap, actions);
+    } else {
+      card.append(icon, text, starsWrap, actions);
+    }
     this.winOverlayEl.append(card);
   }
 
+  private findNextMatchingPackIndex(
+    startIdx: number,
+    endExclusive: number,
+    currentIdx: number,
+    wantTwoPlayer: boolean,
+  ): number | null {
+    const count = endExclusive - startIdx;
+    if (count <= 0) return null;
+    for (let step = 1; step <= count; step += 1) {
+      const candidate = startIdx + ((currentIdx - startIdx + step) % count);
+      const st = STARTER_PACK[candidate];
+      if (st && st.twoPlayer === wantTwoPlayer && candidate !== currentIdx) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
   private advanceToNextCard(): void {
+    const col = this.activeCollection;
+    if (col) {
+      const nextIdx = (col.index + 1) % col.stages.length;
+      this.loadCollectionLevel(nextIdx);
+      return;
+    }
+
+    const wantTwoPlayer = this.stage.twoPlayer;
+
+    // Inside Winter Special: stay in Winter matching player count (or across full Starter Pack if only 1 Winter map matches, e.g. 2P)
     if (this.activePackIdx >= WINTER_STARTER_START_INDEX && this.activePackIdx < STARTER_PACK.length) {
-      const winterCount = STARTER_PACK.length - WINTER_STARTER_START_INDEX;
-      const offset = (this.activePackIdx - WINTER_STARTER_START_INDEX + 1) % winterCount;
-      const nextPackIdx = WINTER_STARTER_START_INDEX + offset;
-      this.loadPackStarter(nextPackIdx);
-      return;
+      const nextWinter = this.findNextMatchingPackIndex(
+        WINTER_STARTER_START_INDEX,
+        STARTER_PACK.length,
+        this.activePackIdx,
+        wantTwoPlayer,
+      );
+      if (nextWinter !== null) {
+        this.loadPackStarter(nextWinter);
+        return;
+      }
+      const nextAny = this.findNextMatchingPackIndex(
+        0,
+        STARTER_PACK.length,
+        this.activePackIdx,
+        wantTwoPlayer,
+      );
+      if (nextAny !== null) {
+        this.loadPackStarter(nextAny);
+        return;
+      }
     }
+
     if (this.activePackIdx >= 0 && this.activePackIdx < STARTER_PACK.length) {
-      const nextPackIdx = (this.activePackIdx + 1) % STARTER_PACK.length;
-      this.loadPackStarter(nextPackIdx);
+      const nextMatching = this.findNextMatchingPackIndex(
+        0,
+        STARTER_PACK.length,
+        this.activePackIdx,
+        wantTwoPlayer,
+      );
+      if (nextMatching !== null) {
+        this.loadPackStarter(nextMatching);
+        return;
+      }
+    }
+
+    // Custom / remixed stage: roll another matching-player-count map for effortless couch flow
+    if (this.stageOrigin === 'custom') {
+      this.handleSurpriseRemix();
       return;
     }
+
     this.cycleDeckCard(1);
+  }
+
+  private startCollectionRun(
+    stages: readonly StageData[],
+    opts?: { id?: string | null; iconId?: IconId },
+  ): void {
+    if (stages.length === 0) return;
+    const cloned = stages.map((st) => cloneStage(st));
+    this.activeCollection = {
+      id: opts?.id ?? null,
+      iconId: opts?.iconId ?? cloned[0]!.iconId,
+      stages: cloned,
+      index: 0,
+      beaten: cloned.map(() => false),
+      starsEarned: cloned.map(() => 0),
+      starsPossible: cloned.map(() => 0),
+    };
+    this.loadCollectionLevel(0, false);
+  }
+
+  private loadCollectionLevel(index: number, playSfx = true): void {
+    const col = this.activeCollection;
+    if (!col || index < 0 || index >= col.stages.length) return;
+    if (playSfx) {
+      toySynth.play('cardFlip');
+    }
+    this.pushUndoSnapshot();
+    col.index = index;
+    this.activeStarterIdx = -1;
+    this.activePackIdx = -1;
+    this.stageOrigin = 'imported';
+    this.ghostTrail = [];
+    this.stage = cloneStage(col.stages[index]!);
+    this.mode = 'play';
+    this.dockRulesExpanded = false;
+    this.ruleRack.closePicker();
+    this.dismissScanSaveToast();
+    this.persistDraft();
+    this.renderer.invalidateStaticCache();
+    this.syncStageTheme();
+    this.resetSim();
+    this.syncControlsState();
+    this.renderAllChrome();
+  }
+
+  private exitCollectionRun(): void {
+    if (!this.activeCollection) return;
+    toySynth.play('uiPop');
+    this.activeCollection = null;
+    this.renderTopBar();
+    this.renderWinOverlay();
+    this.syncControlsState();
   }
 
   private loadPackStarter(packIdx: number): void {
@@ -3446,6 +3794,7 @@ export class PaperBoingApp {
   private selectStarter(index: number): void {
     toySynth.play('uiPop');
     this.pushUndoSnapshot();
+    this.activeCollection = null;
     this.activeStarterIdx = index;
     this.activePackIdx = index;
     this.stageOrigin = 'starter';
@@ -3467,6 +3816,7 @@ export class PaperBoingApp {
   private handleSurpriseRemix(): void {
     toySynth.play('diceRattle');
     this.pushUndoSnapshot();
+    this.activeCollection = null;
     const nextSeed = (this.stage.seed * 251 + 17) & 0xffff;
     this.stage = remixStage(this.stage, nextSeed);
     this.activeStarterIdx = -1;
@@ -3488,6 +3838,7 @@ export class PaperBoingApp {
 
   private handleLoadFromCardBox(loaded: StageData, starterIndex?: number): void {
     this.pushUndoSnapshot();
+    this.activeCollection = null;
     this.stage = cloneStage(loaded);
     this.activePackIdx = starterIndex !== undefined ? starterIndex : -1;
     this.activeStarterIdx =
@@ -3765,6 +4116,7 @@ export class PaperBoingApp {
 
   private handleImportStage(imported: StageData, qrText?: string): void {
     this.pushUndoSnapshot();
+    this.activeCollection = null;
     this.stage = cloneStage(imported);
     this.activeStarterIdx = -1;
     this.activePackIdx = -1;

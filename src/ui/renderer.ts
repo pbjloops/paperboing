@@ -1023,7 +1023,7 @@ export class StageRenderer {
       tCtx.setTransform(dpr, 0, 0, dpr, padPx, padPx);
       tCtx.translate(vp.offsetX, vp.offsetY);
       this.drawSideBleedTerrain(tCtx, vp, stage, pal);
-      this.drawStaticTiles(tCtx, vp.tileSize, stage, pal);
+      this.drawStaticTiles(tCtx, vp, stage, pal);
       tCtx.restore();
 
       // Snapshot tiles & pre-index dynamic CRATE tiles
@@ -1169,7 +1169,7 @@ export class StageRenderer {
       }
     } else {
       this.drawSideBleedTerrain(ctx, vp, stage, pal);
-      this.drawStaticTiles(ctx, vp.tileSize, stage, pal);
+      this.drawStaticTiles(ctx, vp, stage, pal);
       for (let gy = 0; gy < GRID_H; gy++) {
         for (let gx = 0; gx < GRID_W; gx++) {
           if (this.getTile(stage, gx, gy) === TILE.CRATE) {
@@ -1460,81 +1460,164 @@ export class StageRenderer {
     stage: StageData,
     pal: ThemeProfile,
   ): void {
-    const { tileSize, offsetX, gridW, cssW } = vp;
-    const leftBleed = offsetX + 8;
-    const rightBleed = cssW - (offsetX + gridW) + 8;
+    const { tileSize, offsetX, offsetY, gridW, gridH, cssW, cssH } = vp;
+    const leftBleed = Math.max(0, offsetX) + 8;
+    const rightBleed = Math.max(0, cssW - (offsetX + gridW)) + 8;
+    const bottomBleed = Math.max(0, cssH - (offsetY + gridH)) + 8;
+    const hasLeftMargin = offsetX > 0;
+    const hasRightMargin = cssW - (offsetX + gridW) > 0;
+    const hasBottomMargin = cssH - (offsetY + gridH) > 0;
 
     for (let gy = 0; gy < GRID_H; gy++) {
       const leftTile = this.getTile(stage, 0, gy);
-      if (this.isEarthTile(leftTile) && leftBleed > 0) {
+      if (this.isEarthTile(leftTile)) {
         const leftHasD = gy === GRID_H - 1 ? true : this.isEarthTile(this.getTile(stage, 0, gy + 1));
-        this.drawBleedBlock(
+        this.drawBleedSoilBlock(
           ctx,
           -leftBleed,
           gy * tileSize,
-          leftBleed + 2,
+          leftBleed + 1.5,
           tileSize,
-          leftTile,
           leftTile === TILE.GRASS && !leftHasD,
+          !leftHasD,
+          gy,
+          -1,
           pal,
         );
+      } else if (leftTile === TILE.ICE && hasLeftMargin) {
+        const leftHasD =
+          gy === GRID_H - 1 || this.getTile(stage, 0, gy + 1) !== TILE.EMPTY;
+        for (let bx = -1; (bx + 1) * tileSize > -leftBleed; bx--) {
+          this.drawIceTile(ctx, bx * tileSize, gy * tileSize, tileSize, true, true, leftHasD);
+        }
+      } else if (leftTile === TILE.BRIDGE && hasLeftMargin) {
+        for (let bx = -1; (bx + 1) * tileSize > -leftBleed; bx--) {
+          this.drawBridgeTile(ctx, bx * tileSize, gy * tileSize, tileSize, pal);
+        }
       }
+
       const rightTile = this.getTile(stage, GRID_W - 1, gy);
-      if (this.isEarthTile(rightTile) && rightBleed > 0) {
+      if (this.isEarthTile(rightTile)) {
         const rightHasD =
           gy === GRID_H - 1 ? true : this.isEarthTile(this.getTile(stage, GRID_W - 1, gy + 1));
-        this.drawBleedBlock(
+        this.drawBleedSoilBlock(
           ctx,
-          GRID_W * tileSize - 2,
+          GRID_W * tileSize - 1.5,
           gy * tileSize,
-          rightBleed + 2,
+          rightBleed + 1.5,
           tileSize,
-          rightTile,
           rightTile === TILE.GRASS && !rightHasD,
+          !rightHasD,
+          gy,
+          1,
           pal,
         );
+      } else if (rightTile === TILE.ICE && hasRightMargin) {
+        const rightHasD =
+          gy === GRID_H - 1 || this.getTile(stage, GRID_W - 1, gy + 1) !== TILE.EMPTY;
+        for (let bx = GRID_W; bx * tileSize < GRID_W * tileSize + rightBleed; bx++) {
+          this.drawIceTile(ctx, bx * tileSize, gy * tileSize, tileSize, true, true, rightHasD);
+        }
+      } else if (rightTile === TILE.BRIDGE && hasRightMargin) {
+        for (let bx = GRID_W; bx * tileSize < GRID_W * tileSize + rightBleed; bx++) {
+          this.drawBridgeTile(ctx, bx * tileSize, gy * tileSize, tileSize, pal);
+        }
+      }
+    }
+
+    // Bottom soil bleed whenever taller viewports leave extra margin below row GRID_H - 1
+    if (hasBottomMargin) {
+      const botY = GRID_H * tileSize;
+      const rimLw = Math.max(2, tileSize * 0.055);
+      for (let gx = 0; gx < GRID_W; gx++) {
+        const botTile = this.getTile(stage, gx, GRID_H - 1);
+        if (!this.isEarthTile(botTile)) continue;
+        const hasL = gx === 0 ? true : this.isEarthTile(this.getTile(stage, gx - 1, GRID_H - 1));
+        const hasR =
+          gx === GRID_W - 1 ? true : this.isEarthTile(this.getTile(stage, gx + 1, GRID_H - 1));
+        const x = gx === 0 ? -leftBleed : gx * tileSize;
+        const right =
+          gx === GRID_W - 1
+            ? GRID_W * tileSize + rightBleed
+            : (gx + 1) * tileSize + (hasR ? 0.6 : 0);
+
+        ctx.fillStyle = pal.soilMain;
+        ctx.fillRect(x, botY - 1, right - x, bottomBleed + 2);
+
+        if (!hasL || !hasR) {
+          ctx.save();
+          ctx.strokeStyle = pal.soilRim;
+          ctx.lineWidth = rimLw;
+          if (!hasL) {
+            ctx.beginPath();
+            ctx.moveTo(gx * tileSize + 1, botY - 1);
+            ctx.lineTo(gx * tileSize + 1, botY + bottomBleed);
+            ctx.stroke();
+          }
+          if (!hasR) {
+            ctx.beginPath();
+            ctx.moveTo((gx + 1) * tileSize - 1, botY - 1);
+            ctx.lineTo((gx + 1) * tileSize - 1, botY + bottomBleed);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
       }
     }
   }
 
-  private drawBleedBlock(
+  private drawBleedSoilBlock(
     ctx: CanvasRenderingContext2D,
     x: number,
     y: number,
     w: number,
     h: number,
-    tile: TileId,
     isFloatingLedge: boolean,
+    drawBottomRim: boolean,
+    gy: number,
+    sideSign: -1 | 1,
     pal: ThemeProfile,
   ): void {
-    const soilH = isFloatingLedge ? h * 0.72 : h + 1;
+    const soilH = isFloatingLedge ? h * 0.72 : h + 0.6;
     ctx.fillStyle = pal.soilMain;
     ctx.fillRect(x, y, w, soilH);
-    if (isFloatingLedge) {
+
+    // Continue subtle deterministic organic pebbles into the outer soil margin
+    ctx.fillStyle = pal.soilPebble;
+    const cols = Math.max(1, Math.ceil(w / h));
+    for (let c = 0; c < cols; c++) {
+      const cellX = sideSign < 0 ? -(c + 1) * h : (GRID_W + c) * h;
+      const hash = ((c + 3) * 73 + gy * 131 + (sideSign < 0 ? 7 : 19)) & 15;
+      const px = cellX + h * (0.3 + (hash % 4) * 0.12);
+      if (px >= x && px <= x + w) {
+        ctx.beginPath();
+        ctx.ellipse(px, y + soilH * 0.62, h * 0.13, h * 0.08, 0.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    if (drawBottomRim) {
+      ctx.save();
       ctx.strokeStyle = pal.soilRim;
       ctx.lineWidth = Math.max(2, h * 0.055);
       ctx.beginPath();
       ctx.moveTo(x, y + soilH - 1);
       ctx.lineTo(x + w, y + soilH - 1);
       ctx.stroke();
-    }
-    if (tile === TILE.GRASS) {
-      const capH = h * 0.34;
-      ctx.fillStyle = pal.grassMain;
-      ctx.fillRect(x, y, w, capH);
-      ctx.fillStyle = pal.grassHi;
-      ctx.fillRect(x, y + 2, w, capH * 0.36);
-      ctx.fillStyle = pal.grassRim;
-      ctx.fillRect(x, y + capH - 2, w, 2.5);
+      ctx.restore();
     }
   }
 
   private drawStaticTiles(
     ctx: CanvasRenderingContext2D,
-    s: number,
+    vp: StageViewport,
     stage: StageData,
     pal: ThemeProfile,
   ): void {
+    const s = vp.tileSize;
+    const leftBleed = Math.max(0, vp.offsetX) + 8;
+    const rightBleed = Math.max(0, vp.cssW - (vp.offsetX + vp.gridW)) + 8;
+
     // Pass 1: Connected soil & grass islands (drawn per-tile with neighbor-aware rounded corners)
     for (let gy = 0; gy < GRID_H; gy++) {
       for (let gx = 0; gx < GRID_W; gx++) {
@@ -1545,7 +1628,7 @@ export class StageRenderer {
       }
     }
 
-    // Pass 2: Overhanging grass/snow caps on top of TILE.GRASS (grouped across horizontal runs for plush look!)
+    // Pass 2: Overhanging grass/snow caps on top of TILE.GRASS (grouped across horizontal runs, seamlessly bleeding to edges!)
     for (let gy = 0; gy < GRID_H; gy++) {
       let gx = 0;
       while (gx < GRID_W) {
@@ -1558,7 +1641,7 @@ export class StageRenderer {
           gx++;
         }
         const endX = gx - 1;
-        this.drawGrassCapRun(ctx, startX, endX, gy, s, pal);
+        this.drawGrassCapRun(ctx, startX, endX, gy, s, leftBleed, rightBleed, pal);
       }
     }
 
@@ -1571,8 +1654,8 @@ export class StageRenderer {
         } else if (tile === TILE.BRIDGE) {
           this.drawBridgeTile(ctx, gx * s, gy * s, s, pal);
         } else if (tile === TILE.ICE) {
-          const hasL = gx > 0 && this.getTile(stage, gx - 1, gy) === TILE.ICE;
-          const hasR = gx < GRID_W - 1 && this.getTile(stage, gx + 1, gy) === TILE.ICE;
+          const hasL = gx === 0 ? true : this.getTile(stage, gx - 1, gy) === TILE.ICE;
+          const hasR = gx === GRID_W - 1 ? true : this.getTile(stage, gx + 1, gy) === TILE.ICE;
           const hasD =
             gy === GRID_H - 1 ||
             this.getTile(stage, gx, gy + 1) !== TILE.EMPTY;
@@ -1687,44 +1770,56 @@ export class StageRenderer {
     endX: number,
     gy: number,
     s: number,
+    leftBleed: number,
+    rightBleed: number,
     pal: ThemeProfile,
   ): void {
+    const extendsLeft = startX === 0;
+    const extendsRight = endX === GRID_W - 1;
     const overhang = s * 0.08;
-    const x = startX * s - (startX === 0 ? 0 : overhang);
-    const right = (endX + 1) * s + (endX === GRID_W - 1 ? 0 : overhang);
+    const x = extendsLeft ? -leftBleed : startX * s - overhang;
+    const right = extendsRight ? GRID_W * s + rightBleed : (endX + 1) * s + overhang;
     const w = right - x;
     const y = gy * s - s * 0.02;
     const capH = s * 0.36;
     const rad = capH * 0.48;
+    const rL = extendsLeft ? 0 : rad;
+    const rR = extendsRight ? 0 : rad;
 
     ctx.save();
-    // Main bright-green overhanging cap
+    // Main bright-green / crisp-snow overhanging cap (seamless into side bleed at outer edges)
     ctx.fillStyle = pal.grassMain;
-    this.roundedRectPath(ctx, x, y, w, capH, rad, rad, rad, rad);
+    this.roundedRectPath(ctx, x, y, w, capH, rL, rR, rR, rL);
     ctx.fill();
 
     // Top bright highlight band
+    const hiX = extendsLeft ? x : x + rad * 0.45;
+    const hiRight = extendsRight ? right : right - rad * 0.45;
+    const hiW = Math.max(4, hiRight - hiX);
     ctx.fillStyle = pal.grassHi;
     this.roundedRectPath(
       ctx,
-      x + rad * 0.45,
+      hiX,
       y + capH * 0.14,
-      Math.max(4, w - rad * 0.9),
+      hiW,
       capH * 0.34,
-      rad * 0.4,
-      rad * 0.4,
-      rad * 0.4,
-      rad * 0.4,
+      rL * 0.4,
+      rR * 0.4,
+      rR * 0.4,
+      rL * 0.4,
     );
     ctx.fill();
 
-    // Crisp white specular pill glint on left side
+    // Crisp white specular pill glint inside the playable run
+    const glintX = extendsLeft ? startX * s + s * 0.16 : x + rad * 0.65;
+    const runPixelW = (endX - startX + 1) * s;
+    const glintW = Math.min(s * 0.52, runPixelW * 0.28);
     ctx.fillStyle = 'rgba(255, 255, 255, 0.58)';
     this.roundedRectPath(
       ctx,
-      x + rad * 0.65,
+      glintX,
       y + capH * 0.18,
-      Math.min(s * 0.52, w * 0.28),
+      glintW,
       capH * 0.2,
       capH * 0.1,
       capH * 0.1,
@@ -1733,11 +1828,11 @@ export class StageRenderer {
     );
     ctx.fill();
 
-    // Tinted dark-green outline
+    // Tinted dark-green / icy-blue outline
     ctx.strokeStyle = pal.grassRim;
     ctx.lineWidth = Math.max(2, s * 0.055);
     ctx.lineJoin = 'round';
-    this.roundedRectPath(ctx, x, y, w, capH, rad, rad, rad, rad);
+    this.roundedRectPath(ctx, x, y, w, capH, rL, rR, rR, rL);
     ctx.stroke();
     ctx.restore();
   }
@@ -3847,36 +3942,6 @@ export class StageRenderer {
       ctx.restore();
     }
 
-    // P2 trailing sporty headband ribbons behind the head (bold CVD-safe silhouette!)
-    if (isP2) {
-      const flutter = Math.sin(t * 11 + Math.abs(p.vx) * 1.4) * s * 0.045;
-      ctx.save();
-      ctx.strokeStyle = inkColor;
-      ctx.lineWidth = Math.max(1.7, s * 0.045);
-      ctx.lineJoin = 'round';
-      // Upper tangerine-coral ribbon tail
-      ctx.fillStyle = '#FF7A45';
-      ctx.beginPath();
-      ctx.moveTo(-s * 0.28, -s * 0.56);
-      ctx.quadraticCurveTo(-s * 0.44, -s * 0.64 + flutter, -s * 0.55, -s * 0.56 + flutter);
-      ctx.lineTo(-s * 0.48, -s * 0.49 + flutter);
-      ctx.quadraticCurveTo(-s * 0.39, -s * 0.54 + flutter * 0.5, -s * 0.28, -s * 0.5);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      // Lower cream ribbon tail
-      ctx.fillStyle = '#FFFBF2';
-      ctx.beginPath();
-      ctx.moveTo(-s * 0.27, -s * 0.51);
-      ctx.quadraticCurveTo(-s * 0.41, -s * 0.48 - flutter * 0.8, -s * 0.5, -s * 0.4 - flutter * 0.8);
-      ctx.lineTo(-s * 0.43, -s * 0.36 - flutter * 0.8);
-      ctx.quadraticCurveTo(-s * 0.35, -s * 0.43, -s * 0.26, -s * 0.46);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
-    }
-
     // Back leg + kicking webbed foot
     ctx.fillStyle = bodyColor;
     ctx.beginPath();
@@ -3936,33 +4001,6 @@ export class StageRenderer {
       }
       ctx.fill();
       ctx.stroke();
-    }
-
-    // P2 bold sporty head tuft between perched eyes (distinct silhouette in all CVD modes!)
-    if (isP2) {
-      ctx.save();
-      ctx.strokeStyle = inkColor;
-      ctx.lineWidth = Math.max(1.8, s * 0.048);
-      ctx.lineJoin = 'round';
-      // Rear coral-orange crest spike
-      ctx.fillStyle = '#FF7A45';
-      ctx.beginPath();
-      ctx.moveTo(-s * 0.05, -s * 0.68);
-      ctx.quadraticCurveTo(-s * 0.14, -s * 0.91, -s * 0.02, -s * 0.96);
-      ctx.quadraticCurveTo(s * 0.05, -s * 0.84, s * 0.06, -s * 0.69);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      // Front sunny-gold crest spike
-      ctx.fillStyle = '#FFD43B';
-      ctx.beginPath();
-      ctx.moveTo(-s * 0.01, -s * 0.69);
-      ctx.quadraticCurveTo(s * 0.05, -s * 0.93, s * 0.15, -s * 0.9);
-      ctx.quadraticCurveTo(s * 0.12, -s * 0.78, s * 0.11, -s * 0.68);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.restore();
     }
 
     // Perched glossy eyes on top of head
@@ -4038,58 +4076,14 @@ export class StageRenderer {
       }
     }
 
-    // Floating golden celebration sparkle above head during Victory Dance
+    // Floating golden celebration sparkle above head/hat during Victory Dance
     if (isWon) {
+      const hasHat = Boolean(pal?.isWinter) || isP2;
+      const sparkBaseY = hasHat ? -s * 1.14 : -s * 0.98;
       const sparkBob = Math.sin(t * 6.5 + p.id) * s * 0.06;
       const sparkR = s * (0.12 + 0.03 * Math.sin(t * 9 + p.id));
-      this.drawSparkle4(ctx, s * 0.03, -s * 0.98 + sparkBob, sparkR, '#FFD43B');
-      this.drawSparkle4(ctx, s * 0.24, -s * 0.88 - sparkBob * 0.6, sparkR * 0.55, '#FFFFFF');
-    }
-
-    // P2 crisp striped sporty headband + golden star buckle (bold CVD-safe identity!)
-    if (isP2) {
-      ctx.save();
-      const hbX = -s * 0.3;
-      const hbY = -s * 0.61;
-      const hbW = s * 0.58;
-      const hbH = s * 0.12;
-      const hbR = hbH * 0.45;
-
-      // Cream headband base
-      ctx.fillStyle = '#FFFBF2';
-      this.roundedRectPath(ctx, hbX, hbY, hbW, hbH, hbR, hbR, hbR, hbR);
-      ctx.fill();
-
-      // Diagonal tangerine-coral stripes bounded strictly inside the straight headband span (zero ctx.clip)
-      const stripeBotMin = hbX + hbR;
-      const stripeTopMax = hbX + hbW - hbR;
-      const stripeW = s * 0.06;
-      const skew = s * 0.05;
-      ctx.fillStyle = '#FF7A45';
-      ctx.beginPath();
-      for (let i = 0; i < 3; i++) {
-        const bx = stripeBotMin + i * s * 0.145;
-        const bx2 = Math.min(stripeTopMax, bx + stripeW);
-        const tx = Math.min(stripeTopMax, bx + skew);
-        const tx2 = Math.min(stripeTopMax, bx + stripeW + skew);
-        if (bx2 <= bx || tx2 <= tx) continue;
-        ctx.moveTo(bx, hbY + hbH);
-        ctx.lineTo(tx, hbY);
-        ctx.lineTo(tx2, hbY);
-        ctx.lineTo(bx2, hbY + hbH);
-        ctx.closePath();
-      }
-      ctx.fill();
-
-      // Crisp dark-teal headband outline
-      ctx.strokeStyle = inkColor;
-      ctx.lineWidth = Math.max(1.6, s * 0.042);
-      this.roundedRectPath(ctx, hbX, hbY, hbW, hbH, hbR, hbR, hbR, hbR);
-      ctx.stroke();
-
-      // Center golden star badge on headband
-      this.drawSparkle4(ctx, s * 0.02, hbY + hbH * 0.5, s * 0.095, '#FFD43B');
-      ctx.restore();
+      this.drawSparkle4(ctx, s * 0.03, sparkBaseY + sparkBob, sparkR, '#FFD43B');
+      this.drawSparkle4(ctx, s * 0.25, sparkBaseY + s * 0.1 - sparkBob * 0.6, sparkR * 0.55, '#FFFFFF');
     }
 
     // Rosy cheek blush
@@ -4114,73 +4108,84 @@ export class StageRenderer {
       ctx.stroke();
     }
 
-    // Cozy Winter Wear (Winter theme only — 100% original generic winter props)
+    // Clean Frog Hats (Winter knitted pom-pom beanies for P1 & P2; classic sporty cap for P2)
     if (pal?.isWinter) {
       ctx.save();
-      if (!isP2) {
-        // P1 Frog: Red knitted pom-pom beanie perched between/above eyes
-        const bob = Math.sin(t * 6 + Math.abs(p.vx) * 0.8) * s * 0.025;
-        ctx.fillStyle = '#E5443A';
-        ctx.strokeStyle = '#7A1D17';
-        ctx.lineWidth = Math.max(1.8, s * 0.048);
-        ctx.beginPath();
-        ctx.arc(s * 0.01, -s * 0.78, s * 0.23, Math.PI * 1.02, -Math.PI * 0.02);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
+      const bob = Math.sin(t * 6 + Math.abs(p.vx) * 0.8 + (isP2 ? 1.3 : 0)) * s * 0.025;
+      const hatFill = isP2 ? '#F5A623' : '#E5443A';
+      const hatStroke = isP2 ? '#8C520B' : '#7A1D17';
+      ctx.fillStyle = hatFill;
+      ctx.strokeStyle = hatStroke;
+      ctx.lineWidth = Math.max(1.8, s * 0.048);
+      ctx.beginPath();
+      ctx.arc(s * 0.01, -s * 0.78, s * 0.23, Math.PI * 1.02, -Math.PI * 0.02);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
 
-        // Cream knitted cuff band
-        ctx.fillStyle = '#FFF7E8';
-        ctx.strokeStyle = '#7A1D17';
-        this.roundedRectPath(ctx, -s * 0.23, -s * 0.84, s * 0.48, s * 0.11, s * 0.05, s * 0.05, s * 0.05, s * 0.05);
-        ctx.fill();
-        ctx.stroke();
+      // Cream knitted cuff band
+      ctx.fillStyle = '#FFF7E8';
+      ctx.strokeStyle = hatStroke;
+      this.roundedRectPath(
+        ctx,
+        -s * 0.23,
+        -s * 0.84,
+        s * 0.48,
+        s * 0.11,
+        s * 0.05,
+        s * 0.05,
+        s * 0.05,
+        s * 0.05,
+      );
+      ctx.fill();
+      ctx.stroke();
 
-        // Fluffy white pom-pom
-        ctx.fillStyle = '#FFFFFF';
-        ctx.strokeStyle = '#7A1D17';
-        ctx.beginPath();
-        ctx.arc(s * 0.01 + bob, -s * 1.03, s * 0.095, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      } else {
-        // P2 Frog: Cozy golden earmuffs + warm knitted neck scarf
-        // Earmuff top arch
-        ctx.strokeStyle = '#8C520B';
-        ctx.lineWidth = Math.max(2.2, s * 0.055);
-        ctx.beginPath();
-        ctx.arc(s * 0.01, -s * 0.66, s * 0.29, Math.PI * 1.08, Math.PI * 1.92);
-        ctx.stroke();
+      // Fluffy white pom-pom
+      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeStyle = hatStroke;
+      ctx.beginPath();
+      ctx.arc(s * 0.01 + bob, -s * 1.03, s * 0.095, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    } else if (isP2) {
+      // P2 Classic Hat: Clean sunny-coral toy cap with forward brim (CVD-safe distinct silhouette, zero face clutter!)
+      ctx.save();
+      const capStroke = '#7A2D14';
+      ctx.lineWidth = Math.max(1.8, s * 0.048);
+      ctx.lineJoin = 'round';
 
-        // Golden fluffy earmuff cups
-        for (const mx of [-s * 0.28, s * 0.3]) {
-          ctx.fillStyle = '#FFD43B';
-          ctx.strokeStyle = '#8C520B';
-          ctx.lineWidth = Math.max(1.6, s * 0.042);
-          ctx.beginPath();
-          ctx.ellipse(mx, -s * 0.64, s * 0.085, s * 0.115, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-        }
+      // Rounded cap crown dome
+      ctx.fillStyle = '#FF7A45';
+      ctx.strokeStyle = capStroke;
+      ctx.beginPath();
+      ctx.arc(s * 0.01, -s * 0.78, s * 0.22, Math.PI, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
 
-        // Warm golden-amber scarf wrapped around neck + fluttering tail
-        const scarfTail = Math.sin(t * 9 + Math.abs(p.vx)) * s * 0.04;
-        ctx.fillStyle = '#F5A623';
-        ctx.strokeStyle = '#8C520B';
-        ctx.lineWidth = Math.max(1.6, s * 0.042);
-        ctx.beginPath();
-        ctx.moveTo(-s * 0.24, -s * 0.34);
-        ctx.quadraticCurveTo(-s * 0.42, -s * 0.3 + scarfTail, -s * 0.48, -s * 0.18 + scarfTail);
-        ctx.lineTo(-s * 0.36, -s * 0.14 + scarfTail);
-        ctx.quadraticCurveTo(-s * 0.31, -s * 0.24, -s * 0.2, -s * 0.26);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
+      // Sunny-gold top button
+      ctx.fillStyle = '#FFD43B';
+      ctx.beginPath();
+      ctx.arc(s * 0.01, -s * 1.0, s * 0.048, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
-        this.roundedRectPath(ctx, -s * 0.28, -s * 0.37, s * 0.56, s * 0.11, s * 0.05, s * 0.05, s * 0.05, s * 0.05);
-        ctx.fill();
-        ctx.stroke();
-      }
+      // Crisp forward cap visor/brim
+      ctx.fillStyle = '#FFD43B';
+      this.roundedRectPath(
+        ctx,
+        -s * 0.22,
+        -s * 0.83,
+        s * 0.56,
+        s * 0.095,
+        s * 0.045,
+        s * 0.045,
+        s * 0.045,
+        s * 0.045,
+      );
+      ctx.fill();
+      ctx.stroke();
       ctx.restore();
     }
 

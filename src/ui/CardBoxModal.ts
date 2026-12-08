@@ -19,7 +19,7 @@ import {
   WINTER_STARTER_START_INDEX,
   getStarterPackStage,
 } from '../core/presets';
-import { RULE_TRIGGER, THEME, type Lang, type StageData } from '../core/types';
+import { RULE_TRIGGER, THEME, type IconId, type Lang, type StageData } from '../core/types';
 import { toySynth } from '../audio/synth';
 import { formatCardTitle, t } from '../i18n/strings';
 import {
@@ -27,6 +27,12 @@ import {
   type CardBoxStore,
   type SavedCard,
 } from '../storage/cardBox';
+import {
+  COLLECTION_LIMITS,
+  collectionStore,
+  type CollectionStore,
+  type SavedCollection,
+} from '../storage/collections';
 import {
   studioState,
   type StageSeal,
@@ -42,11 +48,15 @@ import {
 } from './pictograms';
 import type { StageRenderer } from './renderer';
 
-export type CardBoxTab = 'saved' | 'starters';
+export type CardBoxTab = 'saved' | 'starters' | 'stacks';
 export type StarterFilter = 'all' | 'classic' | 'winter';
 
 export interface CardBoxModalCallbacks {
   onLoadStage: (stage: StageData, starterIndex?: number) => void;
+  onPlayCollection?: (
+    stages: StageData[],
+    opts?: { id?: string | null; iconId?: IconId },
+  ) => void;
   onPrintDeck: (stages: StageData[]) => void;
   onPrintSingle: (stage: StageData) => void;
   onDeckChanged: () => void;
@@ -66,6 +76,7 @@ export class CardBoxModal {
   private readonly renderer: StageRenderer;
   private readonly callbacks: CardBoxModalCallbacks;
   private readonly studioState: StudioStateStore;
+  private readonly collections: CollectionStore;
 
   private readonly thumbCache = new Map<string, string>();
   private readonly starterQrCache = new Map<number, string>();
@@ -83,6 +94,7 @@ export class CardBoxModal {
   private starterSaveTimer: number | null = null;
 
   private undoEntry: { card: SavedCard; index: number } | null = null;
+  private undoStackEntry: { collection: SavedCollection; index: number } | null = null;
   private undoToastTimer: number | null = null;
   private statusToast: { kind: 'ok' | 'error'; text: string } | null = null;
   private statusToastTimer: number | null = null;
@@ -91,6 +103,8 @@ export class CardBoxModal {
   private selCountEl: HTMLSpanElement | null = null;
   private selectAllBtnEl: HTMLButtonElement | null = null;
   private printDeckBtnEl: HTMLButtonElement | null = null;
+  private playStackBtnEl: HTMLButtonElement | null = null;
+  private saveStackBtnEl: HTMLButtonElement | null = null;
   private savedCardRefs = new Map<string, CardSelectionRef>();
   private starterCardRefs = new Map<number, CardSelectionRef>();
 
@@ -101,11 +115,13 @@ export class CardBoxModal {
     renderer: StageRenderer,
     callbacks: CardBoxModalCallbacks,
     studioStateStore: StudioStateStore = studioState,
+    collections: CollectionStore = collectionStore,
   ) {
     this.store = store;
     this.renderer = renderer;
     this.callbacks = callbacks;
     this.studioState = studioStateStore;
+    this.collections = collections;
 
     this.onKeyDownBound = (e) => {
       if (e.key === 'Escape' && this.isOpen()) {
@@ -148,6 +164,7 @@ export class CardBoxModal {
     if (next) {
       this.clearUndoTimer();
       this.undoEntry = null;
+      this.undoStackEntry = null;
     }
     if (this.isOpen()) {
       this.renderModal();
@@ -160,10 +177,13 @@ export class CardBoxModal {
     this.clearUndoTimer();
     this.clearStatusToastTimer();
     this.undoEntry = null;
+    this.undoStackEntry = null;
     this.statusToast = null;
     this.selCountEl = null;
     this.selectAllBtnEl = null;
     this.printDeckBtnEl = null;
+    this.playStackBtnEl = null;
+    this.saveStackBtnEl = null;
     this.savedCardRefs.clear();
     this.starterCardRefs.clear();
     if (this.backdropEl) {
@@ -206,6 +226,7 @@ export class CardBoxModal {
   private showStatusToast(kind: 'ok' | 'error', text: string): void {
     this.clearUndoTimer();
     this.undoEntry = null;
+    this.undoStackEntry = null;
     this.clearStatusToastTimer();
     this.statusToast = { kind, text };
     this.statusToastTimer = window.setTimeout(() => {
@@ -289,7 +310,24 @@ export class CardBoxModal {
     return canvas;
   }
 
-  private patchCardCheckState(ref: CardSelectionRef, selected: boolean): void {
+  private getSelectionOrder(tab: 'saved' | 'starters', key: string | number): number {
+    if (tab === 'saved') {
+      let idx = 1;
+      for (const id of this.selectedSavedIds) {
+        if (id === key) return idx;
+        idx += 1;
+      }
+      return 0;
+    }
+    let idx = 1;
+    for (const id of this.selectedStarterIds) {
+      if (id === key) return idx;
+      idx += 1;
+    }
+    return 0;
+  }
+
+  private patchCardCheckState(ref: CardSelectionRef, selected: boolean, orderNum = 0): void {
     ref.item.classList.toggle('is-selected', selected);
     ref.item.classList.toggle('is-card-selected', selected);
     ref.selectBtn.classList.toggle('is-selected', selected);
@@ -297,7 +335,27 @@ export class CardBoxModal {
     ref.selectBtn.setAttribute('aria-pressed', String(selected));
     ref.checkBox.classList.toggle('is-selected', selected);
     ref.checkBox.classList.toggle('is-checked', selected);
-    ref.checkBox.innerHTML = selected ? getUiIconSvg('checkOk') : '';
+    if (!selected) {
+      ref.checkBox.innerHTML = '';
+    } else if (orderNum > 0) {
+      ref.checkBox.innerHTML = `<span class="cardbox-order-num">${orderNum}</span>`;
+    } else {
+      ref.checkBox.innerHTML = getUiIconSvg('checkOk');
+    }
+  }
+
+  private refreshSelectionOrderBadges(): void {
+    if (this.activeTab === 'saved') {
+      for (const [id, ref] of this.savedCardRefs) {
+        const order = this.getSelectionOrder('saved', id);
+        this.patchCardCheckState(ref, order > 0, order);
+      }
+    } else if (this.activeTab === 'starters') {
+      for (const [idx, ref] of this.starterCardRefs) {
+        const order = this.getSelectionOrder('starters', idx);
+        this.patchCardCheckState(ref, order > 0, order);
+      }
+    }
   }
 
   private patchDeckBarSelection(): void {
@@ -308,6 +366,7 @@ export class CardBoxModal {
       ? this.selectedSavedIds.size
       : visibleStarterIndices.filter((idx) => this.selectedStarterIds.has(idx)).length;
     const allSelected = totalItems > 0 && activeSelCount === totalItems;
+    const totalSelected = savedActive ? this.selectedSavedIds.size : this.selectedStarterIds.size;
 
     if (this.selCountEl) {
       this.selCountEl.textContent = `${activeSelCount} ${t(this.lang, 'selectedCount')}`;
@@ -318,8 +377,16 @@ export class CardBoxModal {
       this.selectAllBtnEl.setAttribute('aria-pressed', String(allSelected));
       this.selectAllBtnEl.innerHTML = `<span class="btn-icon">${getUiIconSvg('checkOk')}</span><span class="btn-label">${t(this.lang, allSelected ? 'clearSelection' : 'selectAllToggle')}</span>`;
     }
+    if (this.playStackBtnEl) {
+      this.playStackBtnEl.disabled = totalSelected < COLLECTION_LIMITS.MIN_CARDS;
+    }
+    if (this.saveStackBtnEl) {
+      this.saveStackBtnEl.disabled =
+        this.locked ||
+        totalSelected < COLLECTION_LIMITS.MIN_CARDS ||
+        this.collections.count() >= COLLECTION_LIMITS.MAX_COLLECTIONS;
+    }
     if (this.printDeckBtnEl) {
-      const totalSelected = savedActive ? this.selectedSavedIds.size : this.selectedStarterIds.size;
       this.printDeckBtnEl.disabled = totalSelected === 0;
     }
   }
@@ -333,8 +400,11 @@ export class CardBoxModal {
     this.selCountEl = null;
     this.selectAllBtnEl = null;
     this.printDeckBtnEl = null;
+    this.playStackBtnEl = null;
+    this.saveStackBtnEl = null;
 
     const cards = this.store.listCards();
+    const stacks = this.collections.listCollections();
     this.pruneSelection();
 
     const backdrop = document.createElement('div');
@@ -399,7 +469,26 @@ export class CardBoxModal {
       this.renderModal();
     });
 
-    tabs.append(savedTabBtn, startersTabBtn);
+    const stacksActive = this.activeTab === 'stacks';
+    const stacksTabBtn = document.createElement('button');
+    stacksTabBtn.type = 'button';
+    stacksTabBtn.className = `toy-btn cardbox-tab-btn ${stacksActive ? 'toy-btn-emerald is-tab-active' : 'toy-btn-cream'}`;
+    stacksTabBtn.dataset.testid = 'cardbox-tab-stacks';
+    stacksTabBtn.setAttribute('role', 'tab');
+    stacksTabBtn.setAttribute('aria-selected', String(stacksActive));
+    stacksTabBtn.innerHTML = `
+      <span class="btn-icon">${getUiIconSvg('play')}</span>
+      <span class="btn-label">${t(this.lang, 'stacksTab')}</span>
+      <span class="cardbox-tab-pill">${stacks.length}/${COLLECTION_LIMITS.MAX_COLLECTIONS}</span>
+    `;
+    stacksTabBtn.addEventListener('click', () => {
+      if (this.activeTab === 'stacks') return;
+      toySynth.play('cardFlip');
+      this.activeTab = 'stacks';
+      this.renderModal();
+    });
+
+    tabs.append(savedTabBtn, startersTabBtn, stacksTabBtn);
 
     if (savedActive) {
       const saveBtn = document.createElement('button');
@@ -466,15 +555,9 @@ export class CardBoxModal {
           currentCards.length > 0 && this.selectedSavedIds.size === currentCards.length;
         if (currentlyAll) {
           this.selectedSavedIds.clear();
-          for (const [id, ref] of this.savedCardRefs) {
-            this.patchCardCheckState(ref, this.selectedSavedIds.has(id));
-          }
         } else {
           for (const c of currentCards) {
             this.selectedSavedIds.add(c.id);
-          }
-          for (const [id, ref] of this.savedCardRefs) {
-            this.patchCardCheckState(ref, this.selectedSavedIds.has(id));
           }
         }
       } else {
@@ -491,10 +574,8 @@ export class CardBoxModal {
             this.selectedStarterIds.add(idx);
           }
         }
-        for (const [idx, ref] of this.starterCardRefs) {
-          this.patchCardCheckState(ref, this.selectedStarterIds.has(idx));
-        }
       }
+      this.refreshSelectionOrderBadges();
       this.patchDeckBarSelection();
     });
 
@@ -578,11 +659,37 @@ export class CardBoxModal {
       deckActions.append(importLabel);
     }
 
+    const totalSelectedCount = savedActive
+      ? this.selectedSavedIds.size
+      : this.selectedStarterIds.size;
+
+    const playStackBtn = document.createElement('button');
+    playStackBtn.type = 'button';
+    playStackBtn.className = 'toy-btn toy-btn-emerald cardbox-stack-play-btn';
+    playStackBtn.dataset.testid = 'card-box-play-stack-btn';
+    playStackBtn.disabled = totalSelectedCount < COLLECTION_LIMITS.MIN_CARDS;
+    playStackBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('play')}</span><span class="btn-label">${t(this.lang, 'playStack')}</span>`;
+    playStackBtn.addEventListener('click', () => this.handlePlaySelectedStack());
+    this.playStackBtnEl = playStackBtn;
+
+    const saveStackBtn = document.createElement('button');
+    saveStackBtn.type = 'button';
+    saveStackBtn.className = 'toy-btn toy-btn-amber cardbox-stack-save-btn';
+    saveStackBtn.dataset.testid = 'card-box-save-stack-btn';
+    saveStackBtn.hidden = this.locked;
+    saveStackBtn.disabled =
+      this.locked ||
+      totalSelectedCount < COLLECTION_LIMITS.MIN_CARDS ||
+      stacks.length >= COLLECTION_LIMITS.MAX_COLLECTIONS;
+    saveStackBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('save')}</span><span class="btn-label">${t(this.lang, 'saveStack')}</span>`;
+    saveStackBtn.addEventListener('click', () => this.handleSaveSelectedStack());
+    this.saveStackBtnEl = saveStackBtn;
+
     const printDeckBtn = document.createElement('button');
     printDeckBtn.type = 'button';
     printDeckBtn.className = 'toy-btn toy-btn-cobalt cardbox-print-btn';
     printDeckBtn.dataset.testid = 'card-box-print-selected-btn';
-    printDeckBtn.disabled = (savedActive ? this.selectedSavedIds.size : this.selectedStarterIds.size) === 0;
+    printDeckBtn.disabled = totalSelectedCount === 0;
     printDeckBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('print')}</span><span class="btn-label">${t(this.lang, 'printA4')}</span>`;
     printDeckBtn.addEventListener('click', () => {
       if (savedActive) {
@@ -593,7 +700,7 @@ export class CardBoxModal {
     });
     this.printDeckBtnEl = printDeckBtn;
 
-    deckActions.append(printDeckBtn);
+    deckActions.append(playStackBtn, saveStackBtn, printDeckBtn);
     deckBar.append(selGroup, deckActions);
 
     // --- RECESSED SCROLL BODY: Saved Cards OR 12-Level Starter Pack ---
@@ -651,6 +758,61 @@ export class CardBoxModal {
         }
         body.append(grid);
       }
+    } else if (stacksActive) {
+      if (stacks.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'cardbox-empty';
+        empty.dataset.testid = 'stacks-empty';
+
+        const emptyArt = document.createElement('div');
+        emptyArt.className = 'cardbox-empty-art';
+        emptyArt.innerHTML = `<span class="cardbox-empty-frog">${getUiIconSvg('pack')}</span><span class="cardbox-empty-card">${getUiIconSvg('play')}</span>`;
+
+        const emptyText = document.createElement('div');
+        emptyText.className = 'cardbox-empty-text';
+        emptyText.textContent = t(this.lang, 'stacksEmpty');
+
+        const emptyActions = document.createElement('div');
+        emptyActions.className = 'cardbox-empty-actions';
+
+        const goStartersBtn = document.createElement('button');
+        goStartersBtn.type = 'button';
+        goStartersBtn.className = 'toy-btn toy-btn-amber cardbox-empty-cta';
+        goStartersBtn.dataset.testid = 'stacks-empty-starters-btn';
+        goStartersBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('pack')}</span><span class="btn-label">${t(this.lang, 'starterPack')}</span>`;
+        goStartersBtn.addEventListener('click', () => {
+          toySynth.play('cardFlip');
+          this.activeTab = 'starters';
+          this.renderModal();
+        });
+        emptyActions.append(goStartersBtn);
+
+        if (cards.length >= COLLECTION_LIMITS.MIN_CARDS) {
+          const goSavedBtn = document.createElement('button');
+          goSavedBtn.type = 'button';
+          goSavedBtn.className = 'toy-btn toy-btn-cobalt cardbox-empty-cta';
+          goSavedBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('cardBox')}</span><span class="btn-label">${t(this.lang, 'cardBox')}</span>`;
+          goSavedBtn.addEventListener('click', () => {
+            toySynth.play('cardFlip');
+            this.activeTab = 'saved';
+            this.renderModal();
+          });
+          emptyActions.append(goSavedBtn);
+        }
+
+        empty.append(emptyArt, emptyText, emptyActions);
+        body.append(empty);
+      } else {
+        const grid = document.createElement('div');
+        grid.className = 'cardbox-stacks-grid';
+        grid.dataset.testid = 'stacks-grid';
+
+        for (const col of stacks) {
+          const stackEl = this.buildStackItem(col);
+          if (stackEl) grid.append(stackEl);
+        }
+        body.append(grid);
+      }
     } else {
       const grid = document.createElement('div');
       grid.className = 'cardbox-grid';
@@ -662,7 +824,11 @@ export class CardBoxModal {
       body.append(grid);
     }
 
-    modal.append(header, deckBar, body);
+    if (stacksActive) {
+      modal.append(header, body);
+    } else {
+      modal.append(header, deckBar, body);
+    }
 
     // --- DELETE-WITH-UNDO OR STATUS TOAST (pinned bottom inside modal) ---
     if (this.undoEntry && savedActive && !this.locked) {
@@ -680,6 +846,24 @@ export class CardBoxModal {
       undoBtn.dataset.testid = 'card-box-undo-btn';
       undoBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('undo')}</span><span class="btn-label">${t(this.lang, 'undo')}</span>`;
       undoBtn.addEventListener('click', () => this.handleRestoreDeleted());
+
+      toast.append(toastLabel, undoBtn);
+      modal.append(toast);
+    } else if (this.undoStackEntry && stacksActive && !this.locked) {
+      const toast = document.createElement('div');
+      toast.className = 'cardbox-undo-toast';
+      toast.dataset.testid = 'card-box-undo-toast';
+
+      const toastLabel = document.createElement('span');
+      toastLabel.className = 'cardbox-undo-text';
+      toastLabel.textContent = t(this.lang, 'stackRemoved');
+
+      const undoBtn = document.createElement('button');
+      undoBtn.type = 'button';
+      undoBtn.className = 'toy-btn toy-btn-cream cardbox-undo-btn';
+      undoBtn.dataset.testid = 'card-box-undo-btn';
+      undoBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('undo')}</span><span class="btn-label">${t(this.lang, 'undo')}</span>`;
+      undoBtn.addEventListener('click', () => this.handleRestoreDeletedStack());
 
       toast.append(toastLabel, undoBtn);
       modal.append(toast);
@@ -757,7 +941,10 @@ export class CardBoxModal {
 
     const checkBox = document.createElement('span');
     checkBox.className = `cardbox-check-box ${isSelected ? 'is-selected is-checked' : ''}`;
-    checkBox.innerHTML = isSelected ? getUiIconSvg('checkOk') : '';
+    const savedOrder = isSelected ? this.getSelectionOrder('saved', card.id) : 0;
+    checkBox.innerHTML = isSelected
+      ? `<span class="cardbox-order-num">${savedOrder}</span>`
+      : '';
     selectBtn.append(checkBox);
 
     const ref: CardSelectionRef = { item, selectBtn, checkBox };
@@ -765,15 +952,12 @@ export class CardBoxModal {
 
     selectBtn.addEventListener('click', () => {
       toySynth.play('uiPop');
-      let nextSelected: boolean;
       if (this.selectedSavedIds.has(card.id)) {
         this.selectedSavedIds.delete(card.id);
-        nextSelected = false;
       } else {
         this.selectedSavedIds.add(card.id);
-        nextSelected = true;
       }
-      this.patchCardCheckState(ref, nextSelected);
+      this.refreshSelectionOrderBadges();
       this.patchDeckBarSelection();
     });
     thumbWrap.append(selectBtn);
@@ -931,7 +1115,10 @@ export class CardBoxModal {
 
     const checkBox = document.createElement('span');
     checkBox.className = `cardbox-check-box ${isSelected ? 'is-selected is-checked' : ''}`;
-    checkBox.innerHTML = isSelected ? getUiIconSvg('checkOk') : '';
+    const starterOrder = isSelected ? this.getSelectionOrder('starters', index) : 0;
+    checkBox.innerHTML = isSelected
+      ? `<span class="cardbox-order-num">${starterOrder}</span>`
+      : '';
     selectBtn.append(checkBox);
 
     const ref: CardSelectionRef = { item, selectBtn, checkBox };
@@ -939,15 +1126,12 @@ export class CardBoxModal {
 
     selectBtn.addEventListener('click', () => {
       toySynth.play('uiPop');
-      let nextSelected: boolean;
       if (this.selectedStarterIds.has(index)) {
         this.selectedStarterIds.delete(index);
-        nextSelected = false;
       } else {
         this.selectedStarterIds.add(index);
-        nextSelected = true;
       }
-      this.patchCardCheckState(ref, nextSelected);
+      this.refreshSelectionOrderBadges();
       this.patchDeckBarSelection();
     });
     thumbWrap.append(selectBtn);
@@ -1201,6 +1385,217 @@ export class CardBoxModal {
 
     if (this.isOpen()) {
       this.renderModal();
+    }
+  }
+
+  private buildStackItem(col: SavedCollection): HTMLDivElement | null {
+    const resolved = this.collections.getCollection(col.id);
+    if (!resolved) return null;
+    const { stages } = resolved;
+
+    const card = document.createElement('div');
+    card.className = 'cardbox-stack-card';
+    card.dataset.testid = `stack-card-${col.id}`;
+
+    // Header: Tappable closed-enum Icon Emblem + Title + Count/Player badges
+    const topRow = document.createElement('div');
+    topRow.className = 'cardbox-stack-top';
+
+    const iconBg = CARD_ICON_BG[col.iconId] ?? CARD_ICON_BG[0];
+    const iconBtn = document.createElement('button');
+    iconBtn.type = 'button';
+    iconBtn.className = 'cardbox-stack-icon-btn';
+    iconBtn.dataset.testid = `stack-icon-${col.id}`;
+    iconBtn.style.background = iconBg;
+    iconBtn.disabled = this.locked;
+    iconBtn.title = t(this.lang, 'stackIconHint');
+    iconBtn.setAttribute('aria-label', t(this.lang, 'stackIconHint'));
+    iconBtn.innerHTML = getCardIconSvg(col.iconId);
+    iconBtn.addEventListener('click', () => {
+      if (this.locked) return;
+      toySynth.play('uiPop');
+      const nextIcon = ((col.iconId + 1) % 16) as IconId;
+      this.collections.updateCollectionIcon(col.id, nextIcon);
+      this.renderModal();
+    });
+
+    const meta = document.createElement('div');
+    meta.className = 'cardbox-stack-meta';
+
+    const titleEl = document.createElement('div');
+    titleEl.className = 'cardbox-stack-title';
+    titleEl.textContent = formatCardTitle(this.lang, col.iconId, col.iconId);
+
+    const subEl = document.createElement('div');
+    subEl.className = 'cardbox-stack-sub';
+
+    const countChip = document.createElement('span');
+    countChip.className = 'cardbox-stack-count';
+    countChip.textContent = `${stages.length} ${t(this.lang, 'stackMapsCount')}`;
+    subEl.append(countChip);
+
+    const has2P = stages.some((s) => s.twoPlayer);
+    const has1P = stages.some((s) => !s.twoPlayer);
+    if (has2P) {
+      const coopChip = document.createElement('span');
+      coopChip.className = 'cardbox-2p-chip is-inline';
+      coopChip.textContent = has1P ? '1P+2P' : t(this.lang, 'coop');
+      subEl.append(coopChip);
+    }
+
+    meta.append(titleEl, subEl);
+    topRow.append(iconBtn, meta);
+
+    // Ordered mini-thumbnail strip (up to 4 previews + "+N" badge)
+    const thumbs = document.createElement('div');
+    thumbs.className = 'cardbox-stack-thumbs';
+    const previewCount = Math.min(4, stages.length);
+    for (let i = 0; i < previewCount; i += 1) {
+      const st = stages[i]!;
+      const qr = col.cards[i] ?? null;
+      const mini = document.createElement('div');
+      mini.className = 'cardbox-stack-mini';
+      mini.append(this.createThumbElement(st, qr));
+      const num = document.createElement('span');
+      num.className = 'cardbox-stack-mini-num';
+      num.textContent = String(i + 1);
+      mini.append(num);
+      thumbs.append(mini);
+    }
+    if (stages.length > 4) {
+      const more = document.createElement('span');
+      more.className = 'cardbox-stack-more';
+      more.textContent = `+${stages.length - 4}`;
+      thumbs.append(more);
+    }
+
+    // Bottom Actions: Play Pack | Print A4 | Delete
+    const actions = document.createElement('div');
+    actions.className = 'cardbox-item-actions';
+
+    const playBtn = document.createElement('button');
+    playBtn.type = 'button';
+    playBtn.className = 'toy-btn toy-btn-emerald cardbox-load-btn';
+    playBtn.dataset.testid = `stack-play-${col.id}`;
+    playBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('play')}</span><span class="btn-label">${t(this.lang, 'playStack')}</span>`;
+    playBtn.addEventListener('click', () => {
+      toySynth.play('cardFlip');
+      this.close(true);
+      this.callbacks.onPlayCollection?.(stages, { id: col.id, iconId: col.iconId });
+    });
+
+    const printBtn = document.createElement('button');
+    printBtn.type = 'button';
+    printBtn.className = 'toy-btn toy-btn-cobalt cardbox-act-icon-btn cardbox-print-btn';
+    printBtn.dataset.testid = `stack-print-${col.id}`;
+    printBtn.title = t(this.lang, 'printA4');
+    printBtn.setAttribute('aria-label', t(this.lang, 'printA4'));
+    printBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('print')}</span>`;
+    printBtn.addEventListener('click', () => {
+      toySynth.play('uiPop');
+      this.close(true);
+      this.callbacks.onPrintDeck(stages);
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'toy-btn toy-btn-cream cardbox-act-icon-btn cardbox-del-btn';
+    delBtn.dataset.testid = `stack-del-${col.id}`;
+    delBtn.disabled = this.locked;
+    delBtn.hidden = this.locked;
+    delBtn.title = t(this.lang, 'deleteRule');
+    delBtn.setAttribute('aria-label', t(this.lang, 'deleteRule'));
+    delBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('trash')}</span>`;
+    delBtn.addEventListener('click', () => {
+      if (this.locked) return;
+      const res = this.collections.deleteCollection(col.id);
+      if (res.ok) {
+        toySynth.play('uiPop');
+        this.clearStatusToastTimer();
+        this.statusToast = null;
+        this.undoEntry = null;
+        this.undoStackEntry = { collection: res.value.deleted, index: res.value.index };
+        this.clearUndoTimer();
+        this.undoToastTimer = window.setTimeout(() => {
+          this.undoToastTimer = null;
+          this.undoStackEntry = null;
+          if (this.isOpen()) this.renderModal();
+        }, 6000);
+        this.renderModal();
+      } else {
+        toySynth.play('scanErr');
+      }
+    });
+
+    actions.append(playBtn, printBtn, delBtn);
+    card.append(topRow, thumbs, actions);
+    return card;
+  }
+
+  private resolveSelectedStagesInOrder(): StageData[] {
+    const stages: StageData[] = [];
+    if (this.activeTab === 'saved') {
+      for (const id of this.selectedSavedIds) {
+        if (stages.length >= COLLECTION_LIMITS.MAX_CARDS) break;
+        const resolved = this.store.getCard(id);
+        if (resolved) stages.push(resolved.stage);
+      }
+    } else if (this.activeTab === 'starters') {
+      for (const idx of this.selectedStarterIds) {
+        if (stages.length >= COLLECTION_LIMITS.MAX_CARDS) break;
+        if (idx >= 0 && idx < STARTER_PACK.length) {
+          stages.push(getStarterPackStage(idx));
+        }
+      }
+    }
+    return stages;
+  }
+
+  private handlePlaySelectedStack(): void {
+    const stages = this.resolveSelectedStagesInOrder();
+    if (stages.length < COLLECTION_LIMITS.MIN_CARDS) return;
+    toySynth.play('cardFlip');
+    const iconId = stages[0]?.iconId ?? 0;
+    this.close(true);
+    this.callbacks.onPlayCollection?.(stages, { id: null, iconId });
+  }
+
+  private handleSaveSelectedStack(): void {
+    if (this.locked) return;
+    const stages = this.resolveSelectedStagesInOrder();
+    if (stages.length < COLLECTION_LIMITS.MIN_CARDS) return;
+    const res = this.collections.saveCollection(stages);
+    if (res.ok) {
+      toySynth.play('scanOk');
+      if (!res.persisted) {
+        this.showStatusToast(
+          'error',
+          `${t(this.lang, 'stackSaved')} · ${t(this.lang, 'sessionOnlyWarn')}`,
+        );
+      } else {
+        this.showStatusToast('ok', t(this.lang, 'stackSaved'));
+      }
+      this.renderModal();
+    } else {
+      toySynth.play('scanErr');
+      if (res.code === 'COLLECTIONS_FULL') {
+        this.showStatusToast('error', t(this.lang, 'stackFullWarn'));
+        this.renderModal();
+      }
+    }
+  }
+
+  private handleRestoreDeletedStack(): void {
+    if (this.locked || !this.undoStackEntry) return;
+    const { collection, index } = this.undoStackEntry;
+    const res = this.collections.restoreCollection(collection, index);
+    if (res.ok) {
+      toySynth.play('uiPop');
+      this.clearUndoTimer();
+      this.undoStackEntry = null;
+      this.renderModal();
+    } else {
+      toySynth.play('scanErr');
     }
   }
 

@@ -343,6 +343,20 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'playLockHint',
   'autoRuleAdded',
   'crayonHandwriteHint',
+  'stacksTab',
+  'playStack',
+  'saveStack',
+  'stackSaved',
+  'stackFullWarn',
+  'stacksEmpty',
+  'stackMapsCount',
+  'stackComplete',
+  'exitStack',
+  'playStackAgain',
+  'stackPrev',
+  'stackNext',
+  'stackIconHint',
+  'stackRemoved',
 ];
 
 interface MockOscRecord {

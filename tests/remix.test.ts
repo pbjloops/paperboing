@@ -351,6 +351,51 @@ describe('Pure-Core Surprise Remix Generator (src/core/remix.ts)', () => {
     expect(coopIceBridgeHits).toBeGreaterThan(0);
   });
 
+  it('strictly separates 1P solo pools from 2P co-op pools (zero Buddy/Both-Frogs clutter in 1P; dedicated co-op layouts in 2P)', () => {
+    const base1P = getStarterStage(0);
+    const base2P = getStarterStage(2);
+
+    let saw2PPressureRelay = false;
+    let saw2PPortalLeap = false;
+
+    for (let i = 0; i < 60; i += 1) {
+      const seed = (i * 977 + 13) & 0xffff;
+
+      const r1 = remixStage(base1P, seed);
+      assertStageInvariants(r1);
+      expect(r1.twoPlayer).toBe(false);
+      // 1P remixes must never include 2P-only rules or 2P pressure-hold switches
+      expect(r1.rules.some((r) => r.trigger === RULE_TRIGGER.BUDDY)).toBe(false);
+      expect(r1.rules.some((r) => r.subject === 1)).toBe(false);
+      expect(r1.actors.some((a) => a.kind === ACTOR.SWITCH && (a.param & 1) === 1)).toBe(false);
+
+      const r2 = remixStage(base2P, seed);
+      assertStageInvariants(r2);
+      expect(r2.twoPlayer).toBe(true);
+      // 2P remixes must always include co-op Both-Frogs win rule & Buddy interaction
+      expect(
+        r2.rules.some(
+          (r) =>
+            r.enabled &&
+            r.subject === 1 &&
+            r.trigger === RULE_TRIGGER.CROWN &&
+            r.action === RULE_ACTION.CONFETTI_WIN,
+        ),
+      ).toBe(true);
+      expect(r2.rules.some((r) => r.enabled && r.trigger === RULE_TRIGGER.BUDDY)).toBe(true);
+
+      if (r2.actors.some((a) => a.kind === ACTOR.SWITCH && (a.param & 1) === 1)) {
+        saw2PPressureRelay = true;
+      }
+      if (r2.actors.some((a) => a.kind === ACTOR.PORTAL_A)) {
+        saw2PPortalLeap = true;
+      }
+    }
+
+    expect(saw2PPressureRelay).toBe(true);
+    expect(saw2PPortalLeap).toBe(true);
+  });
+
   it('passes 180-tick deterministic stepSim smoke test with 0 throws and 0 NaN across remixed stages', () => {
     const sampleSeeds = [0, 7, 23, 55, 108, 251, 509, 1021, 4093, 9999, 32767, 65535];
 

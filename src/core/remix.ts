@@ -273,8 +273,14 @@ function maybeAddPlayfulTwistRule(
   }
 }
 
-function winSubjectFor(twoPlayer: boolean, rng: RngCursor): RuleSubject {
-  return twoPlayer && rng.chance(0.5) ? RULE_SUBJECT.BOTH_FROGS : RULE_SUBJECT.FROG;
+function winSubjectFor(twoPlayer: boolean): RuleSubject {
+  return twoPlayer ? RULE_SUBJECT.BOTH_FROGS : RULE_SUBJECT.FROG;
+}
+
+function pushBuddyRuleIfCoop(rules: Rule[], twoPlayer: boolean): void {
+  if (twoPlayer) {
+    pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.BUDDY, RULE_ACTION.BOING);
+  }
 }
 
 interface ArchetypeOutput {
@@ -334,9 +340,9 @@ function buildSkyHop(twoPlayer: boolean, rng: RngCursor): ArchetypeOutput {
   addDecorOnGrass(tiles, actors, rng, [0, 1, endX0 + 1, 15], 2);
 
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SPRING, RULE_ACTION.BOING);
-  pushRuleUnique(rules, winSubjectFor(twoPlayer, rng), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.STAR, RULE_ACTION.SPARK_POP);
-  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.BUDDY, RULE_ACTION.BOING);
+  pushBuddyRuleIfCoop(rules, twoPlayer);
   if (hasChili) {
     pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.CHILI, RULE_ACTION.SPEED_BURST);
   }
@@ -402,7 +408,7 @@ function buildCrateBounce(twoPlayer: boolean, rng: RngCursor): ArchetypeOutput {
   if (hasSpikes) {
     pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SPIKE, RULE_ACTION.SHAKE_POP);
   }
-  pushRuleUnique(rules, winSubjectFor(twoPlayer, rng), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
   maybeAddPlayfulTwistRule(rules, actors, twoPlayer, rng);
 
   const titleId = rng.pick<TitleId>([5, 5, 1, 7]);
@@ -461,8 +467,8 @@ function buildStarPark(twoPlayer: boolean, rng: RngCursor): ArchetypeOutput {
 
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SPRING, RULE_ACTION.BOING);
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.STAR, RULE_ACTION.SPARK_POP);
-  pushRuleUnique(rules, winSubjectFor(twoPlayer, rng), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
-  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.BUDDY, RULE_ACTION.BOING);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushBuddyRuleIfCoop(rules, twoPlayer);
   if (hasChili) {
     pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.CHILI, RULE_ACTION.SPEED_BURST);
   }
@@ -519,8 +525,8 @@ function buildTwinLeap(twoPlayer: boolean, rng: RngCursor): ArchetypeOutput {
   addDecorOnGrass(tiles, actors, rng, [0, 14, 15], 2);
 
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.PORTAL, RULE_ACTION.TELEPORT);
-  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.BUDDY, RULE_ACTION.BOING);
-  pushRuleUnique(rules, winSubjectFor(twoPlayer, rng), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushBuddyRuleIfCoop(rules, twoPlayer);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SPRING, RULE_ACTION.BOING);
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.STAR, RULE_ACTION.SPARK_POP);
   if (hasChili) {
@@ -576,8 +582,8 @@ function buildElevatorHop(twoPlayer: boolean, rng: RngCursor): ArchetypeOutput {
 
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SPRING, RULE_ACTION.BOING);
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.STAR, RULE_ACTION.SPARK_POP);
-  pushRuleUnique(rules, winSubjectFor(twoPlayer, rng), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
-  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.BUDDY, RULE_ACTION.BOING);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushBuddyRuleIfCoop(rules, twoPlayer);
   if (hasChili) {
     pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.CHILI, RULE_ACTION.SPEED_BURST);
   }
@@ -626,8 +632,8 @@ function buildBounceTower(twoPlayer: boolean, rng: RngCursor): ArchetypeOutput {
 
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SPRING, RULE_ACTION.BOING);
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.STAR, RULE_ACTION.SPARK_POP);
-  pushRuleUnique(rules, winSubjectFor(twoPlayer, rng), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
-  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.BUDDY, RULE_ACTION.BOING);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushBuddyRuleIfCoop(rules, twoPlayer);
   if (hasCrates) {
     pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.CRATE, RULE_ACTION.CRUMBLE_DROP);
   }
@@ -670,8 +676,8 @@ function buildSwitchVaultRemix(twoPlayer: boolean, rng: RngCursor): ArchetypeOut
 
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SWITCH, RULE_ACTION.FLIP_SWITCH);
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.STAR, RULE_ACTION.SPARK_POP);
-  pushRuleUnique(rules, winSubjectFor(twoPlayer, rng), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
-  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.BUDDY, RULE_ACTION.BOING);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushBuddyRuleIfCoop(rules, twoPlayer);
   if (hasSpring) {
     pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SPRING, RULE_ACTION.BOING);
   }
@@ -712,8 +718,8 @@ function buildCritterBounceRemix(twoPlayer: boolean, rng: RngCursor): ArchetypeO
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SPRING, RULE_ACTION.BOING);
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.CRITTER, RULE_ACTION.BOING);
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.STAR, RULE_ACTION.SPARK_POP);
-  pushRuleUnique(rules, winSubjectFor(twoPlayer, rng), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
-  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.BUDDY, RULE_ACTION.BOING);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushBuddyRuleIfCoop(rules, twoPlayer);
   maybeAddPlayfulTwistRule(rules, actors, twoPlayer, rng);
 
   const iconId = rng.pick<IconId>([9, 5, 15]);
@@ -747,8 +753,8 @@ function buildStarHuntRemix(twoPlayer: boolean, rng: RngCursor): ArchetypeOutput
 
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.STAR, RULE_ACTION.SPARK_POP);
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.ALL_STARS, RULE_ACTION.FLIP_SWITCH);
-  pushRuleUnique(rules, winSubjectFor(twoPlayer, rng), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
-  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.BUDDY, RULE_ACTION.BOING);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushBuddyRuleIfCoop(rules, twoPlayer);
   if (hasSpring) {
     pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SPRING, RULE_ACTION.BOING);
   }
@@ -793,8 +799,8 @@ function buildFrostSlideRemix(twoPlayer: boolean, rng: RngCursor): ArchetypeOutp
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.CHILI, RULE_ACTION.SPEED_BURST);
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SPRING, RULE_ACTION.BOING);
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.STAR, RULE_ACTION.SPARK_POP);
-  pushRuleUnique(rules, winSubjectFor(twoPlayer, rng), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
-  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.BUDDY, RULE_ACTION.BOING);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushBuddyRuleIfCoop(rules, twoPlayer);
   if (tiles.includes(TILE.CRATE)) {
     pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.CRATE, RULE_ACTION.CRUMBLE_DROP);
   } else if (rng.chance(0.4)) {
@@ -817,7 +823,7 @@ function buildGlacierBridgeRemix(twoPlayer: boolean, rng: RngCursor): ArchetypeO
   fillRect(tiles, 3, 9, 6, 9, TILE.DIRT);
   fillGrassIsland(tiles, 13, 15, 6);
 
-  const usePressureHold = twoPlayer && rng.chance(0.65);
+  const usePressureHold = twoPlayer;
   pushActorUnique(actors, ACTOR.FROG1, 1, 7);
   pushActorUnique(actors, ACTOR.FROG2, 2, 7);
 
@@ -845,11 +851,56 @@ function buildGlacierBridgeRemix(twoPlayer: boolean, rng: RngCursor): ArchetypeO
 
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SWITCH, RULE_ACTION.FLIP_SWITCH);
   pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.STAR, RULE_ACTION.SPARK_POP);
-  pushRuleUnique(rules, winSubjectFor(twoPlayer, rng), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
-  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.BUDDY, RULE_ACTION.BOING);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushBuddyRuleIfCoop(rules, twoPlayer);
 
   const iconId = rng.pick<IconId>([14, 15, 10, 8]);
   const titleId = rng.pick<TitleId>([14, 15, 10, 11]);
+  return { titleId, iconId, tiles, actors, rules };
+}
+
+/** Archetype 11 (2P Co-Op v2): Buddy Bridge Relay — pressure-hold canyon drawbridges built specifically for 2 players. */
+function buildBuddyBridgeRemix(twoPlayer: boolean, rng: RngCursor): ArchetypeOutput {
+  const tiles = new Uint8Array(TILE_COUNT);
+  const actors: ActorSpawn[] = [];
+  const rules: Rule[] = [];
+
+  const rightY = rng.pick([7, 8]);
+  fillGrassIsland(tiles, 0, 4, 8);
+  fillGrassIsland(tiles, 11, 15, rightY);
+
+  const hasSkyDeck = rng.chance(0.55);
+  if (hasSkyDeck) {
+    fillRect(tiles, 6, 4, 9, 4, TILE.BRIDGE);
+  }
+
+  pushActorUnique(actors, ACTOR.FROG1, 1, 7);
+  pushActorUnique(actors, ACTOR.FROG2, 2, 7);
+  pushActorUnique(actors, ACTOR.SWITCH, 3, 7, 1);
+  pushActorUnique(actors, ACTOR.GATE, 5, 8, 12);
+  pushActorUnique(actors, ACTOR.GATE, 8, rightY, 12);
+  pushActorUnique(actors, ACTOR.SWITCH, 12, rightY - 1, 1);
+  const hasSpring = rng.chance(0.55) && pushActorUnique(actors, ACTOR.SPRING, 4, 7, 0);
+  pushActorUnique(actors, ACTOR.STAR, 6, 6);
+  pushActorUnique(actors, ACTOR.STAR, 9, rightY - 2);
+  if (hasSkyDeck) {
+    pushActorUnique(actors, ACTOR.STAR, rng.pick([7, 8]), 3);
+  }
+  pushActorUnique(actors, ACTOR.CROWN, 14, rightY - 1, 0);
+
+  addDecorOnGrass(tiles, actors, rng, [0, 11, 15], 2);
+
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SWITCH, RULE_ACTION.FLIP_SWITCH);
+  pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.STAR, RULE_ACTION.SPARK_POP);
+  pushRuleUnique(rules, winSubjectFor(twoPlayer), RULE_TRIGGER.CROWN, RULE_ACTION.CONFETTI_WIN);
+  pushBuddyRuleIfCoop(rules, twoPlayer);
+  if (hasSpring) {
+    pushRuleUnique(rules, RULE_SUBJECT.FROG, RULE_TRIGGER.SPRING, RULE_ACTION.BOING);
+  }
+  maybeAddPlayfulTwistRule(rules, actors, twoPlayer, rng);
+
+  const iconId = rng.pick<IconId>([11, 6, 10]);
+  const titleId = rng.pick<TitleId>([11, 6, 2, 10]);
   return { titleId, iconId, tiles, actors, rules };
 }
 
@@ -980,8 +1031,13 @@ export function remixStage(base: StageData, seed: number): StageData {
 
   const rng = createRngCursor(mixedSeed);
   const themeId = pickTheme(baseThemeId, rng);
+  // Dedicated player-count pools: 1P gets strictly solo-tuned layouts; 2P gets co-op-focused layouts
+  const soloPool = [0, 1, 2, 4, 5, 6, 7, 8, 9, 10] as const;
+  const coopPool = [3, 11, 10, 6, 8, 2, 5, 9] as const;
   const archetypeIndex =
-    themeId === THEME.WINTER && rng.chance(0.65) ? rng.pick([9, 10]) : rng.int(0, 10);
+    themeId === THEME.WINTER && rng.chance(0.65)
+      ? rng.pick(twoPlayer ? ([10, 9] as const) : ([9, 10] as const))
+      : rng.pick(twoPlayer ? coopPool : soloPool);
 
   let built: ArchetypeOutput;
   switch (archetypeIndex) {
@@ -1015,8 +1071,11 @@ export function remixStage(base: StageData, seed: number): StageData {
     case 9:
       built = buildFrostSlideRemix(twoPlayer, rng);
       break;
-    default:
+    case 10:
       built = buildGlacierBridgeRemix(twoPlayer, rng);
+      break;
+    default:
+      built = buildBuddyBridgeRemix(twoPlayer, rng);
       break;
   }
 

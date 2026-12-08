@@ -1,0 +1,514 @@
+/**
+ * Offline Map Collection ("Card Stack") Storage for PaperBoing.
+ *
+ * Privacy & DSGVO invariants:
+ * - ZERO PII, ZERO free-text fields, ZERO UUIDs, ZERO wall-clock timestamps.
+ * - Persists ONLY ordered validated `PB1:` QR payload strings, a closed-enum
+ *   `iconId` (0..15), and local monotonic `seq`.
+ * - Resilient to corrupt/tampered localStorage JSON, Safari Private Mode
+ *   (graceful in-memory fallback with `persisted: false`), and
+ *   `QuotaExceededError` (atomic in-memory rollback).
+ */
+
+import { decodeStage, encodeStage } from '../core/codec';
+import {
+  ICON_IDS,
+  type IconId,
+  type StageData,
+} from '../core/types';
+import type { StorageLike } from './cardBox';
+
+export const COLLECTION_LIMITS = {
+  STORAGE_KEY: 'paperboing_collections_v1',
+  SCHEMA_VERSION: 1,
+  MAX_COLLECTIONS: 8,
+  MIN_CARDS: 2,
+  MAX_CARDS: 9,
+} as const;
+
+export interface SavedCollection {
+  readonly id: string; // opaque local key e.g. 'col-1'
+  readonly iconId: IconId; // closed enum 0..15
+  readonly cards: readonly string[]; // ordered validated PB1:... strings (2..9)
+  readonly seq: number; // local monotonic order (newest first)
+}
+
+export type CollectionErrorCode =
+  | 'TOO_FEW_CARDS'
+  | 'INVALID_CARDS'
+  | 'COLLECTIONS_FULL'
+  | 'NOT_FOUND'
+  | 'QUOTA_EXCEEDED';
+
+export type CollectionResult<T> =
+  | { ok: true; value: T; persisted: boolean }
+  | { ok: false; code: CollectionErrorCode };
+
+export interface CollectionStore {
+  listCollections(): SavedCollection[];
+  getCollection(id: string): { collection: SavedCollection; stages: StageData[] } | null;
+  saveCollection(
+    items: readonly (StageData | string)[],
+    iconId?: IconId,
+  ): CollectionResult<SavedCollection>;
+  updateCollectionIcon(id: string, iconId: IconId): CollectionResult<SavedCollection>;
+  deleteCollection(id: string): CollectionResult<{ deleted: SavedCollection; index: number }>;
+  restoreCollection(
+    collection: SavedCollection,
+    index?: number,
+  ): CollectionResult<SavedCollection>;
+  count(): number;
+}
+
+interface PersistedCollectionsV1 {
+  version: typeof COLLECTION_LIMITS.SCHEMA_VERSION;
+  nextSeq: number;
+  collections: SavedCollection[];
+}
+
+const VALID_COLLECTION_ID_RE = /^col-[1-9]\d*$/;
+
+function isValidIconId(value: unknown): value is IconId {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    (ICON_IDS as readonly number[]).includes(value)
+  );
+}
+
+function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') {
+    return false;
+  }
+  const e = err as { name?: unknown; code?: unknown };
+  if (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.name === 'QUOTA_EXCEEDED_ERR'
+  ) {
+    return true;
+  }
+  return e.code === 22 || e.code === 1014;
+}
+
+function resolveDefaultStorage(): StorageLike | null {
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      window.localStorage &&
+      typeof window.localStorage.getItem === 'function' &&
+      typeof window.localStorage.setItem === 'function' &&
+      typeof window.localStorage.removeItem === 'function'
+    ) {
+      return window.localStorage;
+    }
+  } catch {
+    // Blocked storage (e.g. Safari Private Mode)
+  }
+  return null;
+}
+
+function cloneCollection(col: SavedCollection): SavedCollection {
+  return {
+    id: col.id,
+    iconId: col.iconId,
+    cards: col.cards.slice(),
+    seq: col.seq,
+  };
+}
+
+function normalizeItemsToCards(
+  items: readonly (StageData | string)[],
+): { cards: string[]; firstIconId: IconId } | null {
+  const cards: string[] = [];
+  const seen = new Set<string>();
+  let firstIconId: IconId = 0;
+
+  for (let i = 0; i < items.length; i += 1) {
+    if (cards.length >= COLLECTION_LIMITS.MAX_CARDS) {
+      break;
+    }
+    const item = items[i];
+    if (!item) continue;
+
+    let qrText: string;
+    let stage: StageData;
+
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      const decoded = decodeStage(trimmed);
+      if (!decoded.ok) continue;
+      qrText = trimmed;
+      stage = decoded.stage;
+    } else {
+      const encoded = encodeStage(item);
+      if (!encoded.ok) continue;
+      const decoded = decodeStage(encoded.qrText);
+      if (!decoded.ok) continue;
+      qrText = encoded.qrText;
+      stage = decoded.stage;
+    }
+
+    if (seen.has(qrText)) continue;
+    seen.add(qrText);
+    if (cards.length === 0) {
+      firstIconId = stage.iconId;
+    }
+    cards.push(qrText);
+  }
+
+  if (cards.length < COLLECTION_LIMITS.MIN_CARDS) {
+    return null;
+  }
+  return { cards, firstIconId };
+}
+
+function cardsEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * Creates a validated, offline-first CollectionStore backed by `storage`
+ * (or session-only memory when `storage` is null or unavailable).
+ */
+export function createCollectionStore(storage?: StorageLike | null): CollectionStore {
+  let activeStorage: StorageLike | null =
+    storage === null ? null : storage === undefined ? resolveDefaultStorage() : storage;
+
+  let collections: SavedCollection[] = [];
+  let nextSeq = 1;
+
+  if (activeStorage !== null) {
+    let rawJson: string | null = null;
+    try {
+      rawJson = activeStorage.getItem(COLLECTION_LIMITS.STORAGE_KEY);
+    } catch {
+      activeStorage = null;
+      rawJson = null;
+    }
+
+    if (typeof rawJson === 'string' && rawJson.length > 0) {
+      try {
+        const parsed: unknown = JSON.parse(rawJson);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const obj = parsed as {
+            version?: unknown;
+            nextSeq?: unknown;
+            collections?: unknown;
+          };
+          if (
+            obj.version === COLLECTION_LIMITS.SCHEMA_VERSION &&
+            Array.isArray(obj.collections)
+          ) {
+            const seenIds = new Set<string>();
+            const loaded: SavedCollection[] = [];
+            let maxSeq = 0;
+
+            for (let i = 0; i < obj.collections.length; i += 1) {
+              if (loaded.length >= COLLECTION_LIMITS.MAX_COLLECTIONS) {
+                break;
+              }
+              const entry = obj.collections[i];
+              if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+                continue;
+              }
+              const rec = entry as {
+                id?: unknown;
+                iconId?: unknown;
+                cards?: unknown;
+                seq?: unknown;
+              };
+              if (!Array.isArray(rec.cards)) {
+                continue;
+              }
+              const rawStrings = rec.cards.filter((c): c is string => typeof c === 'string');
+              const normalized = normalizeItemsToCards(rawStrings);
+              if (!normalized) {
+                continue;
+              }
+
+              const seq =
+                typeof rec.seq === 'number' && Number.isInteger(rec.seq) && rec.seq >= 1
+                  ? rec.seq
+                  : maxSeq + 1;
+              if (seq > maxSeq) {
+                maxSeq = seq;
+              }
+
+              let id =
+                typeof rec.id === 'string' &&
+                VALID_COLLECTION_ID_RE.test(rec.id) &&
+                !seenIds.has(rec.id)
+                  ? rec.id
+                  : `col-${seq}`;
+              while (seenIds.has(id)) {
+                maxSeq += 1;
+                id = `col-${maxSeq}`;
+              }
+              seenIds.add(id);
+
+              const iconId: IconId = isValidIconId(rec.iconId)
+                ? rec.iconId
+                : normalized.firstIconId;
+
+              loaded.push({
+                id,
+                iconId,
+                cards: normalized.cards,
+                seq,
+              });
+            }
+
+            collections = loaded;
+            const storedNextSeq =
+              typeof obj.nextSeq === 'number' &&
+              Number.isInteger(obj.nextSeq) &&
+              obj.nextSeq >= 1
+                ? obj.nextSeq
+                : 1;
+            nextSeq = Math.max(storedNextSeq, maxSeq + 1, 1);
+          }
+        }
+      } catch {
+        collections = [];
+        nextSeq = 1;
+      }
+    }
+  }
+
+  function hasId(id: string): boolean {
+    for (let i = 0; i < collections.length; i += 1) {
+      if (collections[i]?.id === id) return true;
+    }
+    return false;
+  }
+
+  function allocateSeqAndId(): { seq: number; id: string } {
+    let seq = nextSeq;
+    let id = `col-${seq}`;
+    while (hasId(id)) {
+      seq += 1;
+      id = `col-${seq}`;
+    }
+    nextSeq = seq + 1;
+    return { seq, id };
+  }
+
+  function commitMutation<T>(mutate: () => T): CollectionResult<T> {
+    const prevCollections = collections.slice();
+    const prevNextSeq = nextSeq;
+
+    const value = mutate();
+
+    if (activeStorage === null) {
+      return { ok: true, value, persisted: false };
+    }
+
+    const payload: PersistedCollectionsV1 = {
+      version: COLLECTION_LIMITS.SCHEMA_VERSION,
+      nextSeq,
+      collections,
+    };
+
+    try {
+      activeStorage.setItem(COLLECTION_LIMITS.STORAGE_KEY, JSON.stringify(payload));
+      return { ok: true, value, persisted: true };
+    } catch (err) {
+      if (isQuotaExceededError(err)) {
+        collections = prevCollections;
+        nextSeq = prevNextSeq;
+        return { ok: false, code: 'QUOTA_EXCEEDED' };
+      }
+      activeStorage = null;
+      return { ok: true, value, persisted: false };
+    }
+  }
+
+  function listCollections(): SavedCollection[] {
+    return collections.map((c) => cloneCollection(c));
+  }
+
+  function getCollection(id: string): { collection: SavedCollection; stages: StageData[] } | null {
+    if (typeof id !== 'string' || id.length === 0) return null;
+    for (let i = 0; i < collections.length; i += 1) {
+      const col = collections[i];
+      if (!col || col.id !== id) continue;
+      const stages: StageData[] = [];
+      for (const qrText of col.cards) {
+        const dec = decodeStage(qrText);
+        if (dec.ok) {
+          stages.push(dec.stage);
+        }
+      }
+      if (stages.length < COLLECTION_LIMITS.MIN_CARDS) {
+        return null;
+      }
+      return { collection: cloneCollection(col), stages };
+    }
+    return null;
+  }
+
+  function saveCollection(
+    items: readonly (StageData | string)[],
+    iconId?: IconId,
+  ): CollectionResult<SavedCollection> {
+    if (!Array.isArray(items) || items.length < COLLECTION_LIMITS.MIN_CARDS) {
+      return { ok: false, code: 'TOO_FEW_CARDS' };
+    }
+    const normalized = normalizeItemsToCards(items);
+    if (!normalized) {
+      return { ok: false, code: 'INVALID_CARDS' };
+    }
+
+    // Deduplicate exact same ordered stack
+    for (let i = 0; i < collections.length; i += 1) {
+      const existing = collections[i];
+      if (existing && cardsEqual(existing.cards, normalized.cards)) {
+        return {
+          ok: true,
+          value: cloneCollection(existing),
+          persisted: activeStorage !== null,
+        };
+      }
+    }
+
+    if (collections.length >= COLLECTION_LIMITS.MAX_COLLECTIONS) {
+      return { ok: false, code: 'COLLECTIONS_FULL' };
+    }
+
+    const finalIconId: IconId = isValidIconId(iconId) ? iconId : normalized.firstIconId;
+
+    return commitMutation(() => {
+      const { seq, id } = allocateSeqAndId();
+      const saved: SavedCollection = {
+        id,
+        iconId: finalIconId,
+        cards: normalized.cards,
+        seq,
+      };
+      collections.unshift(saved);
+      return cloneCollection(saved);
+    });
+  }
+
+  function updateCollectionIcon(id: string, iconId: IconId): CollectionResult<SavedCollection> {
+    if (!isValidIconId(iconId)) {
+      return { ok: false, code: 'INVALID_CARDS' };
+    }
+    const idx = collections.findIndex((c) => c.id === id);
+    if (idx === -1) {
+      return { ok: false, code: 'NOT_FOUND' };
+    }
+    const existing = collections[idx]!;
+    return commitMutation(() => {
+      const updated: SavedCollection = {
+        ...existing,
+        iconId,
+        cards: existing.cards.slice(),
+      };
+      collections[idx] = updated;
+      return cloneCollection(updated);
+    });
+  }
+
+  function deleteCollection(
+    id: string,
+  ): CollectionResult<{ deleted: SavedCollection; index: number }> {
+    const idx = collections.findIndex((c) => c.id === id);
+    if (idx === -1) {
+      return { ok: false, code: 'NOT_FOUND' };
+    }
+    return commitMutation(() => {
+      const [removed] = collections.splice(idx, 1);
+      return { deleted: cloneCollection(removed!), index: idx };
+    });
+  }
+
+  function restoreCollection(
+    collection: SavedCollection,
+    index?: number,
+  ): CollectionResult<SavedCollection> {
+    if (!collection || typeof collection !== 'object' || !Array.isArray(collection.cards)) {
+      return { ok: false, code: 'INVALID_CARDS' };
+    }
+    const normalized = normalizeItemsToCards(collection.cards);
+    if (!normalized) {
+      return { ok: false, code: 'INVALID_CARDS' };
+    }
+    for (let i = 0; i < collections.length; i += 1) {
+      const existing = collections[i];
+      if (existing && cardsEqual(existing.cards, normalized.cards)) {
+        return {
+          ok: true,
+          value: cloneCollection(existing),
+          persisted: activeStorage !== null,
+        };
+      }
+    }
+    if (collections.length >= COLLECTION_LIMITS.MAX_COLLECTIONS) {
+      return { ok: false, code: 'COLLECTIONS_FULL' };
+    }
+
+    const iconId: IconId = isValidIconId(collection.iconId)
+      ? collection.iconId
+      : normalized.firstIconId;
+
+    return commitMutation(() => {
+      const canPreserveId =
+        typeof collection.id === 'string' &&
+        VALID_COLLECTION_ID_RE.test(collection.id) &&
+        !hasId(collection.id);
+      const canPreserveSeq =
+        typeof collection.seq === 'number' &&
+        Number.isInteger(collection.seq) &&
+        collection.seq >= 1;
+
+      let id: string;
+      let seq: number;
+      if (canPreserveId && canPreserveSeq) {
+        id = collection.id;
+        seq = collection.seq;
+        if (seq >= nextSeq) {
+          nextSeq = seq + 1;
+        }
+      } else {
+        const allocated = allocateSeqAndId();
+        id = allocated.id;
+        seq = allocated.seq;
+      }
+
+      const restored: SavedCollection = {
+        id,
+        iconId,
+        cards: normalized.cards,
+        seq,
+      };
+      const insertAt =
+        typeof index === 'number' && Number.isFinite(index)
+          ? Math.max(0, Math.min(collections.length, Math.trunc(index)))
+          : 0;
+      collections.splice(insertAt, 0, restored);
+      return cloneCollection(restored);
+    });
+  }
+
+  function count(): number {
+    return collections.length;
+  }
+
+  return {
+    listCollections,
+    getCollection,
+    saveCollection,
+    updateCollectionIcon,
+    deleteCollection,
+    restoreCollection,
+    count,
+  };
+}
+
+export const collectionStore: CollectionStore = createCollectionStore();

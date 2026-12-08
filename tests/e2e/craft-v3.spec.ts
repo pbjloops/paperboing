@@ -771,4 +771,175 @@ test.describe('PaperBoing v3.0 ("Craft & Glide") E2E Suite', () => {
       await context.close();
     }
   });
+
+  test('7. Strict 1P/2P Random Flow, Saved Map Collections & Top-Left Collection Tray', async ({
+    page,
+  }) => {
+    const guard = attachCleanSessionGuard(page);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 6);
+
+    // 1. Strict 1P random map flow: clicking Surprise Remix while 1P stays 1P with zero Buddy/Both-Frogs rules
+    for (let i = 0; i < 4; i += 1) {
+      await page.getByTestId('remix-btn').click();
+      await waitFrames(page, 3);
+      const info = await page.evaluate(() => {
+        const api = (
+          window as Window & {
+            __PAPERBOING__?: {
+              getStage: () => {
+                twoPlayer: boolean;
+                rules: Array<{ subject: number; trigger: number }>;
+              };
+            };
+          }
+        ).__PAPERBOING__;
+        const st = api?.getStage();
+        return {
+          twoPlayer: st?.twoPlayer ?? null,
+          hasBuddyRule: st?.rules.some((r) => r.trigger === 7) ?? false,
+          hasBothRule: st?.rules.some((r) => r.subject === 1) ?? false,
+        };
+      });
+      expect(info.twoPlayer).toBe(false);
+      expect(info.hasBuddyRule).toBe(false);
+      expect(info.hasBothRule).toBe(false);
+    }
+
+    // 2. Strict 2P random map flow: toggle 2P ON -> clicking Surprise Remix stays 2P with Both-Frogs + Buddy rules
+    await page.getByTestId('coop-btn').click();
+    await waitFrames(page, 3);
+    for (let i = 0; i < 4; i += 1) {
+      await page.getByTestId('remix-btn').click();
+      await waitFrames(page, 3);
+      const info = await page.evaluate(() => {
+        const api = (
+          window as Window & {
+            __PAPERBOING__?: {
+              getStage: () => {
+                twoPlayer: boolean;
+                rules: Array<{ subject: number; trigger: number }>;
+              };
+            };
+          }
+        ).__PAPERBOING__;
+        const st = api?.getStage();
+        return {
+          twoPlayer: st?.twoPlayer ?? null,
+          hasBuddyRule: st?.rules.some((r) => r.trigger === 7) ?? false,
+          hasBothRule: st?.rules.some((r) => r.subject === 1) ?? false,
+        };
+      });
+      expect(info.twoPlayer).toBe(true);
+      expect(info.hasBuddyRule).toBe(true);
+      expect(info.hasBothRule).toBe(true);
+    }
+
+    // Load Winter 2P (Sled Buddies, starter pack #15) to screenshot seamless edge bleed + clean P2 winter hat
+    await page.getByTestId('card-box-btn').click();
+    await expect(page.getByTestId('card-box-modal')).toBeVisible();
+    await page.getByTestId('cardbox-tab-starters').click();
+    await page.getByTestId('starter-pack-play-15').click();
+    await expect(page.getByTestId('card-box-modal')).toBeHidden();
+    await waitFrames(page, 8);
+    await page.screenshot({
+      path: path.join(V3_SCREENSHOT_DIR, 'v3-desktop-1280x720-winter-2p-edges-hats.png'),
+      fullPage: false,
+    });
+
+    // 3. Build & Save a 2-map Collection from Starter Pack (Frost Slide #12 + Spring Crown #0)
+    await page.getByTestId('card-box-btn').click();
+    await expect(page.getByTestId('card-box-modal')).toBeVisible();
+    await page.getByTestId('cardbox-tab-starters').click();
+
+    await expect(page.getByTestId('card-box-play-stack-btn')).toBeDisabled();
+    await expect(page.getByTestId('card-box-save-stack-btn')).toBeDisabled();
+
+    await page.getByTestId('starter-pack-select-12').click();
+    await expect(page.getByTestId('starter-pack-select-12')).toContainText('1');
+    await page.getByTestId('starter-pack-select-0').click();
+    await expect(page.getByTestId('starter-pack-select-0')).toContainText('2');
+
+    await expect(page.getByTestId('card-box-play-stack-btn')).toBeEnabled();
+    await expect(page.getByTestId('card-box-save-stack-btn')).toBeEnabled();
+
+    await page.getByTestId('card-box-save-stack-btn').click();
+    await expect(page.getByTestId('cardbox-tab-stacks')).toContainText('1/8');
+
+    // Switch to Packs tab, verify saved collection appears, cycle its icon, and reload to verify persistence
+    await page.getByTestId('cardbox-tab-stacks').click();
+    await expect(page.getByTestId('stacks-grid')).toBeVisible();
+    const stackCard = page.locator('[data-testid^="stack-card-"]').first();
+    await expect(stackCard).toBeVisible();
+    await stackCard.locator('[data-testid^="stack-icon-"]').click();
+
+    await page.reload();
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 6);
+
+    // Reopen Card Box -> Packs tab -> Play Pack!
+    await page.getByTestId('card-box-btn').click();
+    await expect(page.getByTestId('card-box-modal')).toBeVisible();
+    await page.getByTestId('cardbox-tab-stacks').click();
+    await page.locator('[data-testid^="stack-play-"]').first().click();
+    await expect(page.getByTestId('card-box-modal')).toBeHidden();
+    await waitFrames(page, 6);
+
+    // 4. Verify top-left starter tray is replaced by the Collection Tray!
+    await expect(page.getByTestId('collection-tray')).toBeVisible();
+    await expect(page.getByTestId('starter-0')).toHaveCount(0);
+    await expect(page.getByTestId('remix-btn')).toHaveCount(0);
+    await expect(page.getByTestId('collection-level-0')).toHaveClass(/is-col-active/);
+    await expect(page.getByTestId('collection-level-1')).toBeVisible();
+
+    await page.screenshot({
+      path: path.join(V3_SCREENSHOT_DIR, 'v3-desktop-1280x720-collection-tray.png'),
+      fullPage: false,
+    });
+
+    // Check zero overflow at 1024x768 with Collection Tray active
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await waitFrames(page, 6);
+    const topBarOverflow = await page.evaluate(() => {
+      const tb = document.querySelector('[data-testid="top-bar"]');
+      return tb ? tb.scrollWidth - tb.clientWidth : 999;
+    });
+    expect(topBarOverflow).toBeLessThanOrEqual(0);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await waitFrames(page, 4);
+
+    // 5. Beat Level 1 (Frost Slide) -> verify beaten badge & Next (2/2) advances to Level 2 (Spring Crown)
+    await page.getByTestId('stage-canvas').click({ position: { x: 40, y: 40 } });
+    await page.keyboard.down('ArrowRight');
+    try {
+      await expect
+        .poll(
+          async () => page.getByTestId('win-overlay').isVisible().catch(() => false),
+          { timeout: 6500, intervals: [100] },
+        )
+        .toBe(true);
+    } finally {
+      await page.keyboard.up('ArrowRight');
+    }
+
+    await expect(page.getByTestId('collection-level-0')).toHaveClass(/is-col-beaten/);
+    await expect(page.getByTestId('win-collection-badge')).toContainText('1 / 2');
+    await expect(page.getByTestId('win-next-btn')).toContainText('2/2');
+
+    // Advance to Level 2
+    await page.getByTestId('win-next-btn').click();
+    await waitFrames(page, 6);
+    await expect(page.getByTestId('collection-level-1')).toHaveClass(/is-col-active/);
+
+    // Exit Pack -> restores normal [1] [2] [3] [Dice] starter tray
+    await page.getByTestId('collection-exit-btn').click();
+    await waitFrames(page, 4);
+    await expect(page.getByTestId('collection-tray')).toHaveCount(0);
+    await expect(page.getByTestId('starter-0')).toBeVisible();
+    await expect(page.getByTestId('remix-btn')).toBeVisible();
+
+    guard.assertClean();
+  });
 });
