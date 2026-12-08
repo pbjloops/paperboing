@@ -998,7 +998,7 @@ export class CardBoxModal {
     const isSelected = savedOrder > 0;
 
     const item = document.createElement('div');
-    item.className = `cardbox-item ${isSelected ? 'is-selected is-card-selected' : ''}`;
+    item.className = `cardbox-item cardbox-item-saved ${isSelected ? 'is-selected is-card-selected' : ''}`;
     item.dataset.testid = `card-box-item-${card.id}`;
 
     // Thumbnail stage window + translucent rounded-square checkbox + badges + seals

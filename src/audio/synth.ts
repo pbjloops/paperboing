@@ -98,6 +98,9 @@ export interface AudioContextLike {
   readonly sampleRate?: number;
   readonly destination: AudioNodeLike;
   resume?: () => Promise<void> | void;
+  close?: () => Promise<void> | void;
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
   createOscillator(): OscillatorNodeLike;
   createGain(): GainNodeLike;
   createBiquadFilter?: () => BiquadFilterNodeLike;
@@ -169,11 +172,21 @@ function writePersistedMute(muted: boolean): void {
 }
 
 export class ToySynth {
+  private readonly ownsContext: boolean;
   private ctx: AudioContextLike | null = null;
   private masterGain: GainNodeLike | null = null;
   private filterBuses: SharedFilterBuses | null = null;
   private filterBusesFailed = false;
   private noiseBuffer: AudioBufferLike | null = null;
+  private stateChangeHandler: (() => void) | null = null;
+  private primed = false;
+  private resumeFailed = false;
+  private lastResumeAttemptMs = 0;
+  private sessionInterrupted = false;
+  private clockFrozen = false;
+  private lastClockTime: number | null = null;
+  private lastClockCheckMs = 0;
+  private lastSoundScheduledMs = 0;
   private muted: boolean;
   private themeId: ThemeId = THEME.MEADOW;
   private stepParity = 0;
@@ -182,9 +195,64 @@ export class ToySynth {
   private lastEventTimeMs: Partial<Record<ToySfxId, number>> = {};
 
   constructor(audioContext?: AudioContextLike) {
+    this.ownsContext = !audioContext;
     this.muted = readPersistedMute();
     if (audioContext) {
       this.attachContext(audioContext);
+    }
+  }
+
+  private detachContext(closeOld: boolean): void {
+    const oldCtx = this.ctx;
+    const oldHandler = this.stateChangeHandler;
+    this.ctx = null;
+    this.stateChangeHandler = null;
+    this.primed = false;
+    this.resumeFailed = false;
+    this.lastResumeAttemptMs = 0;
+    this.sessionInterrupted = false;
+    this.clockFrozen = false;
+    this.lastClockTime = null;
+    this.lastClockCheckMs = 0;
+    this.lastSoundScheduledMs = 0;
+    this.noiseBuffer = null;
+
+    if (this.filterBuses) {
+      safeDisconnect(this.filterBuses.lowpassWarm);
+      safeDisconnect(this.filterBuses.lowpassMid);
+      safeDisconnect(this.filterBuses.lowpassBright);
+      safeDisconnect(this.filterBuses.bandpassWarm);
+      safeDisconnect(this.filterBuses.bandpassCrisp);
+      this.filterBuses = null;
+    }
+    this.filterBusesFailed = false;
+
+    safeDisconnect(this.masterGain);
+    this.masterGain = null;
+
+    if (oldCtx) {
+      if (oldHandler && typeof oldCtx.removeEventListener === 'function') {
+        try {
+          oldCtx.removeEventListener('statechange', oldHandler);
+        } catch {
+          // Ignore listener cleanup errors.
+        }
+      }
+      if (
+        closeOld &&
+        this.ownsContext &&
+        typeof oldCtx.close === 'function' &&
+        oldCtx.state !== 'closed'
+      ) {
+        try {
+          const res = oldCtx.close();
+          if (res && typeof (res as Promise<void>).catch === 'function') {
+            (res as Promise<void>).catch(() => {});
+          }
+        } catch {
+          // Ignore close errors on already-disposed contexts.
+        }
+      }
     }
   }
 
@@ -193,6 +261,37 @@ export class ToySynth {
     this.noiseBuffer = null;
     this.filterBuses = null;
     this.filterBusesFailed = false;
+    this.primed = false;
+    this.resumeFailed = false;
+    this.lastResumeAttemptMs = 0;
+    this.sessionInterrupted = ctx.state === 'interrupted';
+    this.clockFrozen = false;
+    this.lastClockTime = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+    this.lastClockCheckMs = Date.now();
+    this.lastSoundScheduledMs = 0;
+
+    if (typeof ctx.addEventListener === 'function') {
+      const onStateChange = (): void => {
+        if (this.ctx !== ctx) return;
+        const st = ctx.state;
+        if (st === 'interrupted' || st === 'closed') {
+          this.sessionInterrupted = true;
+          this.primed = false;
+        } else if (st === 'running') {
+          this.resumeFailed = false;
+          this.clockFrozen = false;
+          this.lastClockTime = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+          this.lastClockCheckMs = Date.now();
+        }
+      };
+      this.stateChangeHandler = onStateChange;
+      try {
+        ctx.addEventListener('statechange', onStateChange);
+      } catch {
+        this.stateChangeHandler = null;
+      }
+    }
+
     try {
       const master = ctx.createGain();
       master.gain.setValueAtTime(0.72, ctx.currentTime);
@@ -200,6 +299,64 @@ export class ToySynth {
       this.masterGain = master;
     } catch {
       this.masterGain = null;
+    }
+  }
+
+  private sampleClockHealth(ctx: AudioContextLike): void {
+    if (!this.ownsContext) return;
+    if (ctx.state === 'closed') {
+      this.clockFrozen = true;
+      return;
+    }
+    if (ctx.state !== 'running') return;
+    const now = Date.now();
+    const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+    if (this.lastClockTime === null) {
+      this.lastClockTime = t;
+      this.lastClockCheckMs = now;
+      return;
+    }
+    if (t > this.lastClockTime + 0.0005) {
+      this.lastClockTime = t;
+      this.lastClockCheckMs = now;
+      this.clockFrozen = false;
+      this.sessionInterrupted = false;
+      return;
+    }
+    if (
+      now - this.lastClockCheckMs >= 650 &&
+      (this.sessionInterrupted || this.lastSoundScheduledMs >= this.lastClockCheckMs)
+    ) {
+      this.clockFrozen = true;
+    }
+  }
+
+  private isContextUnusable(ctx: AudioContextLike): boolean {
+    return ctx.state === 'closed' || this.resumeFailed || this.clockFrozen;
+  }
+
+  private primeContext(ctx: AudioContextLike): void {
+    if (!this.ownsContext || this.primed) return;
+    if (typeof ctx.createBuffer !== 'function' || typeof ctx.createBufferSource !== 'function') {
+      this.primed = true;
+      return;
+    }
+    try {
+      const sampleRate = ctx.sampleRate ?? 22050;
+      const buf = ctx.createBuffer(1, 1, sampleRate);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.onended = () => {
+        src.onended = null;
+        safeDisconnect(src);
+      };
+      src.connect(ctx.destination);
+      src.start(0);
+      if (ctx.state === 'running') {
+        this.primed = true;
+      }
+    } catch {
+      // Ignore warm-up kick errors on restricted audio hardware.
     }
   }
 
@@ -247,7 +404,11 @@ export class ToySynth {
 
   private ensureContext(): AudioContextLike | null {
     if (this.ctx) {
-      return this.ctx;
+      if (this.ownsContext && this.ctx.state === 'closed') {
+        this.detachContext(false);
+      } else {
+        return this.ctx;
+      }
     }
     const Ctor = getGlobalAudioContextCtor();
     if (!Ctor) {
@@ -266,20 +427,48 @@ export class ToySynth {
     return this.masterGain ?? ctx.destination;
   }
 
-  private maybeResume(ctx: AudioContextLike): void {
+  private maybeResume(ctx: AudioContextLike): Promise<void> | null {
     if (
       (ctx.state === 'suspended' || ctx.state === 'interrupted') &&
       typeof ctx.resume === 'function'
     ) {
+      if (this.lastResumeAttemptMs === 0) {
+        this.lastResumeAttemptMs = Date.now();
+      }
       try {
         const res = ctx.resume();
-        if (res && typeof (res as Promise<void>).catch === 'function') {
-          (res as Promise<void>).catch(() => {});
+        if (res && typeof (res as Promise<void>).then === 'function') {
+          return (res as Promise<void>).then(
+            () => {
+              if (this.ctx !== ctx) return;
+              if ((ctx.state as string | undefined) === 'running') {
+                this.resumeFailed = false;
+                this.lastResumeAttemptMs = 0;
+                this.clockFrozen = false;
+                this.sessionInterrupted = false;
+                this.primed = true;
+                this.lastClockTime = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+                this.lastClockCheckMs = Date.now();
+              }
+            },
+            () => {
+              if (this.ctx === ctx) {
+                this.resumeFailed = true;
+              }
+            },
+          );
+        }
+        if ((ctx.state as string | undefined) === 'running') {
+          this.resumeFailed = false;
+          this.lastResumeAttemptMs = 0;
+          this.clockFrozen = false;
+          this.sessionInterrupted = false;
         }
       } catch {
-        // Ignore resume errors before user gesture.
+        this.resumeFailed = true;
       }
     }
+    return null;
   }
 
   public isAudioLocked(): boolean {
@@ -287,13 +476,67 @@ export class ToySynth {
     if (!this.ctx) {
       return getGlobalAudioContextCtor() !== null;
     }
-    return this.ctx.state === 'suspended' || this.ctx.state === 'interrupted';
+    this.sampleClockHealth(this.ctx);
+    return (
+      this.ctx.state === 'suspended' ||
+      this.ctx.state === 'interrupted' ||
+      this.ctx.state === 'closed' ||
+      this.clockFrozen ||
+      this.resumeFailed
+    );
   }
 
-  unlock(): void {
+  public needsGestureRecovery(): boolean {
+    if (this.muted) return false;
+    if (!this.ctx) {
+      return getGlobalAudioContextCtor() !== null;
+    }
+    this.sampleClockHealth(this.ctx);
+    return (
+      this.ctx.state !== 'running' ||
+      !this.primed ||
+      this.sessionInterrupted ||
+      this.clockFrozen ||
+      this.resumeFailed
+    );
+  }
+
+  public markSessionInterrupted(): void {
+    if (!this.ctx) return;
+    this.sessionInterrupted = true;
+    this.primed = false;
+    this.lastClockTime = Number.isFinite(this.ctx.currentTime) ? this.ctx.currentTime : 0;
+    this.lastClockCheckMs = Date.now();
+  }
+
+  public handlePageReturn(): void {
+    if (!this.ctx) return;
+    this.markSessionInterrupted();
+    if (!this.muted) {
+      this.maybeResume(this.ctx);
+    }
+  }
+
+  unlock(forceRecreate = false): void {
+    if (this.ownsContext && this.ctx) {
+      this.sampleClockHealth(this.ctx);
+      const resumeHung =
+        (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted') &&
+        this.lastResumeAttemptMs > 0 &&
+        Date.now() - this.lastResumeAttemptMs >= 450;
+      if (
+        forceRecreate ||
+        resumeHung ||
+        this.isContextUnusable(this.ctx) ||
+        (this.sessionInterrupted && this.ctx.state !== 'running')
+      ) {
+        this.detachContext(true);
+      }
+    }
     const ctx = this.ensureContext();
     if (!ctx) return;
     this.maybeResume(ctx);
+    this.primeContext(ctx);
   }
 
   isMuted(): boolean {
@@ -306,7 +549,13 @@ export class ToySynth {
   }
 
   toggleMute(): boolean {
-    this.setMuted(!this.muted);
+    const nextMuted = !this.muted;
+    this.setMuted(nextMuted);
+    if (!nextMuted) {
+      // Unmuting inside a user gesture acts as a self-healing audio reset for
+      // wedged iOS/Safari audio sessions (tab switch, screen lock, camera scan, audio route change).
+      this.unlock(this.ownsContext && this.ctx !== null);
+    }
     return this.muted;
   }
 
@@ -320,9 +569,27 @@ export class ToySynth {
 
   play(sound: ToySfxId, pitch?: number): void {
     if (this.muted) return;
+    if (this.ownsContext && this.ctx) {
+      this.sampleClockHealth(this.ctx);
+      if (this.isContextUnusable(this.ctx)) {
+        this.detachContext(true);
+      }
+    }
     const ctx = this.ensureContext();
     if (!ctx) return;
-    this.maybeResume(ctx);
+    const resumePromise = this.maybeResume(ctx);
+    this.primeContext(ctx);
+    if (this.ownsContext && (ctx.state === 'suspended' || ctx.state === 'interrupted')) {
+      if (resumePromise) {
+        void resumePromise.then(() => {
+          if (this.muted || this.ctx !== ctx || ctx.state !== 'running') return;
+          this.lastSoundScheduledMs = Date.now();
+          this.scheduleSound(ctx, sound, ctx.currentTime, pitch);
+        });
+      }
+      return;
+    }
+    this.lastSoundScheduledMs = Date.now();
     const startTime = ctx.currentTime;
     this.scheduleSound(ctx, sound, startTime, pitch);
   }
@@ -339,9 +606,23 @@ export class ToySynth {
     }
     if (sfxEvents.length === 0) return;
 
+    // Never construct a new AudioContext inside rAF outside a real user gesture.
+    if (this.ownsContext && !this.ctx) return;
+
     const ctx = this.ensureContext();
     if (!ctx) return;
-    this.maybeResume(ctx);
+    this.sampleClockHealth(ctx);
+    if (this.ownsContext) {
+      if (ctx.state === 'suspended' || ctx.state === 'interrupted') {
+        this.maybeResume(ctx);
+        return;
+      }
+      if (ctx.state === 'closed' || this.clockFrozen) {
+        return;
+      }
+    } else {
+      this.maybeResume(ctx);
+    }
 
     // Prioritize high-impact toy feedback so simultaneous sparks/steps never clip.
     sfxEvents.sort((a, b) => SFX_PRIORITY[b.sound] - SFX_PRIORITY[a.sound]);
@@ -379,6 +660,7 @@ export class ToySynth {
       this.scheduleSound(ctx, item.sound, ctx.currentTime + staggerSec, item.pitch);
       seenInBatch.set(item.sound, batchCount + 1);
       this.lastEventTimeMs[item.sound] = nowMs;
+      this.lastSoundScheduledMs = nowMs;
       playedCount++;
     }
   }

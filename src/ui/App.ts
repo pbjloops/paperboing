@@ -1168,6 +1168,7 @@ export class PaperBoingApp {
 
   private renderTopBar(): void {
     this.topBarEl.innerHTML = '';
+    this.boardEl.classList.toggle('is-collection-active', this.activeCollection !== null);
 
     if (this.phonePocket) {
       this.renderPocketTopBar();
@@ -1583,22 +1584,25 @@ export class PaperBoingApp {
       leftGroup.append(brand, menuBtn, resetBtn);
     }
 
-    // Right: Surprise Remix (portrait top bar; also inside Pocket Menu), Card Box, QR Scan/Card
+    // Right: Surprise Remix (portrait top bar when not in a pack; also inside Pocket Menu), Card Box, QR Scan/Card
     const rightGroup = document.createElement('div');
     rightGroup.className = 'top-group top-right pocket-top-right';
 
-    const remixBtn = document.createElement('button');
-    remixBtn.type = 'button';
-    remixBtn.className = 'toy-btn toy-btn-amber remix-btn pocket-portrait-only';
-    remixBtn.dataset.testid = 'remix-btn';
-    remixBtn.title = t(this.lang, 'remix');
-    remixBtn.setAttribute('aria-label', t(this.lang, 'remix'));
-    remixBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('dice')}</span>`;
-    remixBtn.addEventListener('click', () => {
-      this.closePocketMenu();
-      this.closePocketRules();
-      this.handleSurpriseRemix();
-    });
+    if (!this.activeCollection) {
+      const remixBtn = document.createElement('button');
+      remixBtn.type = 'button';
+      remixBtn.className = 'toy-btn toy-btn-amber remix-btn pocket-portrait-only';
+      remixBtn.dataset.testid = 'remix-btn';
+      remixBtn.title = t(this.lang, 'remix');
+      remixBtn.setAttribute('aria-label', t(this.lang, 'remix'));
+      remixBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('dice')}</span>`;
+      remixBtn.addEventListener('click', () => {
+        this.closePocketMenu();
+        this.closePocketRules();
+        this.handleSurpriseRemix();
+      });
+      rightGroup.append(remixBtn);
+    }
 
     const cardBoxBtn = document.createElement('button');
     cardBoxBtn.type = 'button';
@@ -1640,7 +1644,7 @@ export class PaperBoingApp {
       this.syncControlsState();
     });
 
-    rightGroup.append(remixBtn, cardBoxBtn, qrBtn);
+    rightGroup.append(cardBoxBtn, qrBtn);
     this.topBarEl.append(leftGroup, rightGroup);
   }
 
@@ -3111,7 +3115,12 @@ export class PaperBoingApp {
       this.touchControls.isDockVisible() ||
       this.touchControls.isEnabled() ||
       this.lastGamepadAnyActive;
-    const show = this.stage.twoPlayer && this.mode === 'play' && !this.isAnyModalOpen() && !hideKeyboardHud;
+    const show =
+      this.stage.twoPlayer &&
+      this.mode === 'play' &&
+      !this.isAnyModalOpen() &&
+      !hideKeyboardHud &&
+      this.sim.status !== 'won';
     this.coopHudEl.classList.toggle('is-hidden', !show);
     this.p1PillEl.innerHTML = `<span class="coop-dot coop-dot-p1"></span><span>${t(this.lang, 'p1Controls')}</span>`;
     this.p2PillEl.innerHTML = `<span class="coop-dot coop-dot-p2"></span><span>${t(this.lang, 'p2Controls')}</span>`;
@@ -3752,6 +3761,7 @@ export class PaperBoingApp {
   private renderNoticeToast(): void {
     this.noticeToastEl.classList.toggle('is-hidden', !this.noticeText);
     this.noticeToastEl.textContent = this.noticeText;
+    this.renderRuleHint();
   }
 
   private showPlayUndoToast(): void {
@@ -3784,7 +3794,10 @@ export class PaperBoingApp {
       this.sim.status !== 'won';
     this.playUndoToastEl.classList.toggle('is-hidden', !show);
     this.playUndoToastEl.innerHTML = '';
-    if (!show) return;
+    if (!show) {
+      this.renderRuleHint();
+      return;
+    }
 
     const text = document.createElement('span');
     text.textContent = t(this.lang, 'stageChanged');
@@ -3811,12 +3824,16 @@ export class PaperBoingApp {
     });
 
     this.playUndoToastEl.append(text, undoBtn, closeBtn);
+    this.renderRuleHint();
   }
 
   private renderSwUpdateToast(): void {
     this.swUpdateToastEl.classList.toggle('is-hidden', !this.swUpdateReady);
     this.swUpdateToastEl.innerHTML = '';
-    if (!this.swUpdateReady) return;
+    if (!this.swUpdateReady) {
+      this.renderRuleHint();
+      return;
+    }
 
     const text = document.createElement('span');
     text.className = 'sw-update-text';
@@ -3872,6 +3889,7 @@ export class PaperBoingApp {
     });
 
     this.swUpdateToastEl.append(text, reloadBtn, closeBtn);
+    this.renderRuleHint();
   }
 
   private dismissRuleHint(): void {
@@ -3884,6 +3902,10 @@ export class PaperBoingApp {
   private renderRuleHint(): void {
     const pickerOpen = document.querySelector('[data-testid="rule-picker"]') !== null;
     const dockShowing = this.boardEl.classList.contains('is-touch-dock');
+    const bottomToastVisible =
+      !this.noticeToastEl.classList.contains('is-hidden') ||
+      !this.playUndoToastEl.classList.contains('is-hidden') ||
+      !this.swUpdateToastEl.classList.contains('is-hidden');
     const show =
       !this.phonePocket &&
       !this.ruleHintDismissed &&
@@ -3891,7 +3913,8 @@ export class PaperBoingApp {
       this.mode === 'play' &&
       !this.isAnyModalOpen() &&
       !pickerOpen &&
-      !dockShowing;
+      !dockShowing &&
+      !bottomToastVisible;
     this.ruleHintEl.classList.toggle('is-hidden', !show);
     if (!show) return;
     this.ruleHintEl.innerHTML = `
@@ -4883,6 +4906,7 @@ export class PaperBoingApp {
         this.wasWon = true;
         this.recordWinSeals();
         this.renderWinOverlay();
+        this.renderCoopHud();
         this.renderStarHudPill();
         this.renderDesktopKeyHint();
         this.renderScanSaveToast();
@@ -4890,6 +4914,7 @@ export class PaperBoingApp {
       } else if (this.sim.status !== 'won' && this.wasWon) {
         this.wasWon = false;
         this.renderWinOverlay();
+        this.renderCoopHud();
         this.renderStarHudPill();
         this.renderDesktopKeyHint();
         this.renderScanSaveToast();

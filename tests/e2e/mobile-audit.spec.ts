@@ -482,4 +482,242 @@ test.describe('Cross-Browser Mobile & Studio Visual Bug Hunt Audit', () => {
       await context.close();
     }
   });
+
+  test('4. UI Polish Regression Guard: Packs Play Button, Saved Card Truncation, Active Pack Top Bar (iPad/Tablet/Phone Portrait & Landscape DE), Theme Popover', async ({
+    browser,
+  }, testInfo) => {
+    const project = testInfo.project.name;
+
+    // --- Part A: iPad / Tablet 1024x768 DE (CardBox Packs, Saved Cards, Active Pack Top Bar, Theme Popover) ---
+    const tabletCtx = await browser.newContext({
+      viewport: { width: 1024, height: 768 },
+      hasTouch: true,
+      deviceScaleFactor: 2,
+    });
+    await isolateHostGamepads(tabletCtx);
+    const tPage = await tabletCtx.newPage();
+
+    try {
+      await tPage.addInitScript(() => {
+        localStorage.setItem('paperboing_lang', 'de');
+      });
+      await tPage.goto('/');
+      await expect(tPage.getByTestId('studio-board')).toBeVisible();
+      await waitFrames(tPage, 5);
+
+      // Open Card Box -> Save 4 distinct cards from Starter Pack so Saved tab 3-col grid is populated
+      await tPage.getByTestId('card-box-btn').click();
+      await expect(tPage.getByTestId('card-box-modal')).toBeVisible();
+      await tPage.getByTestId('cardbox-tab-starters').click();
+      for (let i = 0; i < 4; i++) {
+        await tPage.getByTestId(`starter-pack-save-${i}`).click();
+      }
+      await tPage.getByTestId('cardbox-tab-saved').click();
+      await waitFrames(tPage, 3);
+      await assertModalNoClipping(tPage, 'card-box-modal', `${project} iPad 1024 CardBox Saved DE`);
+
+      // Verify Saved Card "Spielen" button is NOT truncated and all 4 buttons stay inside each card
+      const savedCardReport = await tPage.evaluate(() => {
+        const issues: string[] = [];
+        const items = document.querySelectorAll<HTMLElement>('.cardbox-item-saved');
+        for (const item of items) {
+          const itemRect = item.getBoundingClientRect();
+          const loadBtn = item.querySelector<HTMLElement>('.cardbox-load-btn');
+          if (loadBtn) {
+            const lbl = loadBtn.querySelector<HTMLElement>('.btn-label');
+            if (lbl && lbl.scrollWidth > lbl.clientWidth + 1) {
+              issues.push(`load-btn label truncated: ${lbl.scrollWidth} > ${lbl.clientWidth}`);
+            }
+            if (loadBtn.scrollWidth > loadBtn.clientWidth + 1) {
+              issues.push(`load-btn overflow: ${loadBtn.scrollWidth} > ${loadBtn.clientWidth}`);
+            }
+          }
+          const btns = item.querySelectorAll<HTMLElement>('.cardbox-item-actions button');
+          for (const b of btns) {
+            const r = b.getBoundingClientRect();
+            if (r.right > itemRect.right + 1 || r.left < itemRect.left - 1) {
+              issues.push(`card button overflows card [${r.left.toFixed(1)}..${r.right.toFixed(1)}] vs [${itemRect.left.toFixed(1)}..${itemRect.right.toFixed(1)}]`);
+            }
+          }
+        }
+        return issues;
+      });
+      expect(savedCardReport, `${project} Saved Cards zero clipping/truncation`).toEqual([]);
+      await tPage.screenshot({ path: screenshotPath(project, 'polish-01-ipad-cardbox-saved-de.png') });
+
+      // Switch to Packs tab -> verify Play Pack button is well-proportioned (<= 220px, NOT a giant 550px bar!)
+      await tPage.getByTestId('cardbox-tab-stacks').click();
+      await waitFrames(tPage, 3);
+      await assertModalNoClipping(tPage, 'card-box-modal', `${project} iPad 1024 CardBox Packs DE`);
+      const packPlayBox = await mustBox(tPage.getByTestId('curated-pack-play-meadow'), 'pack play btn');
+      expect(packPlayBox.width, 'Pack play button should be well-proportioned (<= 220px)').toBeLessThanOrEqual(220);
+      expect(packPlayBox.width, 'Pack play button should fit label comfortably (>= 120px)').toBeGreaterThanOrEqual(120);
+      await tPage.screenshot({ path: screenshotPath(project, 'polish-02-ipad-cardbox-packs-de.png') });
+
+      // Launch Wiesen-Start (4-card Pack) -> verify top bar fits 100% inside studio-board with zero clipping
+      await tPage.getByTestId('curated-pack-play-meadow').click();
+      await expect(tPage.getByTestId('collection-tray')).toBeVisible();
+      await waitFrames(tPage, 5);
+      await assertZeroHorizontalOverflow(tPage, `${project} iPad 1024 Active Pack DE`);
+
+      const boardBox = await mustBox(tPage.getByTestId('studio-board'), 'ipad board');
+      const topBtns = await tPage.evaluate(() => {
+        const bar = document.querySelector<HTMLElement>('[data-testid="top-bar"]');
+        if (!bar) return [];
+        return Array.from(bar.querySelectorAll<HTMLElement>('button')).map((b) => {
+          const r = b.getBoundingClientRect();
+          return {
+            id: b.dataset.testid || b.className,
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+          };
+        });
+      });
+      expect(topBtns.length).toBeGreaterThanOrEqual(10);
+      for (const b of topBtns) {
+        expect(b.x, `${project} iPad top-bar ${b.id} inside board left`).toBeGreaterThanOrEqual(boardBox.x - 1);
+        expect(b.x + b.width, `${project} iPad top-bar ${b.id} inside board right`).toBeLessThanOrEqual(
+          boardBox.x + boardBox.width + 1,
+        );
+      }
+      for (let i = 0; i < topBtns.length; i++) {
+        for (let j = i + 1; j < topBtns.length; j++) {
+          expect(
+            boxesOverlap(topBtns[i]!, topBtns[j]!),
+            `${project} iPad top-bar ${topBtns[i]!.id} overlaps ${topBtns[j]!.id}`,
+          ).toBe(false);
+        }
+      }
+      await tPage.screenshot({ path: screenshotPath(project, 'polish-03-ipad-active-pack-1024-de.png') });
+
+      // Enter Build mode -> check Theme Popover DE ("Sternennacht" zero truncation)
+      await tPage.getByTestId('stamp-btn').click();
+      await tPage.getByTestId('theme-btn').click();
+      await expect(tPage.getByTestId('theme-popover')).toBeVisible();
+      await waitFrames(tPage, 2);
+      const themeTrunc = await tPage.evaluate(() => {
+        const labels = document.querySelectorAll<HTMLElement>('.theme-opt-label');
+        const bad: string[] = [];
+        for (const l of labels) {
+          if (l.scrollWidth > l.clientWidth + 1) {
+            bad.push(`${l.textContent}: ${l.scrollWidth} > ${l.clientWidth}`);
+          }
+        }
+        return bad;
+      });
+      expect(themeTrunc, `${project} Theme popover labels zero truncation`).toEqual([]);
+      await tPage.screenshot({ path: screenshotPath(project, 'polish-04-ipad-theme-popover-de.png') });
+    } finally {
+      await tabletCtx.close();
+    }
+
+    // --- Part B: Phone Portrait (390x844 & 375x667) & Phone Landscape (844x390 & 667x375) with Active Pack ---
+    const phoneCtx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+      deviceScaleFactor: 2,
+    });
+    await isolateHostGamepads(phoneCtx);
+    const pPage = await phoneCtx.newPage();
+
+    try {
+      await pPage.addInitScript(() => {
+        localStorage.setItem('paperboing_lang', 'de');
+      });
+      await pPage.goto('/');
+      await expect(pPage.getByTestId('studio-board')).toBeVisible();
+      await waitFrames(pPage, 4);
+
+      // Launch Wiesen-Start pack from CardBox Packs tab
+      await pPage.getByTestId('card-box-btn').click();
+      await pPage.getByTestId('cardbox-tab-stacks').click();
+      await waitFrames(pPage, 3);
+      await assertModalNoClipping(pPage, 'card-box-modal', `${project} Phone 390 CardBox Packs DE`);
+      await pPage.screenshot({ path: screenshotPath(project, 'polish-05-phone-390-cardbox-packs-de.png') });
+      await pPage.getByTestId('curated-pack-play-meadow').click();
+      await expect(pPage.getByTestId('collection-tray')).toBeVisible();
+      await waitFrames(pPage, 5);
+
+      // Check Phone Portrait 390x844 & 375x667 top bar: zero overlap, zero clipping
+      for (const vp of [
+        { width: 390, height: 844 },
+        { width: 375, height: 667 },
+      ]) {
+        await pPage.setViewportSize(vp);
+        await waitFrames(pPage, 4);
+        await assertZeroHorizontalOverflow(pPage, `${project} Phone ${vp.width}x${vp.height} Active Pack`);
+        const bBox = await mustBox(pPage.getByTestId('studio-board'), `phone board ${vp.width}`);
+        const btns = await pPage.evaluate(() => {
+          const bar = document.querySelector<HTMLElement>('[data-testid="top-bar"]');
+          if (!bar) return [];
+          return Array.from(bar.querySelectorAll<HTMLElement>('button')).map((b) => {
+            const r = b.getBoundingClientRect();
+            return { id: b.dataset.testid || b.className, x: r.x, y: r.y, width: r.width, height: r.height };
+          });
+        });
+        for (const b of btns) {
+          expect(b.x, `${project} ${vp.width} ${b.id} inside board left`).toBeGreaterThanOrEqual(bBox.x - 1);
+          expect(b.x + b.width, `${project} ${vp.width} ${b.id} inside board right`).toBeLessThanOrEqual(
+            bBox.x + bBox.width + 1,
+          );
+          expect(b.height, `${project} ${vp.width} ${b.id} height >= 48px`).toBeGreaterThanOrEqual(47.9);
+        }
+        for (let i = 0; i < btns.length; i++) {
+          for (let j = i + 1; j < btns.length; j++) {
+            expect(
+              boxesOverlap(btns[i]!, btns[j]!),
+              `${project} ${vp.width}: ${btns[i]!.id} must not overlap ${btns[j]!.id}`,
+            ).toBe(false);
+          }
+        }
+        if (vp.width === 390) {
+          await pPage.screenshot({ path: screenshotPath(project, 'polish-06-phone-390-active-pack-de.png') });
+        }
+      }
+
+      // Check Phone Landscape 844x390 & 667x375 with Active Pack: left rail zero clipping & zero stage overlap!
+      for (const vp of [
+        { width: 844, height: 390 },
+        { width: 667, height: 375 },
+      ]) {
+        await pPage.setViewportSize(vp);
+        await waitFrames(pPage, 5);
+        await assertZeroHorizontalOverflow(pPage, `${project} Phone Landscape ${vp.width}x${vp.height} Pack`);
+        const bBox = await mustBox(pPage.getByTestId('studio-board'), `landscape board ${vp.width}`);
+        const stageBox = await mustBox(pPage.getByTestId('stage-canvas'), `landscape stage ${vp.width}`);
+        const leftBtns = await pPage.evaluate(() => {
+          const left = document.querySelector<HTMLElement>('.pocket-top-left');
+          if (!left) return [];
+          return Array.from(left.querySelectorAll<HTMLElement>('button')).map((b) => {
+            const r = b.getBoundingClientRect();
+            return { id: b.dataset.testid || b.className, x: r.x, y: r.y, width: r.width, height: r.height };
+          });
+        });
+        expect(leftBtns.length).toBe(3); // menu, collection-tray, reset
+        for (const b of leftBtns) {
+          expect(b.x, `${project} ${vp.width} left-rail ${b.id} inside board left`).toBeGreaterThanOrEqual(bBox.x - 1);
+          expect(
+            boxesOverlap(b, stageBox),
+            `${project} ${vp.width} left-rail ${b.id} must NOT overlap stage-canvas`,
+          ).toBe(false);
+        }
+        for (let i = 0; i < leftBtns.length; i++) {
+          for (let j = i + 1; j < leftBtns.length; j++) {
+            expect(
+              boxesOverlap(leftBtns[i]!, leftBtns[j]!),
+              `${project} ${vp.width} left-rail ${leftBtns[i]!.id} overlaps ${leftBtns[j]!.id}`,
+            ).toBe(false);
+          }
+        }
+        if (vp.width === 844) {
+          await pPage.screenshot({ path: screenshotPath(project, 'polish-07-phone-844x390-active-pack-de.png') });
+        }
+      }
+    } finally {
+      await phoneCtx.close();
+    }
+  });
 });

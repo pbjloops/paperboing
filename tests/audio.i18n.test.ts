@@ -868,6 +868,109 @@ describe('ToySynth procedural WebAudio synthesizer', () => {
     expect(env.oscillators.length).toBe(2);
     expect(env.bufferSourceCreates).toBe(1);
   });
+
+  it('recovers owned AudioContext on unmute toggle, closed state, failed resume, and frozen WebKit clock without reload', () => {
+    const instances: Array<{
+      env: MockAudioEnv;
+      closed: boolean;
+      setState: (s: string) => void;
+      setTime: (t: number) => void;
+      setResumeMode: (mode: 'ok' | 'reject' | 'hang') => void;
+    }> = [];
+
+    const FakeAudioContext = vi.fn(() => {
+      let state = 'suspended';
+      let currentTime = 0;
+      let closed = false;
+      let resumeMode: 'ok' | 'reject' | 'hang' = 'ok';
+      const base = createMockAudioContext({ initialState: 'suspended' });
+      const ctx: AudioContextLike = {
+        ...base.ctx,
+        get currentTime() {
+          return currentTime;
+        },
+        get state() {
+          return state;
+        },
+        resume: vi.fn(() => {
+          if (resumeMode === 'reject') {
+            return Promise.reject(new Error('NotAllowedError'));
+          }
+          if (resumeMode === 'hang') {
+            return new Promise<void>(() => {});
+          }
+          state = 'running';
+          currentTime += 0.1;
+          return Promise.resolve();
+        }),
+        close: vi.fn(() => {
+          closed = true;
+          state = 'closed';
+          return Promise.resolve();
+        }),
+      };
+      const entry = {
+        env: { ...base, ctx },
+        get closed() {
+          return closed;
+        },
+        setState(s: string) {
+          state = s;
+        },
+        setTime(t: number) {
+          currentTime = t;
+        },
+        setResumeMode(mode: 'ok' | 'reject' | 'hang') {
+          resumeMode = mode;
+        },
+      };
+      instances.push(entry);
+      return ctx;
+    });
+
+    vi.stubGlobal('AudioContext', FakeAudioContext);
+
+    const synth = new ToySynth();
+    synth.setMuted(false);
+
+    // 1. playEvents() in rAF before any user gesture must NOT construct AudioContext
+    synth.playEvents([{ type: 'sfx', sound: 'step' }]);
+    expect(instances.length).toBe(0);
+    expect(synth.needsGestureRecovery()).toBe(true);
+
+    // 2. First real user gesture constructs & unlocks AudioContext
+    synth.unlock();
+    expect(instances.length).toBe(1);
+    expect(synth.isAudioLocked()).toBe(false);
+
+    // 3. If AudioContext gets closed by OS/WebKit, next unlock() seamlessly recreates it
+    instances[0]!.setState('closed');
+    expect(synth.isAudioLocked()).toBe(true);
+    expect(synth.needsGestureRecovery()).toBe(true);
+    synth.unlock();
+    expect(instances.length).toBe(2);
+    expect(synth.isAudioLocked()).toBe(false);
+
+    // 4. Toggling mute OFF -> ON inside a user gesture recreates owned AudioContext to heal wedged sessions
+    expect(synth.toggleMute()).toBe(true);
+    expect(synth.toggleMute()).toBe(false);
+    expect(instances.length).toBe(3);
+    expect(instances[1]!.closed).toBe(true);
+    expect(synth.isAudioLocked()).toBe(false);
+
+    // 5. WebKit zombie frozen-clock detection after page interruption
+    const nowSpy = vi.spyOn(Date, 'now');
+    nowSpy.mockReturnValue(10_000);
+    synth.markSessionInterrupted();
+    expect(synth.needsGestureRecovery()).toBe(true);
+    nowSpy.mockReturnValue(10_800);
+    // currentTime did not advance for 800ms after interruption -> detected as locked/frozen
+    expect(synth.isAudioLocked()).toBe(true);
+    synth.unlock();
+    expect(instances.length).toBe(4);
+    expect(instances[2]!.closed).toBe(true);
+    nowSpy.mockRestore();
+  });
 });
 
 describe('Handmade tactile SVG pictograms', () => {

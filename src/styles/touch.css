@@ -628,6 +628,22 @@
   }
 }
 
+@media (max-height: 600px) {
+  .studio-board.is-phone-portrait .touch-overlay {
+    padding: 2px 4px 4px;
+  }
+
+  .studio-board.is-phone-portrait .touch-dir {
+    width: 52px;
+    height: 52px;
+  }
+
+  .studio-board.is-phone-portrait .touch-jump {
+    width: 60px;
+    height: 60px;
+  }
+}
+
 /* Landscape Handheld Flanking Rails (Zero Stage Occlusion) */
 .studio-board.is-phone-landscape .touch-overlay {
   padding: 0 0 4px;

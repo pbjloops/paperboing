@@ -16,14 +16,27 @@ function bootstrap(): void {
   const root = document.getElementById('app');
   if (!root) return;
 
-  // Unlock procedural WebAudio strictly on user gesture (Jugendschutz / autoplay policy)
-  const unlockOnce = (): void => {
-    toySynth.unlock();
-    window.removeEventListener('pointerdown', unlockOnce);
-    window.removeEventListener('keydown', unlockOnce);
+  // Unlock & self-heal procedural WebAudio on any real user gesture
+  // (Capture phase ensures iOS/Safari touchend/click/pointerup always recover audio
+  //  even after tab switches, screen locks, camera scans, or D-pad preventDefault.)
+  const unlockOnGesture = (): void => {
+    if (toySynth.needsGestureRecovery()) {
+      toySynth.unlock();
+    }
   };
-  window.addEventListener('pointerdown', unlockOnce, { passive: true });
-  window.addEventListener('keydown', unlockOnce, { passive: true });
+  for (const evt of ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown'] as const) {
+    window.addEventListener(evt, unlockOnGesture, { passive: true, capture: true });
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      toySynth.handlePageReturn();
+    } else {
+      toySynth.markSessionInterrupted();
+    }
+  });
+  window.addEventListener('pageshow', () => {
+    toySynth.handlePageReturn();
+  });
 
   new PaperBoingApp(root);
 

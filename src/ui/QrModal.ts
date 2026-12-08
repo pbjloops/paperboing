@@ -338,6 +338,7 @@ export class QrModal {
   }
 
   private stopCamera(): void {
+    const hadCamera = this.cameraHandle !== null || this.cameraActive;
     if (this.cameraHandle) {
       try {
         this.cameraHandle.stop();
@@ -345,6 +346,10 @@ export class QrModal {
         // Ignore cleanup errors
       }
       this.cameraHandle = null;
+    }
+    if (hadCamera) {
+      // iOS/iPadOS getUserMedia disrupts AVAudioSession; flag synth so next gesture heals cleanly.
+      toySynth.markSessionInterrupted();
     }
     this.cameraActive = false;
     if (this.videoEl) {
