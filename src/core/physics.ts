@@ -287,6 +287,7 @@ function makePlayer(
     squashY: 1,
     speedTicks: 0,
     portalCdTicks: 0,
+    portalLockId: 0,
     respawnTicks: 0,
     prevJump: false,
     trail: [],
@@ -1006,6 +1007,7 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
           player.coyoteTicks = 0;
           player.jumpBufTicks = 0;
           player.portalCdTicks = 60;
+          player.portalLockId = partner.portalLockId;
           player.squashX = 0.78;
           player.squashY = 1.24;
           player.trail = [];
@@ -1291,6 +1293,7 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
       player.coyoteTicks = 0;
       player.jumpBufTicks = 0;
       player.speedTicks = 0;
+      player.portalLockId = 0;
       player.respawnTicks = OOB_RESPAWN_TICKS;
       player.squashX = 1.25;
       player.squashY = 0.78;
@@ -1351,6 +1354,7 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
     const pRight = player.x + HB_RIGHT;
     const pTop = player.y + HB_TOP;
     const pBottom = player.y + HB_BOTTOM;
+    let touchingLockedPortal = false;
 
     for (let eIdx = 0; eIdx < state.entities.length; eIdx += 1) {
       const ent = state.entities[eIdx];
@@ -1427,6 +1431,14 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
       const eBottom = ent.y + 1 - (ent.kind === ACTOR.SPRING ? 0.02 : pad);
 
       if (pRight > eLeft && pLeft < eRight && pBottom > eTop && pTop < eBottom) {
+        if (
+          (ent.kind === ACTOR.PORTAL_A || ent.kind === ACTOR.PORTAL_B) &&
+          player.portalLockId === ent.id
+        ) {
+          touchingLockedPortal = true;
+          continue;
+        }
+
         // CROWN.param === 1 Star-Lock: locked until all stars collected (0-star stages stay unlocked)
         if (
           ent.kind === ACTOR.CROWN &&
@@ -1452,6 +1464,10 @@ export function stepSim(state: SimState, stage: StageData, input: InputFrame): S
           entityId: ent.id,
         });
       }
+    }
+
+    if (player.portalLockId !== 0 && !touchingLockedPortal) {
+      player.portalLockId = 0;
     }
   }
 

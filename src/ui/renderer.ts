@@ -4899,6 +4899,7 @@ export class StageRenderer {
               squashY: 1,
               speedTicks: 0,
               portalCdTicks: 0,
+              portalLockId: 0,
               respawnTicks: 0,
               prevJump: false,
               trail: [],

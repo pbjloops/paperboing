@@ -416,9 +416,98 @@ describe('core/rules_vm bounds, cooldowns & all actions', () => {
       teleportCount += sim.events.filter((e) => e.type === 'sfx' && e.sound === 'teleport').length;
     }
 
-    // With PORTAL_COOLDOWN_TICKS = 24, at most 3 teleports can happen in 60 ticks
-    expect(teleportCount).toBeGreaterThanOrEqual(1);
-    expect(teleportCount).toBeLessThanOrEqual(3);
+    // Standing still in the destination portal MUST NOT ping-pong back and forth!
+    expect(teleportCount).toBe(1);
+    expect(sim.players[0]?.x).toBe(6);
+    expect(sim.players[0]?.portalLockId).toBeGreaterThan(0);
+  });
+
+  it('keeps frog calm when standing still in exit portal and allows re-entry after stepping out or jumping out', () => {
+    const stage = makeFlatStage({
+      twoPlayer: true,
+      actors: [
+        { kind: ACTOR.FROG1, gx: 2, gy: 7, param: 0 },
+        { kind: ACTOR.FROG2, gx: 10, gy: 7, param: 0 },
+        { kind: ACTOR.PORTAL_A, gx: 2, gy: 7, param: 0 },
+        { kind: ACTOR.PORTAL_B, gx: 6, gy: 7, param: 0 },
+      ],
+      rules: [
+        {
+          subject: RULE_SUBJECT.FROG,
+          trigger: RULE_TRIGGER.PORTAL,
+          action: RULE_ACTION.TELEPORT,
+          enabled: true,
+        },
+      ],
+    });
+
+    const sim = createSim(stage);
+    let teleports = 0;
+
+    // 1. P1 enters Portal A (2,7) -> teleports to Portal B (6,7), then stands still for 180 ticks (3 full seconds)
+    for (let t = 0; t < 180; t += 1) {
+      stepSim(sim, stage, { p1: 0, p2: 0 });
+      teleports += sim.events.filter((e) => e.type === 'sfx' && e.sound === 'teleport').length;
+    }
+    expect(teleports).toBe(1);
+    expect(sim.players[0]!.x).toBeCloseTo(6, 2);
+    expect(sim.players[0]!.grounded).toBe(true);
+    expect(sim.players[0]!.portalCdTicks).toBe(0);
+    expect(sim.players[0]!.portalLockId).toBeGreaterThan(0);
+
+    // 2. P1 walks out to the right of Portal B -> portalLockId clears
+    for (let t = 0; t < 20; t += 1) {
+      stepSim(sim, stage, { p1: INPUT.RIGHT, p2: 0 });
+    }
+    expect(sim.players[0]!.x).toBeGreaterThan(7.0);
+    expect(sim.players[0]!.portalLockId).toBe(0);
+
+    // 3. P1 walks back left into Portal B -> teleports back to Portal A (2,7)!
+    let sawReturnTeleport = false;
+    for (let t = 0; t < 40; t += 1) {
+      stepSim(sim, stage, { p1: INPUT.LEFT, p2: 0 });
+      if (sim.events.some((e) => e.type === 'sfx' && e.sound === 'teleport')) {
+        sawReturnTeleport = true;
+        break;
+      }
+    }
+    expect(sawReturnTeleport).toBe(true);
+    expect(sim.players[0]!.x).toBeCloseTo(2, 1);
+
+    // 4. Stand still after returning to Portal A (kill horizontal drift first) -> stays at Portal A forever
+    sim.players[0]!.vx = 0;
+    let extraTeleports = 0;
+    for (let t = 0; t < 120; t += 1) {
+      stepSim(sim, stage, { p1: 0, p2: 0 });
+      extraTeleports += sim.events.filter((e) => e.type === 'sfx' && e.sound === 'teleport').length;
+    }
+    expect(extraTeleports).toBe(0);
+    expect(sim.players[0]!.x).toBeCloseTo(2, 2);
+
+    // 5. Jump straight up out of Portal A and land back in -> unlocks mid-air and teleports back to Portal B!
+    let sawJumpReentry = false;
+    for (let t = 0; t < 90; t += 1) {
+      stepSim(sim, stage, { p1: t < 18 ? INPUT.JUMP : 0, p2: 0 });
+      if (sim.events.some((e) => e.type === 'sfx' && e.sound === 'teleport')) {
+        sawJumpReentry = true;
+        break;
+      }
+    }
+    expect(sawJumpReentry).toBe(true);
+    expect(sim.players[0]!.x).toBeCloseTo(6, 1);
+
+    // 6. 2P independence: P1 locked at Portal B (6,7) does NOT block P2 from walking left into Portal B -> Portal A
+    let p2Teleported = false;
+    for (let t = 0; t < 60; t += 1) {
+      stepSim(sim, stage, { p1: 0, p2: INPUT.LEFT });
+      if (sim.events.some((e) => e.type === 'ruleFired' && e.playerId === 1)) {
+        p2Teleported = true;
+        break;
+      }
+    }
+    expect(p2Teleported).toBe(true);
+    expect(sim.players[1]!.x).toBeCloseTo(2, 1);
+    expect(sim.players[0]!.x).toBeCloseTo(6, 1);
   });
 
   it('BOTH_FROGS requires both players within 72 ticks in 2P and falls back cleanly in 1P', () => {

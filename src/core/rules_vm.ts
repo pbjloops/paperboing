@@ -297,6 +297,13 @@ function executeAction(
       if (player.portalCdTicks > 0) {
         return false;
       }
+      if (
+        touchedEntity &&
+        (touchedEntity.kind === ACTOR.PORTAL_A || touchedEntity.kind === ACTOR.PORTAL_B) &&
+        player.portalLockId === touchedEntity.id
+      ) {
+        return false;
+      }
       const oldX = player.x;
       const oldY = player.y;
       const paired = findPairedPortal(state, touchedEntity);
@@ -335,11 +342,18 @@ function executeAction(
         }
         player.x = destX;
         player.y = destY;
+        player.portalLockId = paired.id;
         paired.animTicks = 20;
       } else {
         const blink = findBlinkTarget(state, stage, player);
         player.x = blink.x;
         player.y = blink.y;
+        if (
+          touchedEntity &&
+          (touchedEntity.kind === ACTOR.PORTAL_A || touchedEntity.kind === ACTOR.PORTAL_B)
+        ) {
+          player.portalLockId = touchedEntity.id;
+        }
       }
 
       if (touchedEntity) {
@@ -430,6 +444,7 @@ function executeAction(
       player.coyoteTicks = 0;
       player.jumpBufTicks = 0;
       player.speedTicks = 0;
+      player.portalLockId = 0;
       player.respawnTicks = RESPAWN_ANIM_TICKS;
       player.squashX = 1.28;
       player.squashY = 0.74;

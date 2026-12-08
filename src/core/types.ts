@@ -202,6 +202,7 @@ export interface PlayerState {
   squashY: number;
   speedTicks: number;
   portalCdTicks: number;
+  portalLockId: number;
   respawnTicks: number;
   prevJump: boolean;
   trail: TrailPoint[];
