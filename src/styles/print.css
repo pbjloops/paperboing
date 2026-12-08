@@ -361,6 +361,58 @@
     display: block;
   }
 
+  .print-stage-svg {
+    position: relative;
+    width: 48mm;
+    max-width: 100%;
+    height: 50.5mm;
+    box-sizing: border-box;
+    background: #ffffff !important;
+    border-radius: 2.5mm;
+    border: 0.35mm solid #1e293b;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .print-stage-svg svg,
+  .print-stage-svg .crayon-scene-svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  .print-badge-2p {
+    position: absolute;
+    top: 5mm;
+    right: 5mm;
+    z-index: 2;
+    min-width: 7.2mm;
+    height: 4.2mm;
+    padding: 0 1.4mm;
+    box-sizing: border-box;
+    border-radius: 999px;
+    background: #6b5ce7 !important;
+    border: 0.35mm solid #fffbf2;
+    color: #ffffff !important;
+    font-family: ui-rounded, system-ui, sans-serif;
+    font-size: 6.5pt;
+    font-weight: 900;
+    line-height: 1;
+    letter-spacing: 0.02em;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+
+  .print-stage-svg .print-badge-2p {
+    top: 1.6mm;
+    right: 1.6mm;
+  }
+
   .print-card-title {
     font-family: ui-rounded, system-ui, sans-serif;
     font-size: 9pt;
@@ -504,34 +556,48 @@
     color: #1e293b !important;
   }
 
-  .print-sheet.is-crayon-mode .print-stage-img {
+  .print-sheet.is-crayon-mode .print-stage-img,
+  .print-sheet.is-crayon-mode .print-stage-svg {
     background: #ffffff !important;
     border: 0.35mm solid #1e293b;
   }
 
+  .print-sheet.is-crayon-mode .print-badge-2p {
+    background: #ffffff !important;
+    border: 0.35mm solid #1e293b;
+    color: #1e293b !important;
+  }
+
   .print-sheet.is-crayon-mode .print-card-title {
     width: 100%;
-    height: 6.4mm;
-    padding: 0 1.8mm;
+    height: 7.5mm;
+    min-height: 7.5mm;
+    padding: 0 2mm;
     box-sizing: border-box;
     background: #ffffff !important;
     border: 0.35mm solid #1e293b;
     border-radius: 1.8mm;
     justify-content: flex-start;
+    align-items: center;
     color: #1e293b;
   }
 
   .print-sheet.is-crayon-mode .print-crayon-line {
     flex: 1;
     height: 0;
-    margin-top: 2.2mm;
-    border-bottom: 0.35mm dotted #64748b;
+    margin-top: 3mm;
+    border-bottom: 0.4mm dotted #64748b;
     display: inline-block;
   }
 
   .print-sheet.is-crayon-mode .print-title-emblem,
-  .print-sheet.is-crayon-mode .print-frog-pill {
+  .print-sheet.is-crayon-mode .print-frog-pill,
+  .print-sheet.is-crayon-mode .is-crayon-outline {
     background: #ffffff !important;
+  }
+
+  .print-sheet.is-crayon-mode .print-title-emblem,
+  .print-sheet.is-crayon-mode .print-frog-pill {
     border: 0.3mm solid #1e293b;
   }
 
@@ -540,11 +606,39 @@
     border: 0.3mm solid #1e293b;
   }
 
+  /* True hollow #FFFFFF-fill / #1E293B-stroke outline styling (zero muddy grayscale filter) */
+  .print-sheet.is-crayon-mode .is-crayon-outline svg,
   .print-sheet.is-crayon-mode .print-title-emblem svg,
   .print-sheet.is-crayon-mode .print-frog-pill svg,
   .print-sheet.is-crayon-mode .print-mini-ic svg,
   .print-sheet.is-crayon-mode .print-foot-ic svg {
-    filter: grayscale(100%) contrast(1.45);
+    filter: none !important;
+  }
+
+  .print-sheet.is-crayon-mode .is-crayon-outline svg :is(path, circle, ellipse, rect, polygon, polyline, line),
+  .print-sheet.is-crayon-mode .print-title-emblem svg :is(path, circle, ellipse, rect, polygon, polyline, line),
+  .print-sheet.is-crayon-mode .print-frog-pill svg :is(path, circle, ellipse, rect, polygon, polyline, line),
+  .print-sheet.is-crayon-mode .print-mini-ic svg :is(path, circle, ellipse, rect, polygon, polyline, line),
+  .print-sheet.is-crayon-mode .print-foot-ic svg :is(path, circle, ellipse, rect, polygon, polyline, line) {
+    stroke: #1e293b !important;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .print-sheet.is-crayon-mode .is-crayon-outline svg :is(path, circle, ellipse, rect, polygon)[fill]:not([fill='none']),
+  .print-sheet.is-crayon-mode .print-title-emblem svg :is(path, circle, ellipse, rect, polygon)[fill]:not([fill='none']),
+  .print-sheet.is-crayon-mode .print-frog-pill svg :is(path, circle, ellipse, rect, polygon)[fill]:not([fill='none']),
+  .print-sheet.is-crayon-mode .print-mini-ic svg :is(path, circle, ellipse, rect, polygon)[fill]:not([fill='none']),
+  .print-sheet.is-crayon-mode .print-foot-ic svg :is(path, circle, ellipse, rect, polygon)[fill]:not([fill='none']) {
+    fill: #ffffff !important;
+  }
+
+  .print-sheet.is-crayon-mode .is-crayon-outline svg :is(path, circle, ellipse, rect, polygon)[fill]:not([fill='none']):not([stroke]),
+  .print-sheet.is-crayon-mode .print-title-emblem svg :is(path, circle, ellipse, rect, polygon)[fill]:not([fill='none']):not([stroke]),
+  .print-sheet.is-crayon-mode .print-frog-pill svg :is(path, circle, ellipse, rect, polygon)[fill]:not([fill='none']):not([stroke]),
+  .print-sheet.is-crayon-mode .print-mini-ic svg :is(path, circle, ellipse, rect, polygon)[fill]:not([fill='none']):not([stroke]),
+  .print-sheet.is-crayon-mode .print-foot-ic svg :is(path, circle, ellipse, rect, polygon)[fill]:not([fill='none']):not([stroke]) {
+    stroke-width: 1.8;
   }
 
   .print-sheet.is-crayon-mode .print-dot {
@@ -557,5 +651,11 @@
     filter: none !important;
     shape-rendering: crispEdges !important;
     image-rendering: pixelated !important;
+  }
+
+  .print-sheet.is-crayon-mode .print-qr-plate svg rect[fill='#000000'],
+  .print-sheet.is-crayon-mode .print-qr-plate svg path[fill='#000000'] {
+    fill: #000000 !important;
+    stroke: none !important;
   }
 }

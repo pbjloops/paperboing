@@ -267,9 +267,10 @@ test.describe('Cross-Browser Mobile & Studio Visual Bug Hunt Audit', () => {
       await expect(page.getByTestId('studio-board')).toBeVisible();
       await waitFrames(page, 5);
 
-      // --- CardBox Empty State at 390x844 DE ---
+      // --- CardBox Empty State at 390x844 DE (auto-opens Starters when empty -> click Saved tab) ---
       await page.getByTestId('card-box-btn').click();
       await expect(page.getByTestId('card-box-modal')).toBeVisible();
+      await page.getByTestId('cardbox-tab-saved').click();
       await waitFrames(page, 3);
       await page.screenshot({ path: screenshotPath(project, '04-cardbox-empty-390-de.png') });
       await assertModalNoClipping(page, 'card-box-modal', `${project} CardBox empty 390 DE`);

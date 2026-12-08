@@ -56,7 +56,14 @@ export type UiIconName =
   | 'keyboard'
   | 'snowflake'
   | 'menu'
-  | 'tablet';
+  | 'tablet'
+  | 'build'
+  | 'redo'
+  | 'unlock'
+  | 'verified'
+  | 'warn'
+  | 'duplexFlip'
+  | 'blankFloor';
 
 function svg(body: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
@@ -1023,6 +1030,64 @@ const UI_ICON_SVGS: Record<UiIconName, string> = {
     <circle cx="38" cy="24" r="1.7" fill="currentColor"/>
     <path d="M14 29.5C17 26.5 21 26.5 24.5 29.5C27.5 27.5 30.5 27.8 33 29.5V33H14Z" fill="#39C05E"/>
     <circle cx="17" cy="19.5" r="2.2" fill="#FFD23F"/>
+  `),
+
+  // Bold friendly Crossed Toy Hammer & Wrench for Workshop Gold Build button
+  build: svg(`
+    <path d="M11.5 36.5L26 22" stroke="currentColor" stroke-width="4.4"/>
+    <path d="M26 22C25.2 18.2 26.4 14.2 29.4 11.4C31.8 9.2 35.1 8.5 38 9.4L33.2 14.2L35.8 16.8L40.6 12C41.5 14.9 40.8 18.2 38.6 20.6C35.8 23.6 31.8 24.8 28 24" fill="currentColor" stroke="currentColor" stroke-width="2.4"/>
+    <path d="M36.5 36.5L18.5 18.5" stroke="currentColor" stroke-width="4.4"/>
+    <rect x="9" y="11" width="16" height="8.6" rx="3.8" transform="rotate(-45 17 15.3)" fill="currentColor" stroke="currentColor" stroke-width="2.2"/>
+    <circle cx="11.5" cy="36.5" r="2.3" fill="currentColor"/>
+    <circle cx="36.5" cy="36.5" r="2.3" fill="currentColor"/>
+  `),
+
+  // Curved redo arrow (mirrored undo)
+  redo: svg(`
+    <path d="M30.5 13L38 20.5L30.5 28" stroke="currentColor" stroke-width="3.6"/>
+    <path d="M36.5 20.5H20.5C14.5 20.5 10 24.8 10 30.2C10 34.4 13 37.5 17.5 38" stroke="currentColor" stroke-width="3.6"/>
+  `),
+
+  // Open padlock for Remixable / Unlocked state
+  unlock: svg(`
+    <path d="M16 21V14.5C16 10.1 19.6 6.5 24 6.5C27.5 6.5 30.5 8.8 31.5 12" stroke="currentColor" stroke-width="3.6"/>
+    <rect x="11" y="20.5" width="26" height="19.5" rx="5.5" fill="currentColor" stroke="currentColor" stroke-width="2.4"/>
+    <circle cx="24" cy="28.5" r="2.6" fill="#FFFDF6"/>
+    <path d="M24 30.5V34.5" stroke="#FFFDF6" stroke-width="2.6"/>
+  `),
+
+  // Gold ribbon & checkmark creator-verified seal badge
+  verified: svg(`
+    <path d="M17.5 30L14 41.5L21 38L24 42L27 38L34 41.5L30.5 30" fill="#EE4D3A" stroke="#8A2218" stroke-width="2.2"/>
+    <polygon points="24,6.5 27.6,10.2 32.8,9.4 34.2,14.4 39,16.6 37.6,21.6 40.5,26 36.6,29.6 36.8,34.8 31.8,36 28.8,40.2 24,38.2 19.2,40.2 16.2,36 11.2,34.8 11.4,29.6 7.5,26 10.4,21.6 9,16.6 13.8,14.4 15.2,9.4 20.4,10.2" fill="#FFD23F" stroke="#8A540A" stroke-width="2.2"/>
+    <circle cx="24" cy="23.5" r="10.2" fill="#FFC426" stroke="#A6650A" stroke-width="1.8"/>
+    <path d="M18.8 23.6L22.4 27.2L29.6 19.8" stroke="#FFFDF6" stroke-width="3.6"/>
+  `),
+
+  // Calm rounded triangle warning exclamation
+  warn: svg(`
+    <path d="M21.2 10.5C22.4 8.2 25.6 8.2 26.8 10.5L40.2 34.8C41.4 37 39.8 39.5 37.3 39.5H10.7C8.2 39.5 6.6 37 7.8 34.8Z" stroke="currentColor" stroke-width="3.2"/>
+    <path d="M24 19V27.5" stroke="currentColor" stroke-width="3.6"/>
+    <circle cx="24" cy="33.2" r="2" fill="currentColor"/>
+  `),
+
+  // Long-edge duplex card flip diagram icon for 9x A4 Deck
+  duplexFlip: svg(`
+    <rect x="7" y="13.5" width="13.5" height="23" rx="3" stroke="currentColor" stroke-width="2.8"/>
+    <rect x="27.5" y="13.5" width="13.5" height="23" rx="3" stroke="currentColor" stroke-width="2.8"/>
+    <path d="M24 9V40" stroke="currentColor" stroke-width="2.2" stroke-dasharray="3.2 3.2"/>
+    <path d="M14.5 10C17.8 6.8 29.8 6.8 33.5 10" stroke="currentColor" stroke-width="3"/>
+    <path d="M29.8 6.8L34.2 10.4L29.2 12.2" stroke="currentColor" stroke-width="2.8"/>
+  `),
+
+  // Flat green ground + open sky icon for Blank Floor canvas starter
+  blankFloor: svg(`
+    <rect x="7" y="8" width="34" height="32" rx="7" fill="#E4F4FF" stroke="#2D6A9F" stroke-width="2.5"/>
+    <circle cx="33.5" cy="15.5" r="3.4" fill="#FFD23F" stroke="#C97F10" stroke-width="1.6"/>
+    <path d="M13 18.5H21.5C23 18.5 24 17.5 24 16.2C24 15 23.1 14.1 22 14C21.5 12.2 19.8 11 17.8 11C15.7 11 14 12.4 13.5 14.3C12 14.5 11 15.6 11 16.9C11 17.8 11.9 18.5 13 18.5Z" fill="#FFFFFF" stroke="#6298C9" stroke-width="1.5"/>
+    <rect x="8.2" y="31.5" width="31.6" height="7.3" rx="3" fill="#C88255" stroke="#6E3F19" stroke-width="2"/>
+    <rect x="8.2" y="27.5" width="31.6" height="5.5" rx="2.5" fill="#39C05E" stroke="#1E6B34" stroke-width="2"/>
+    <path d="M12.5 29.8H26" stroke="#85F09D" stroke-width="1.8"/>
   `),
 };
 

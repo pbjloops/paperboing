@@ -45,7 +45,7 @@ A quick, parent- and teacher-friendly guide to putting **PaperBoing** online for
 - [x] **Paper Size:** `A4` (`210mm × 297mm`) *(On US Letter `8.5" × 11"`, **4× A4 Fold** still fits comfortably at `100%` scale!)*
 - [x] **Scale:** **`100%` / `Actual Size`** *(NEVER select "Fit to Page" or "Shrink to Fit", which shrinks the `46mm × 46mm` QR plate and cards)*
 - [x] **Quality:** `Normal` or `High` (avoid Draft/Eco mode so `#000000` QR squares stay solid black)
-- [x] **Color vs. Crayon B&W:** Use the **Crayon (B&W)** toggle in the QR Print screen to save color ink and let kids color their own trading cards (including Winter Frost Cards with crisp corner snowflakes)!
+- [x] **Color vs. Crayon B&W:** Use the **Crayon** toggle in the QR Print screen to save color ink and print crisp **pure-vector coloring-book cards** (bold `#1E293B` outlines on pure `#FFFFFF` fills, big colorable hero frog & signature stage props, hollow collectible star pips, and a wide dotted handwriting line — zero muddy grayscale filters, while keeping the QR backplate pure `#000000` on `#FFFFFF`).
 - [x] **Paper Type:**
   - **Matte cardstock (`160–220 gsm`)**: best feel for **1× Card** and **9× A4 Duplex Deck**.
   - **Standard office paper (`80–100 gsm`)**: works great for **4× A4 Fold** because folding doubles the card thickness!
@@ -69,10 +69,13 @@ Open **QR → Print** (or select multiple cards in **Card Box / Starter Pack →
   - Encodes `https://<your-site>/#PB1:...` so anyone can point the **standard iPhone/iPad Camera app** at the card and jump straight into the game.
   - Uses denser QR Byte mode; if a custom level is too large for a crisp inkjet print, PaperBoing warns you (`Dense — Offline sharper`) or locks to `Pure Offline` automatically so the QR never becomes unreadable.
 
-### Classroom & Family Tools (v2.1)
-- **Deck Export / Import (`.pbdeck.json`):** Back up or share up to 36 saved cards across classroom iPads via **Card Box → Export / Import** — 100% offline, zero accounts.
-- **Play-Lock Mode:** Long-press **Play** (or toggle in the Help sheet) to hide Edit controls so younger players can play cards without accidentally erasing tiles.
-- **Winter Theme & Snow Toggle:** Tap the **Theme** icon to switch between `Meadow`, `Sunset`, `Starlight`, `Candy`, and `Winter`, plus toggle local snowfall `On / Off`. All 4 evergreen Winter starter cards live in **Card Box → Starter Pack → ❄ Winter**.
+### Classroom & Family Tools (v3.0)
+- **Deck Export / Import (`.paperboing.json`):** Back up or share up to 36 saved cards across classroom iPads via **Card Box → Export / Import** — 100% offline, zero accounts. *(Legacy `.pbdeck.json` backups remain importable too.)*
+- **Play-Lock Mode (Controllers & QR Print):**
+  - **Session Play-Lock:** Open the **Controllers** (`gamepad`) popover in the top bar and toggle **Play Lock** to hide Build/Edit controls across the whole session so younger players can play cards without accidentally erasing tiles.
+  - **Per-Card Print Lock:** Inside **QR → Print**, toggle **Remixable / Play-Locked** to bake a Play-Lock flag directly into the printed card's QR code before printing.
+- **Pure-Vector Crayon Coloring Cards:** Switch **Color → Crayon** in **QR → Print** to generate true hollow-outline vector coloring-page cards (matching the modal preview, PNG export, and A4 print sheets 1:1) with a blank dotted line so kids can write their card title by hand.
+- **Winter Theme & Snow Toggle:** Tap the **Theme** icon in Build mode to switch between `Meadow`, `Sunset`, `Starlight`, `Candy`, and `Winter`, plus toggle local snowfall `On / Off`. All 4 evergreen Winter starter cards live in **Card Box → Starter Pack → ❄ Winter**.
 
 ---
 

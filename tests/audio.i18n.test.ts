@@ -112,6 +112,13 @@ const ALL_UI_ICONS: readonly UiIconName[] = [
   'snowflake',
   'menu',
   'tablet',
+  'build',
+  'redo',
+  'unlock',
+  'verified',
+  'warn',
+  'duplexFlip',
+  'blankFloor',
 ];
 
 const REQUIRED_STRING_KEYS: readonly StringKey[] = [
@@ -315,6 +322,27 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'cardNoun_13',
   'cardNoun_14',
   'cardNoun_15',
+  'redo',
+  'blankStage',
+  'stageChanged',
+  'buildLock',
+  'cardRemixable',
+  'cardPlayLock',
+  'qrClarityEasy',
+  'qrClarityGood',
+  'qrClarityDense',
+  'missingCrownWarn',
+  'missingWinRuleWarn',
+  'duplexFlipLongEdge',
+  'selectAllToggle',
+  'verifiedSeal',
+  'beatenSeal',
+  'allStarsSeal',
+  'printSingleShort',
+  'keyHintMove',
+  'playLockHint',
+  'autoRuleAdded',
+  'crayonHandwriteHint',
 ];
 
 interface MockOscRecord {

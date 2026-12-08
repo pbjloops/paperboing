@@ -25,6 +25,11 @@ import {
   type SavedCard,
   type StorageLike,
 } from '../src/storage/cardBox';
+import {
+  STUDIO_STATE_LIMITS,
+  createStudioStateStore,
+  studioState,
+} from '../src/storage/studioState';
 
 function makeMemoryStorage(initial?: Record<string, string>): StorageLike & {
   dump: () => Record<string, string>;
@@ -810,5 +815,280 @@ describe('Offline Card Box Storage (src/storage/cardBox.ts)', () => {
       expect(afterRollback.value.id).toBe('card-2');
       expect(afterRollback.value.seq).toBe(2);
     }
+  });
+});
+
+describe('Offline Studio Draft & Seal Storage (src/storage/studioState.ts)', () => {
+  it('saves, loads, clears, and persists validated PB1: drafts across store reloads', () => {
+    const storage = makeMemoryStorage();
+    const store = createStudioStateStore(storage);
+
+    expect(store.loadDraft()).toBeNull();
+
+    const stage = makeStageWithSeed(777, 1);
+    const saved = store.saveDraft(stage);
+    expect(saved).toBe(true);
+
+    const rawDraft = storage.getItem(STUDIO_STATE_LIMITS.DRAFT_KEY);
+    expect(rawDraft).toBe(encodeOrThrow(stage));
+    expect(rawDraft?.startsWith(QR_PREFIX)).toBe(true);
+
+    const loaded = store.loadDraft();
+    expect(loaded).not.toBeNull();
+    expect(loaded?.seed).toBe(777);
+    expect(loaded?.titleId).toBe(stage.titleId);
+    expect(Array.from(loaded?.tiles ?? [])).toEqual(Array.from(stage.tiles));
+
+    // Returned stage is a fresh clone — mutating it must not affect stored draft
+    if (loaded) {
+      loaded.seed = 12345;
+    }
+    expect(store.loadDraft()?.seed).toBe(777);
+
+    // Reloading from storage restores identical draft
+    const reloaded = createStudioStateStore(storage);
+    expect(reloaded.loadDraft()?.seed).toBe(777);
+
+    // Clearing draft removes both in-memory and persisted entry
+    reloaded.clearDraft();
+    expect(reloaded.loadDraft()).toBeNull();
+    expect(storage.getItem(STUDIO_STATE_LIMITS.DRAFT_KEY)).toBeNull();
+    expect(createStudioStateStore(storage).loadDraft()).toBeNull();
+  });
+
+  it('rejects invalid stages and recovers safely from corrupt stored drafts', () => {
+    const storage = makeMemoryStorage({
+      [STUDIO_STATE_LIMITS.DRAFT_KEY]: 'PB1:CORRUPT_CRC_VALUE',
+    });
+    const corruptStore = createStudioStateStore(storage);
+    expect(corruptStore.loadDraft()).toBeNull();
+
+    const nonPb1Store = createStudioStateStore(
+      makeMemoryStorage({ [STUDIO_STATE_LIMITS.DRAFT_KEY]: '{"evil":true}' }),
+    );
+    expect(nonPb1Store.loadDraft()).toBeNull();
+
+    const validStage = makeStageWithSeed(202, 0);
+    expect(corruptStore.saveDraft(validStage)).toBe(true);
+
+    const invalidStage = cloneStage(validStage);
+    (invalidStage as { version: number }).version = 99;
+    expect(corruptStore.saveDraft(invalidStage)).toBe(false);
+    // Existing valid draft remains intact
+    expect(corruptStore.loadDraft()?.seed).toBe(202);
+  });
+
+  it('handles null storage, Safari Private Mode SecurityError, and QuotaExceededError cleanly', () => {
+    // Explicit null storage -> session-only memory fallback
+    const memStore = createStudioStateStore(null);
+    const s0 = makeStageWithSeed(303, 0);
+    expect(memStore.saveDraft(s0)).toBe(false);
+    expect(memStore.loadDraft()?.seed).toBe(303);
+    expect(memStore.recordStarterWin(0, true)).toEqual({
+      beaten: true,
+      allStars: true,
+      verified: false,
+    });
+    expect(memStore.getStarterSeal(0)).toEqual({
+      beaten: true,
+      allStars: true,
+      verified: false,
+    });
+    memStore.clearDraft();
+    expect(memStore.loadDraft()).toBeNull();
+
+    // SecurityError on getItem/setItem/removeItem
+    const blockedGet: StorageLike = {
+      getItem() {
+        throw Object.assign(new Error('Blocked'), { name: 'SecurityError' });
+      },
+      setItem() {
+        throw Object.assign(new Error('Blocked'), { name: 'SecurityError' });
+      },
+      removeItem() {
+        throw Object.assign(new Error('Blocked'), { name: 'SecurityError' });
+      },
+    };
+    const blockedStore = createStudioStateStore(blockedGet);
+    expect(blockedStore.loadDraft()).toBeNull();
+    expect(blockedStore.saveDraft(s0)).toBe(false);
+    expect(blockedStore.loadDraft()?.seed).toBe(303);
+    expect(() => blockedStore.clearDraft()).not.toThrow();
+
+    // SecurityError only on setItem (Safari Private Mode)
+    const blockedSet: StorageLike = {
+      getItem: () => null,
+      setItem() {
+        throw Object.assign(new Error('Private mode'), { name: 'SecurityError' });
+      },
+      removeItem() {},
+    };
+    const privateStore = createStudioStateStore(blockedSet);
+    expect(privateStore.saveDraft(s0)).toBe(false);
+    expect(privateStore.loadDraft()?.seed).toBe(303);
+    const qr0 = encodeOrThrow(s0);
+    expect(privateStore.recordStageWin(qr0, { allStars: false, creatorVerified: true })).toEqual({
+      beaten: true,
+      allStars: false,
+      verified: true,
+    });
+    expect(privateStore.getStageSeal(qr0).verified).toBe(true);
+
+    // QuotaExceededError atomic rollback for draft & seals
+    let failWrites = false;
+    const backing = makeMemoryStorage();
+    const quotaStorage: StorageLike = {
+      getItem: (k) => backing.getItem(k),
+      removeItem: (k) => backing.removeItem(k),
+      setItem(k, v) {
+        if (failWrites) {
+          throw Object.assign(new Error('Quota exceeded'), { name: 'QuotaExceededError' });
+        }
+        backing.setItem(k, v);
+      },
+    };
+    const qStore = createStudioStateStore(quotaStorage);
+    expect(qStore.saveDraft(s0)).toBe(true);
+    expect(qStore.recordStarterWin(1, false)).toEqual({
+      beaten: true,
+      allStars: false,
+      verified: false,
+    });
+
+    failWrites = true;
+    expect(qStore.saveDraft(makeStageWithSeed(909, 2))).toBe(false);
+    expect(qStore.loadDraft()?.seed).toBe(303);
+    expect(qStore.recordStarterWin(1, true)).toEqual({
+      beaten: true,
+      allStars: false,
+      verified: false,
+    });
+    expect(qStore.getStarterSeal(1).allStars).toBe(false);
+    expect(qStore.recordStageWin(qr0, { allStars: true, creatorVerified: true })).toEqual({
+      beaten: false,
+      allStars: false,
+      verified: false,
+    });
+    expect(qStore.getStageSeal(qr0).beaten).toBe(false);
+  });
+
+  it('merges starter and stage seals monotonically without downgrading existing true flags', () => {
+    const storage = makeMemoryStorage();
+    const store = createStudioStateStore(storage);
+
+    expect(store.getStarterSeal(0)).toEqual({ beaten: false, allStars: false, verified: false });
+    expect(store.getStarterSeal(-1)).toEqual({ beaten: false, allStars: false, verified: false });
+    expect(store.getStarterSeal(99)).toEqual({ beaten: false, allStars: false, verified: false });
+
+    // Starter win: false -> true, then true stays true even if later win has allStars: false
+    expect(store.recordStarterWin(2, false)).toEqual({
+      beaten: true,
+      allStars: false,
+      verified: false,
+    });
+    expect(store.recordStarterWin(2, true)).toEqual({
+      beaten: true,
+      allStars: true,
+      verified: false,
+    });
+    expect(store.recordStarterWin(2, false)).toEqual({
+      beaten: true,
+      allStars: true,
+      verified: false,
+    });
+
+    // Stage win: beaten + allStars + creatorVerified never downgrade
+    const qrA = encodeOrThrow(makeStageWithSeed(501, 0));
+    expect(store.getStageSeal(qrA)).toEqual({ beaten: false, allStars: false, verified: false });
+
+    expect(store.recordStageWin(`  ${qrA} `, { allStars: true, creatorVerified: false })).toEqual({
+      beaten: true,
+      allStars: true,
+      verified: false,
+    });
+    expect(store.recordStageWin(qrA, { allStars: false, creatorVerified: true })).toEqual({
+      beaten: true,
+      allStars: true,
+      verified: true,
+    });
+    expect(store.recordStageWin(qrA, { allStars: false, creatorVerified: false })).toEqual({
+      beaten: true,
+      allStars: true,
+      verified: true,
+    });
+
+    // Returned seals are defensive clones
+    const sealCopy = store.getStageSeal(qrA);
+    sealCopy.beaten = false;
+    sealCopy.verified = false;
+    expect(store.getStageSeal(qrA)).toEqual({ beaten: true, allStars: true, verified: true });
+
+    // Persists across reloads
+    const reloaded = createStudioStateStore(storage);
+    expect(reloaded.getStarterSeal(2)).toEqual({ beaten: true, allStars: true, verified: false });
+    expect(reloaded.getStageSeal(qrA)).toEqual({ beaten: true, allStars: true, verified: true });
+  });
+
+  it('caps stage seals at 128 entries and persists zero PII, zero timestamps, and zero raw qrText in seals', () => {
+    const storage = makeMemoryStorage();
+    const store = createStudioStateStore(storage);
+
+    const qrs: string[] = [];
+    for (let i = 0; i < 140; i += 1) {
+      const qr = encodeOrThrow(makeStageWithSeed(1000 + i, i % 3));
+      qrs.push(qr);
+      store.recordStageWin(qr, { allStars: i % 2 === 0, creatorVerified: i % 5 === 0 });
+    }
+    store.recordStarterWin(0, true);
+
+    const raw = storage.getItem(STUDIO_STATE_LIMITS.SEALS_KEY);
+    expect(raw).not.toBeNull();
+    if (!raw) return;
+
+    const parsed = JSON.parse(raw) as {
+      version: number;
+      starters: Record<string, Record<string, unknown>>;
+      stages: Record<string, Record<string, unknown>>;
+    };
+
+    expect(Object.keys(parsed).sort()).toEqual(['stages', 'starters', 'version']);
+    expect(parsed.version).toBe(1);
+    expect(Object.keys(parsed.stages).length).toBe(STUDIO_STATE_LIMITS.MAX_STAGE_SEALS);
+    expect(raw.includes(QR_PREFIX)).toBe(false);
+
+    const uuidRe = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+    const isoDateRe = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+    expect(uuidRe.test(raw)).toBe(false);
+    expect(isoDateRe.test(raw)).toBe(false);
+
+    for (const [k, val] of Object.entries(parsed.stages)) {
+      expect(k).toMatch(/^h[0-9a-f]{8}$/);
+      expect(Object.keys(val).sort()).toEqual(['allStars', 'beaten', 'verified']);
+    }
+
+    // Oldest entries evicted, newest 128 preserved
+    expect(store.getStageSeal(qrs[0]!).beaten).toBe(false);
+    expect(store.getStageSeal(qrs[139]!).beaten).toBe(true);
+
+    // Corrupt / tampered seals JSON on load is sanitized cleanly
+    const tampered = createStudioStateStore(
+      makeMemoryStorage({
+        [STUDIO_STATE_LIMITS.SEALS_KEY]: JSON.stringify({
+          version: 1,
+          starters: {
+            '0': { beaten: true, allStars: 'yes', verified: false, userName: 'Bob', ts: 1700000000 },
+            '99': { beaten: true, allStars: true, verified: true },
+          },
+          stages: {
+            h1234abcd: { beaten: true, allStars: false, verified: true, email: 'a@b.c' },
+            'alice-uuid-key': { beaten: true, allStars: true, verified: true },
+          },
+        }),
+      }),
+    );
+    expect(tampered.getStarterSeal(0)).toEqual({ beaten: true, allStars: false, verified: false });
+    expect(tampered.getStarterSeal(99)).toEqual({ beaten: false, allStars: false, verified: false });
+    expect(typeof studioState.loadDraft).toBe('function');
+    expect(typeof studioState.getStageSeal).toBe('function');
   });
 });

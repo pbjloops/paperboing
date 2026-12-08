@@ -8,6 +8,7 @@
  */
 
 import { THEME, type IconId, type QrMatrix, type StageData } from '../core/types';
+import { drawCrayonSceneCanvas } from './crayonArt';
 import type { QrLinkMode } from './urlCodec';
 
 export interface CardPngOptions {
@@ -1232,12 +1233,11 @@ function drawFrontCard(ctx: CanvasRenderingContext2D, opts: CardPngOptions): voi
   ctx.fill();
   ctx.clip();
 
-  if (opts.thumbCanvas && opts.thumbCanvas.width > 0 && opts.thumbCanvas.height > 0) {
-    const artSource = inkSaver
-      ? convertCanvasToCrayonLineArt(opts.thumbCanvas)
-      : opts.thumbCanvas;
+  if (inkSaver) {
+    drawCrayonSceneCanvas(ctx, artX, artY, artW, artH, opts.stage);
+  } else if (opts.thumbCanvas && opts.thumbCanvas.width > 0 && opts.thumbCanvas.height > 0) {
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(artSource, artX, artY, artW, artH);
+    ctx.drawImage(opts.thumbCanvas, artX, artY, artW, artH);
   }
   ctx.restore();
 
@@ -1278,11 +1278,11 @@ function drawFrontCard(ctx: CanvasRenderingContext2D, opts: CardPngOptions): voi
   drawEmblemIcon(ctx, opts.stage.iconId, centerX, emblemY, 41, inkSaver);
 
   if (inkSaver) {
-    // Blank/colorable crayon title ribbon with crisp outline border & dotted writing line
-    const ribbonW = CARD_WIDTH - 88;
-    const ribbonH = 62;
+    // Blank/colorable crayon title ribbon with crisp outline border & comfortable handwriting line (~7.5mm)
+    const ribbonW = CARD_WIDTH - 84;
+    const ribbonH = 74;
     const ribbonX = centerX - ribbonW / 2;
-    const ribbonY = emblemY + 56;
+    const ribbonY = emblemY + 54;
     roundedRectPath(ctx, ribbonX, ribbonY, ribbonW, ribbonH, 18);
     ctx.fillStyle = '#FFFFFF';
     ctx.fill();
@@ -1290,7 +1290,7 @@ function drawFrontCard(ctx: CanvasRenderingContext2D, opts: CardPngOptions): voi
     ctx.strokeStyle = '#1E293B';
     ctx.stroke();
 
-    const lineY = ribbonY + ribbonH - 16;
+    const lineY = ribbonY + ribbonH - 18;
     ctx.fillStyle = '#64748B';
     for (let dx = ribbonX + 26; dx <= ribbonX + ribbonW - 26; dx += 12) {
       ctx.beginPath();
@@ -1299,7 +1299,7 @@ function drawFrontCard(ctx: CanvasRenderingContext2D, opts: CardPngOptions): voi
     }
 
     // Colorable outline trio dots
-    const dotsY = emblemY + 144;
+    const dotsY = emblemY + 150;
     for (let i = 0; i < 3; i++) {
       ctx.beginPath();
       ctx.arc(centerX + (i - 1) * 28, dotsY, 7, 0, Math.PI * 2);

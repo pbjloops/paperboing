@@ -202,13 +202,34 @@ export type StringKey =
   | 'cardNoun_12'
   | 'cardNoun_13'
   | 'cardNoun_14'
-  | 'cardNoun_15';
+  | 'cardNoun_15'
+  | 'redo'
+  | 'blankStage'
+  | 'stageChanged'
+  | 'buildLock'
+  | 'cardRemixable'
+  | 'cardPlayLock'
+  | 'qrClarityEasy'
+  | 'qrClarityGood'
+  | 'qrClarityDense'
+  | 'missingCrownWarn'
+  | 'missingWinRuleWarn'
+  | 'duplexFlipLongEdge'
+  | 'selectAllToggle'
+  | 'verifiedSeal'
+  | 'beatenSeal'
+  | 'allStarsSeal'
+  | 'printSingleShort'
+  | 'keyHintMove'
+  | 'playLockHint'
+  | 'autoRuleAdded'
+  | 'crayonHandwriteHint';
 
 export const STRINGS: Record<Lang, Record<StringKey, string>> = {
   en: {
     appName: 'PaperBoing',
     play: 'Play',
-    edit: 'Edit',
+    edit: 'Build',
     stamp: 'Stamp',
     coop: '2P',
     qrCard: 'QR',
@@ -406,6 +427,27 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     cardNoun_13: 'Crate',
     cardNoun_14: 'Cloud',
     cardNoun_15: 'Rocket',
+    redo: 'Redo',
+    blankStage: 'Blank Floor',
+    stageChanged: 'Stage changed',
+    buildLock: 'Play Lock',
+    cardRemixable: 'Remixable',
+    cardPlayLock: 'Play-Locked',
+    qrClarityEasy: 'Easy Scan',
+    qrClarityGood: 'Good Scan',
+    qrClarityDense: 'Dense QR',
+    missingCrownWarn: 'Add a Crown to win!',
+    missingWinRuleWarn: 'Add a Win rule!',
+    duplexFlipLongEdge: 'Flip on Long Edge',
+    selectAllToggle: 'Select All',
+    verifiedSeal: 'Verified!',
+    beatenSeal: 'Beaten',
+    allStarsSeal: 'All Stars',
+    printSingleShort: 'Print',
+    keyHintMove: 'Move & Jump',
+    playLockHint: 'Unlock in Controllers',
+    autoRuleAdded: 'Rule added!',
+    crayonHandwriteHint: 'Write name by hand',
   },
   de: {
     appName: 'PaperBoing',
@@ -608,6 +650,27 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     cardNoun_13: 'Kiste',
     cardNoun_14: 'Wolke',
     cardNoun_15: 'Rakete',
+    redo: 'Wiederholen',
+    blankStage: 'Leerer Boden',
+    stageChanged: 'Level geändert',
+    buildLock: 'Spiel-Sperre',
+    cardRemixable: 'Bearbeitbar',
+    cardPlayLock: 'Spielgesperrt',
+    qrClarityEasy: 'Leicht scanbar',
+    qrClarityGood: 'Gut scanbar',
+    qrClarityDense: 'Dichter QR',
+    missingCrownWarn: 'Krone fehlt zum Gewinnen!',
+    missingWinRuleWarn: 'Gewinn-Regel fehlt!',
+    duplexFlipLongEdge: 'Lange Kante wenden',
+    selectAllToggle: 'Alle wählen',
+    verifiedSeal: 'Geprüft!',
+    beatenSeal: 'Geschafft',
+    allStarsSeal: 'Alle Sterne',
+    printSingleShort: 'Drucken',
+    keyHintMove: 'Laufen & Hüpfen',
+    playLockHint: 'In Steuerung entsperren',
+    autoRuleAdded: 'Regel ergänzt!',
+    crayonHandwriteHint: 'Name per Hand schreiben',
   },
 };
 

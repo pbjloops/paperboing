@@ -46,12 +46,23 @@ export type StampTool =
   | { kind: 'actor'; actor: ActorKind; param?: number }
   | { kind: 'eraser' };
 
+export interface RenderPrevSnapshot {
+  players: ReadonlyArray<{ id: 0 | 1; x: number; y: number }>;
+  movers: ReadonlyArray<{ x: number; y: number }>;
+  critters: ReadonlyArray<{ x: number; y: number; alive: boolean }>;
+}
+
 export interface RenderOptions {
   mode: 'play' | 'edit';
   hoverCell: { gx: number; gy: number } | null;
   stampTool: StampTool;
   timeSec: number;
   snowEnabled?: boolean;
+  alpha?: number; // 0..1 interpolation factor (default 1)
+  prevSnapshot?: RenderPrevSnapshot | null;
+  ghostTrail?: ReadonlyArray<{ x: number; y: number }>;
+  stampBurst?: { col: number; row: number; age: number } | null;
+  editMode?: boolean;
 }
 
 type ParticleStyle =
@@ -90,24 +101,84 @@ interface StageViewport {
 
 const CONFETTI_COLORS = ['#FF5A5F', '#FFD43B', '#39C05E', '#38A6FF', '#A77BFA', '#FF9F43'];
 const SPARK_COLORS = ['#FFD43B', '#FFF9D6', '#66DF82', '#5EADFA', '#FF836E'];
+const STATIC_TILE_PAD_CSS = 8;
+const MAX_GLOW_SPRITES = 32;
+const MAX_SPRING_ARC_CACHE = 64;
+const INTERP_SNAP_DIST = 1.5;
+
+interface CachedCrateCoord {
+  gx: number;
+  gy: number;
+  idx: number;
+}
+
+interface CachedCanvasRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+function createEmptyParticle(): FxParticle {
+  return {
+    style: 'dust',
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    size: 0,
+    angle: 0,
+    spin: 0,
+    color: '#FFFFFF',
+    life: 0,
+    maxLife: 1,
+  };
+}
 
 export class StageRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
-  private particles: FxParticle[] = [];
+  // Fixed-size preallocated circular ring buffer for O(1) particle emission (zero Array.shift)
+  private readonly particleRing: FxParticle[] = Array.from(
+    { length: LIMITS.MAX_PARTICLES },
+    createEmptyParticle,
+  );
+  private particleHead = 0;
+  private particleCount = 0;
   private fxSeed = 1337;
   private lastTwoPlayer = false;
   private lastRules: StageData['rules'] = [];
   private lastPlayerCoords: Array<{ x: number; y: number }> = [];
   private lastDustColor = '#FFF4E2';
 
-  // Performance caches: preallocated crumble state table, ResizeObserver viewport cache, sky gradient cache
+  // Performance caches: crumble state table, ResizeObserver viewport/rect cache, sky gradient cache
   private readonly crumbleStateTable = new Uint8Array(TILE_COUNT);
   private cachedCssW = 0;
   private cachedCssH = 0;
+  private cachedRect: CachedCanvasRect | null = null;
+  private lastRenderMode: 'play' | 'edit' | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private cachedSkyKey = '';
   private cachedSkyGrad: CanvasGradient | null = null;
+
+  // Offscreen static-layer caches (sky + hills, and side-bleed + static tiles)
+  private staticBgCanvas: HTMLCanvasElement | null = null;
+  private staticBgCtx: CanvasRenderingContext2D | null = null;
+  private staticBgKey = '';
+  private staticTilesCanvas: HTMLCanvasElement | null = null;
+  private staticTilesCtx: CanvasRenderingContext2D | null = null;
+  private staticTilesKey = '';
+  private staticTilesPadPx = STATIC_TILE_PAD_CSS;
+  private staticCacheValid = false;
+  private readonly cachedTilesSnapshot = new Uint8Array(TILE_COUNT);
+  private cachedCrateCoords: CachedCrateCoord[] = [];
+  private offscreenCanvasUnavailable = false;
+
+  // Reusable pre-rendered radial glow sprites & cached spring preview trajectories
+  private readonly glowSpriteCache = new Map<string, HTMLCanvasElement>();
+  private readonly springArcCache = new Map<string, ReadonlyArray<{ x: number; y: number }>>();
+  private lastSpringBlockingSig = '';
+  private cachedGateSolidSet = new Set<number>();
 
   // Accessibility: live prefers-reduced-motion: reduce tracking
   private reducedMotion = false;
@@ -126,7 +197,7 @@ export class StageRenderer {
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false }) ?? canvas.getContext('2d');
     if (!ctx) {
       throw new Error('Canvas 2D context unavailable');
     }
@@ -152,6 +223,7 @@ export class StageRenderer {
         this.resizeObserver = new ResizeObserver((entries) => {
           const entry = entries[0];
           if (!entry) return;
+          this.invalidateRectCache();
           const w = Math.round(entry.contentRect.width);
           const h = Math.round(entry.contentRect.height);
           if (w > 0 && h > 0 && (w !== this.cachedCssW || h !== this.cachedCssH)) {
@@ -159,6 +231,7 @@ export class StageRenderer {
             this.cachedCssH = h;
             this.cachedSkyKey = '';
             this.cachedSkyGrad = null;
+            this.invalidateStaticCache();
           }
         });
         this.resizeObserver.observe(this.canvas);
@@ -177,10 +250,29 @@ export class StageRenderer {
       this.motionMql.removeEventListener('change', this.onMotionChangeBound);
       this.motionMql = null;
     }
+    this.staticBgCanvas = null;
+    this.staticBgCtx = null;
+    this.staticTilesCanvas = null;
+    this.staticTilesCtx = null;
+    this.glowSpriteCache.clear();
+    this.springArcCache.clear();
+    this.cachedRect = null;
   }
 
   public isReducedMotion(): boolean {
     return this.reducedMotion;
+  }
+
+  public invalidateStaticCache(): void {
+    this.staticCacheValid = false;
+    this.staticBgKey = '';
+    this.staticTilesKey = '';
+    this.springArcCache.clear();
+    this.lastSpringBlockingSig = '';
+  }
+
+  public invalidateRectCache(): void {
+    this.cachedRect = null;
   }
 
   public invalidateViewport(): void {
@@ -188,6 +280,8 @@ export class StageRenderer {
     this.cachedCssH = 0;
     this.cachedSkyKey = '';
     this.cachedSkyGrad = null;
+    this.invalidateRectCache();
+    this.invalidateStaticCache();
   }
 
   private nextFxRand(): number {
@@ -197,7 +291,8 @@ export class StageRenderer {
   }
 
   public clearParticles(): void {
-    this.particles = [];
+    this.particleHead = 0;
+    this.particleCount = 0;
   }
 
   public consumeEvents(events: readonly SimEvent[]): void {
@@ -394,9 +489,14 @@ export class StageRenderer {
   }
 
   public stepParticles(dt: number): void {
-    let writeIdx = 0;
-    for (let i = 0; i < this.particles.length; i++) {
-      const p = this.particles[i];
+    const cap = this.particleRing.length;
+    if (this.particleCount === 0 || cap === 0) return;
+
+    let newCount = 0;
+    const head = this.particleHead;
+    for (let i = 0; i < this.particleCount; i++) {
+      const readSlot = (head + i) % cap;
+      const p = this.particleRing[readSlot];
       if (!p) continue;
       p.life += dt;
       if (p.life >= p.maxLife) continue;
@@ -425,16 +525,47 @@ export class StageRenderer {
         p.y += p.vy * dt;
       }
 
-      this.particles[writeIdx++] = p;
+      const writeSlot = (head + newCount) % cap;
+      if (writeSlot !== readSlot) {
+        const swap = this.particleRing[writeSlot]!;
+        this.particleRing[writeSlot] = p;
+        this.particleRing[readSlot] = swap;
+      }
+      newCount++;
     }
-    this.particles.length = writeIdx;
+    this.particleCount = newCount;
+    if (newCount === 0) {
+      this.particleHead = 0;
+    }
   }
 
   private pushParticle(p: FxParticle): void {
-    if (this.particles.length >= LIMITS.MAX_PARTICLES) {
-      this.particles.shift();
+    const cap = this.particleRing.length;
+    if (cap === 0) return;
+
+    let slotIdx: number;
+    if (this.particleCount < cap) {
+      slotIdx = (this.particleHead + this.particleCount) % cap;
+      this.particleCount++;
+    } else {
+      // O(1) ring eviction: overwrite oldest slot and advance head
+      slotIdx = this.particleHead;
+      this.particleHead = (this.particleHead + 1) % cap;
     }
-    this.particles.push(p);
+
+    const dst = this.particleRing[slotIdx];
+    if (!dst) return;
+    dst.style = p.style;
+    dst.x = p.x;
+    dst.y = p.y;
+    dst.vx = p.vx;
+    dst.vy = p.vy;
+    dst.size = p.size;
+    dst.angle = p.angle;
+    dst.spin = p.spin;
+    dst.color = p.color;
+    dst.life = p.life;
+    dst.maxLife = p.maxLife;
   }
 
   private spawnFx(kind: string, x: number, y: number): void {
@@ -592,8 +723,13 @@ export class StageRenderer {
   }
 
   public clientToGrid(clientX: number, clientY: number): { gx: number; gy: number } | null {
-    const rect = this.canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
+    let rect = this.cachedRect;
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      const live = this.canvas.getBoundingClientRect();
+      if (live.width <= 0 || live.height <= 0) return null;
+      rect = { left: live.left, top: live.top, width: live.width, height: live.height };
+      this.cachedRect = rect;
+    }
     const x = clientX - rect.left;
     const y = clientY - rect.top;
     const vp = this.computeViewport(rect.width, rect.height);
@@ -613,6 +749,12 @@ export class StageRenderer {
   }
 
   public render(stage: StageData, sim: SimState, opts: RenderOptions): void {
+    if (this.lastRenderMode !== null && this.lastRenderMode !== opts.mode) {
+      // Switching Play <-> Edit can shift canvas top offset when the stamp bar toggles
+      this.invalidateRectCache();
+    }
+    this.lastRenderMode = opts.mode;
+
     let cssW = this.cachedCssW;
     let cssH = this.cachedCssH;
     if (cssW <= 0 || cssH <= 0) {
@@ -622,6 +764,12 @@ export class StageRenderer {
       if (cssW > 0 && cssH > 0) {
         this.cachedCssW = cssW;
         this.cachedCssH = cssH;
+        this.cachedRect = {
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+        };
       }
     }
     cssW = Math.max(160, cssW);
@@ -635,18 +783,33 @@ export class StageRenderer {
       this.canvas.height = targetH;
       this.cachedSkyKey = '';
       this.cachedSkyGrad = null;
+      this.invalidateStaticCache();
     }
 
     const vp = this.computeViewport(cssW, cssH);
     this.lastVp = vp;
     this.lastTwoPlayer = stage.twoPlayer;
     this.lastRules = stage.rules;
-    this.lastPlayerCoords = sim.players.map((p) => ({ x: p.x, y: p.y }));
+    this.lastPlayerCoords.length = sim.players.length;
+    for (let i = 0; i < sim.players.length; i++) {
+      const p = sim.players[i]!;
+      const slot = this.lastPlayerCoords[i];
+      if (slot) {
+        slot.x = p.x;
+        slot.y = p.y;
+      } else {
+        this.lastPlayerCoords[i] = { x: p.x, y: p.y };
+      }
+    }
     this.lastDustColor = getThemeProfile(stage.themeId).dustColor;
 
     this.ctx.save();
-    this.ctx.scale(dpr, dpr);
-    this.drawScene(this.ctx, vp, stage, sim, opts, true);
+    if (typeof this.ctx.setTransform === 'function') {
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    } else {
+      this.ctx.scale(dpr, dpr);
+    }
+    this.drawScene(this.ctx, vp, stage, sim, opts, true, dpr, true);
     this.ctx.restore();
   }
 
@@ -693,12 +856,228 @@ export class StageRenderer {
         timeSec: 1.2,
       },
       false,
+      1,
+      false,
     );
     ctx.restore();
   }
 
   public getLastViewport(): StageViewport {
     return this.lastVp;
+  }
+
+  private createOffscreenSurface(
+    widthPx: number,
+    heightPx: number,
+    opaque: boolean,
+  ): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
+    if (this.offscreenCanvasUnavailable || typeof document === 'undefined') {
+      return null;
+    }
+    try {
+      const c = document.createElement('canvas');
+      c.width = widthPx;
+      c.height = heightPx;
+      const g = opaque ? (c.getContext('2d', { alpha: false }) ?? c.getContext('2d')) : c.getContext('2d');
+      if (!g || typeof g.setTransform !== 'function') {
+        this.offscreenCanvasUnavailable = true;
+        return null;
+      }
+      return { canvas: c, ctx: g };
+    } catch {
+      this.offscreenCanvasUnavailable = true;
+      return null;
+    }
+  }
+
+  private drawRadialGlow(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    radius: number,
+    innerColor: string,
+    outerColor: string,
+    innerStopFrac: number,
+  ): void {
+    if (radius <= 0.5) return;
+    const bucketR = Math.max(32, Math.min(128, Math.ceil(radius / 32) * 32));
+    const stopKey = Math.round(Math.max(0, Math.min(0.9, innerStopFrac)) * 100);
+    const key = `${innerColor}|${outerColor}|${stopKey}|${bucketR}`;
+
+    let sprite = this.glowSpriteCache.get(key);
+    if (!sprite && !this.offscreenCanvasUnavailable) {
+      const surface = this.createOffscreenSurface(bucketR * 2, bucketR * 2, false);
+      if (surface && typeof surface.ctx.createRadialGradient === 'function') {
+        const g = surface.ctx;
+        const grad = g.createRadialGradient(
+          bucketR,
+          bucketR,
+          bucketR * (stopKey / 100),
+          bucketR,
+          bucketR,
+          bucketR,
+        );
+        grad.addColorStop(0, innerColor);
+        grad.addColorStop(1, outerColor);
+        g.fillStyle = grad;
+        g.fillRect(0, 0, bucketR * 2, bucketR * 2);
+        if (this.glowSpriteCache.size >= MAX_GLOW_SPRITES) {
+          this.glowSpriteCache.clear();
+        }
+        this.glowSpriteCache.set(key, surface.canvas);
+        sprite = surface.canvas;
+      }
+    }
+
+    if (sprite) {
+      ctx.drawImage(sprite, cx - radius, cy - radius, radius * 2, radius * 2);
+      return;
+    }
+
+    // Headless/mock fallback when offscreen canvas is unavailable
+    if (typeof ctx.createRadialGradient === 'function') {
+      const grad = ctx.createRadialGradient(cx, cy, radius * innerStopFrac, cx, cy, radius);
+      grad.addColorStop(0, innerColor);
+      grad.addColorStop(1, outerColor);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = innerColor;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius * 0.72, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  private tilesMatchSnapshot(tiles: Uint8Array): boolean {
+    if (tiles.length !== TILE_COUNT) return false;
+    for (let i = 0; i < TILE_COUNT; i++) {
+      if (tiles[i] !== this.cachedTilesSnapshot[i]) return false;
+    }
+    return true;
+  }
+
+  private ensureStaticLayers(
+    vp: StageViewport,
+    stage: StageData,
+    pal: ThemeProfile,
+    dpr: number,
+  ): boolean {
+    if (this.offscreenCanvasUnavailable) return false;
+
+    const targetW = Math.round(vp.cssW * dpr);
+    const targetH = Math.round(vp.cssH * dpr);
+    const padPx = Math.round(STATIC_TILE_PAD_CSS * dpr);
+    const bgKey = `${pal.id}:${vp.cssW}:${vp.cssH}:${dpr}:${vp.offsetX}:${vp.offsetY}:${vp.tileSize.toFixed(3)}`;
+    const tilesKey = `${bgKey}:${stage.seed}`;
+
+    // 1. Static Sky + Rolling Hills layer
+    if (!this.staticBgCanvas || !this.staticBgCtx) {
+      const surf = this.createOffscreenSurface(targetW, targetH, true);
+      if (!surf) return false;
+      this.staticBgCanvas = surf.canvas;
+      this.staticBgCtx = surf.ctx;
+      this.staticBgKey = '';
+    }
+    if (!this.staticCacheValid || this.staticBgKey !== bgKey) {
+      if (this.staticBgCanvas.width !== targetW || this.staticBgCanvas.height !== targetH) {
+        this.staticBgCanvas.width = targetW;
+        this.staticBgCanvas.height = targetH;
+      }
+      const bgCtx = this.staticBgCtx;
+      bgCtx.save();
+      bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.drawStaticSkyAndHills(bgCtx, vp, pal);
+      bgCtx.restore();
+      this.staticBgKey = bgKey;
+    }
+
+    // 2. Static Side-Bleed + Static Tiles (DIRT, GRASS, SPIKE, BRIDGE, ICE)
+    const tilesW = targetW + padPx * 2;
+    const tilesH = targetH + padPx * 2;
+    if (!this.staticTilesCanvas || !this.staticTilesCtx) {
+      const surf = this.createOffscreenSurface(tilesW, tilesH, false);
+      if (!surf) return false;
+      this.staticTilesCanvas = surf.canvas;
+      this.staticTilesCtx = surf.ctx;
+      this.staticTilesKey = '';
+    }
+
+    const tilesNeedRebuild =
+      !this.staticCacheValid ||
+      this.staticTilesKey !== tilesKey ||
+      !this.tilesMatchSnapshot(stage.tiles);
+
+    if (tilesNeedRebuild) {
+      if (this.staticTilesCanvas.width !== tilesW || this.staticTilesCanvas.height !== tilesH) {
+        this.staticTilesCanvas.width = tilesW;
+        this.staticTilesCanvas.height = tilesH;
+      }
+      this.staticTilesPadPx = padPx;
+      const tCtx = this.staticTilesCtx;
+      tCtx.save();
+      tCtx.setTransform(1, 0, 0, 1, 0, 0);
+      tCtx.clearRect(0, 0, tilesW, tilesH);
+      tCtx.setTransform(dpr, 0, 0, dpr, padPx, padPx);
+      tCtx.translate(vp.offsetX, vp.offsetY);
+      this.drawSideBleedTerrain(tCtx, vp, stage, pal);
+      this.drawStaticTiles(tCtx, vp.tileSize, stage, pal);
+      tCtx.restore();
+
+      // Snapshot tiles & pre-index dynamic CRATE tiles
+      const len = Math.min(TILE_COUNT, stage.tiles.length);
+      for (let i = 0; i < len; i++) {
+        this.cachedTilesSnapshot[i] = stage.tiles[i]!;
+      }
+      this.cachedCrateCoords = [];
+      for (let gy = 0; gy < GRID_H; gy++) {
+        for (let gx = 0; gx < GRID_W; gx++) {
+          const idx = tileIndex(gx, gy);
+          if ((stage.tiles[idx] as TileId) === TILE.CRATE) {
+            this.cachedCrateCoords.push({ gx, gy, idx });
+          }
+        }
+      }
+      this.staticTilesKey = tilesKey;
+      this.staticCacheValid = true;
+    }
+
+    return true;
+  }
+
+  private resolveInterpolatedPos(
+    currX: number,
+    currY: number,
+    prevX: number,
+    prevY: number,
+    alpha: number,
+  ): { x: number; y: number } {
+    if (alpha >= 1 || Math.hypot(currX - prevX, currY - prevY) > INTERP_SNAP_DIST) {
+      return { x: currX, y: currY };
+    }
+    return {
+      x: prevX + (currX - prevX) * alpha,
+      y: prevY + (currY - prevY) * alpha,
+    };
+  }
+
+  private resolvePlayerRenderPos(
+    player: PlayerState,
+    prevPlayers: RenderPrevSnapshot['players'] | undefined,
+    alpha: number,
+  ): { x: number; y: number } {
+    if (!prevPlayers || alpha >= 1) {
+      return { x: player.x, y: player.y };
+    }
+    for (let i = 0; i < prevPlayers.length; i++) {
+      const pp = prevPlayers[i];
+      if (pp && pp.id === player.id) {
+        return this.resolveInterpolatedPos(player.x, player.y, pp.x, pp.y, alpha);
+      }
+    }
+    return { x: player.x, y: player.y };
   }
 
   private drawScene(
@@ -708,41 +1087,71 @@ export class StageRenderer {
     sim: SimState,
     opts: RenderOptions,
     includeParticles: boolean,
+    dpr: number,
+    useStaticCache: boolean,
   ): void {
     const pal = getThemeProfile(stage.themeId);
     const reduced = includeParticles && this.reducedMotion;
     const t = opts.timeSec;
     const ambientT = reduced ? 1.2 : t;
     const snowActive = pal.hasSnow && (opts.snowEnabled ?? true);
+    const isEdit = opts.mode === 'edit' || Boolean(opts.editMode);
+    const effectiveMode: 'play' | 'edit' = isEdit ? 'edit' : 'play';
+    const rawAlpha = opts.alpha ?? 1;
+    const alpha = rawAlpha <= 0 ? 0 : rawAlpha >= 1 ? 1 : rawAlpha;
+    const prevSnapshot = !isEdit && alpha < 1 ? (opts.prevSnapshot ?? null) : null;
 
     // Gentle damped screen shake (capped <= 5px, suppressed under prefers-reduced-motion)
     let shakeX = 0;
     let shakeY = 0;
-    if (!reduced && opts.mode === 'play' && sim.screenShake > 0) {
+    if (!reduced && !isEdit && sim.screenShake > 0) {
       const amp = Math.min(5, sim.screenShake * 0.42);
       shakeX = Math.sin(t * 55) * amp;
       shakeY = Math.cos(t * 47) * amp * 0.7;
     }
 
-    // 1. Sky + Sun/Moon + Drifting Clouds + Rolling Hills across full canvas
-    this.drawSkyAndHills(ctx, vp, pal, ambientT);
+    const staticReady =
+      useStaticCache &&
+      typeof ctx.setTransform === 'function' &&
+      this.ensureStaticLayers(vp, stage, pal, dpr);
+
+    // 1. Static Sky + Rolling Hills (cached offscreen on main canvas) + Dynamic Sky Accents
+    if (staticReady && this.staticBgCanvas) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(this.staticBgCanvas, 0, 0);
+      ctx.restore();
+    } else {
+      this.drawStaticSkyAndHills(ctx, vp, pal);
+    }
+    this.drawDynamicSkyAccents(ctx, vp, pal, ambientT);
 
     // 1b. Stateless background winter snowfall (behind terrain & actors)
     if (snowActive) {
       drawWinterSnowLayer(ctx, vp, stage.seed, t, 'back', {
-        mode: opts.mode,
+        mode: effectiveMode,
         reducedMotion: reduced,
         enabled: true,
       });
     }
 
+    // 2 & 3. Static Side-Bleed + Static Tiles (offscreen blit when cached, else direct)
+    if (staticReady && this.staticTilesCanvas) {
+      const padPx = this.staticTilesPadPx;
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(
+        this.staticTilesCanvas,
+        -padPx + Math.round(shakeX * dpr),
+        -padPx + Math.round(shakeY * dpr),
+      );
+      ctx.restore();
+    }
+
     ctx.save();
     ctx.translate(vp.offsetX + shakeX, vp.offsetY + shakeY);
 
-    // 2. Seamless scenic side-bleed ground for leftmost/rightmost columns
-    this.drawSideBleedTerrain(ctx, vp, stage, pal);
-
-    // 3. Static tiles (Grass, Dirt, Crate, Spike, Bridge, Ice) using preallocated Uint8Array(160)
+    // Prepare crumble state table for dynamic CRATE tiles
     this.crumbleStateTable.fill(0);
     for (let i = 0; i < sim.crumbles.length; i++) {
       const c = sim.crumbles[i];
@@ -750,15 +1159,39 @@ export class StageRenderer {
         this.crumbleStateTable[tileIndex(c.gx, c.gy)] = c.state;
       }
     }
-    this.drawTiles(ctx, vp.tileSize, stage, this.crumbleStateTable, pal, t);
 
-    // 4. Moving platforms & their subtle tracks
-    this.drawMovers(ctx, vp.tileSize, sim.movers);
+    if (staticReady) {
+      // Only draw animated/crumbling CRATE tiles on the dynamic pass
+      for (let i = 0; i < this.cachedCrateCoords.length; i++) {
+        const cr = this.cachedCrateCoords[i]!;
+        const crumbleState = this.crumbleStateTable[cr.idx] ?? 0;
+        this.drawCrateTile(ctx, cr.gx * vp.tileSize, cr.gy * vp.tileSize, vp.tileSize, crumbleState, t, pal);
+      }
+    } else {
+      this.drawSideBleedTerrain(ctx, vp, stage, pal);
+      this.drawStaticTiles(ctx, vp.tileSize, stage, pal);
+      for (let gy = 0; gy < GRID_H; gy++) {
+        for (let gx = 0; gx < GRID_W; gx++) {
+          if (this.getTile(stage, gx, gy) === TILE.CRATE) {
+            const crumbleState = this.crumbleStateTable[tileIndex(gx, gy)] ?? 0;
+            this.drawCrateTile(ctx, gx * vp.tileSize, gy * vp.tileSize, vp.tileSize, crumbleState, t, pal);
+          }
+        }
+      }
+    }
+
+    // 4. Moving platforms & their subtle tracks (smoothly interpolated at 60/120Hz)
+    this.drawMovers(ctx, vp.tileSize, sim.movers, prevSnapshot?.movers, alpha);
 
     // 4b. Edit-mode subtle dashed tethers (Star -> Locked Crown, Switch -> Gate) behind actors
-    if (opts.mode === 'edit') {
+    if (isEdit) {
       this.drawEditStarTethers(ctx, vp.tileSize, stage, ambientT);
       this.drawEditSwitchTethers(ctx, vp.tileSize, stage, ambientT);
+    }
+
+    // 4c. Mario Maker-style Last-Run Frog Ghost Trail in Build/Edit mode
+    if (isEdit && opts.ghostTrail && opts.ghostTrail.length > 0) {
+      this.drawGhostTrail(ctx, vp.tileSize, opts.ghostTrail, pal);
     }
 
     // 5. Stage Actors (Gate, Shroom, Flower, Switch, Spring, Portal, Star, Chili, Critter, Crown)
@@ -767,12 +1200,14 @@ export class StageRenderer {
       vp.tileSize,
       sim.entities,
       ambientT,
-      opts.mode,
+      effectiveMode,
       sim.coinsCollected,
       sim.coinsTotal,
       sim.switchOn,
       sim.pressureHeld,
       pal,
+      prevSnapshot?.critters,
+      alpha,
     );
 
     // 6. Dotted Parabolic Jump Trails (behind frogs)
@@ -780,30 +1215,37 @@ export class StageRenderer {
       this.drawTrail(ctx, vp.tileSize, player);
     }
 
-    // 7. Expressive P1 & P2 Frogs (with cozy winter wear in Winter theme)
+    // 7. Expressive P1 & P2 Frogs (interpolated prev -> curr with warp/respawn snap)
     const crownEnt = sim.entities.find((e) => e.kind === ACTOR.CROWN && e.active);
     const isWon = sim.status === 'won';
     for (const player of sim.players) {
-      this.drawFrog(ctx, vp.tileSize, player, crownEnt, ambientT, isWon, pal);
+      const pos = this.resolvePlayerRenderPos(player, prevSnapshot?.players, alpha);
+      this.drawFrog(ctx, vp.tileSize, player, crownEnt, ambientT, isWon, pal, pos.x, pos.y);
     }
 
     // 7a. Top-edge offscreen arrows whenever a frog arcs above the top of the stage (y < 0)
-    if (opts.mode === 'play') {
+    if (!isEdit) {
       for (const player of sim.players) {
-        if (player.y < 0) {
-          this.drawOffscreenArrow(ctx, vp.tileSize, player, ambientT);
+        const pos = this.resolvePlayerRenderPos(player, prevSnapshot?.players, alpha);
+        if (pos.y < 0) {
+          this.drawOffscreenArrow(ctx, vp.tileSize, player, ambientT, pos.x, pos.y);
         }
       }
     }
 
     // 7b. 2P Half-Triggered BOTH_FROGS Countdown & Waiting-Frog Cue
-    if (opts.mode === 'play' && stage.twoPlayer && sim.status === 'playing' && sim.players.length > 1) {
-      this.drawBothFrogsCue(ctx, vp.tileSize, stage, sim, ambientT);
+    if (!isEdit && stage.twoPlayer && sim.status === 'playing' && sim.players.length > 1) {
+      this.drawBothFrogsCue(ctx, vp.tileSize, stage, sim, ambientT, prevSnapshot?.players, alpha);
     }
 
     // 8. Client-side particle FX
-    if (includeParticles && this.particles.length > 0) {
+    if (includeParticles && this.particleCount > 0) {
       this.drawParticles(ctx, vp.tileSize);
+    }
+
+    // 8a. Tactile stamp placement pop/dust burst animation
+    if (opts.stampBurst && opts.stampBurst.age >= 0 && opts.stampBurst.age < 1) {
+      this.drawStampBurst(ctx, vp.tileSize, opts.stampBurst, pal);
     }
 
     ctx.restore();
@@ -811,14 +1253,15 @@ export class StageRenderer {
     // 8b. Stateless foreground winter snowfall (spans full canvas, behind Edit grid)
     if (snowActive) {
       drawWinterSnowLayer(ctx, vp, stage.seed, t, 'front', {
-        mode: opts.mode,
+        mode: effectiveMode,
         reducedMotion: reduced,
         enabled: true,
       });
     }
 
-    // 9. Edit-mode faint dotted grid + ghost stamp preview
-    if (opts.mode === 'edit') {
+    // 9. Edit-mode outer paper veil + faint dotted grid + ghost stamp preview
+    if (isEdit) {
+      this.drawEditPaperVeil(ctx, vp, pal);
       ctx.save();
       ctx.translate(vp.offsetX + shakeX, vp.offsetY + shakeY);
       this.drawEditOverlay(ctx, vp.tileSize, stage, opts.hoverCell, opts.stampTool, pal, ambientT);
@@ -826,13 +1269,12 @@ export class StageRenderer {
     }
   }
 
-  private drawSkyAndHills(
+  private drawStaticSkyAndHills(
     ctx: CanvasRenderingContext2D,
     vp: StageViewport,
     pal: ThemeProfile,
-    t: number,
   ): void {
-    const { cssW, cssH, tileSize, offsetX, offsetY } = vp;
+    const { cssW, cssH, tileSize, offsetY } = vp;
 
     // Cached sky gradient on primary canvas
     let sky: CanvasGradient;
@@ -856,67 +1298,6 @@ export class StageRenderer {
     }
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, cssW, cssH);
-
-    // Night twinkling stars
-    if (pal.isNight) {
-      const starCoords: ReadonlyArray<[number, number, number]> = [
-        [0.12, 0.14, 1.0],
-        [0.27, 0.22, 0.7],
-        [0.41, 0.11, 1.1],
-        [0.58, 0.19, 0.8],
-        [0.73, 0.13, 1.0],
-        [0.86, 0.24, 0.9],
-        [0.93, 0.12, 0.7],
-      ];
-      for (let i = 0; i < starCoords.length; i++) {
-        const sc = starCoords[i];
-        if (!sc) continue;
-        const alpha = 0.45 + 0.45 * Math.sin(t * 2.4 + i * 1.7);
-        ctx.fillStyle = `rgba(255, 249, 214, ${alpha.toFixed(2)})`;
-        ctx.beginPath();
-        ctx.arc(sc[0] * cssW, sc[1] * cssH, 2.2 * sc[2], 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    // Glowing Sun / Moon in upper-left (fills tall sky cleanly on portrait cards too)
-    const skyOffset = offsetY > tileSize ? offsetY * 0.35 : offsetY;
-    const sunX = offsetX + tileSize * 1.85;
-    const sunY = skyOffset + tileSize * 1.95;
-    const sunR = tileSize * 0.72;
-    const haloR = sunR * (2.2 + 0.08 * Math.sin(t * 1.8));
-
-    const halo = ctx.createRadialGradient(sunX, sunY, sunR * 0.3, sunX, sunY, haloR);
-    halo.addColorStop(0, pal.sunHalo);
-    halo.addColorStop(1, 'rgba(255, 249, 214, 0)');
-    ctx.fillStyle = halo;
-    ctx.beginPath();
-    ctx.arc(sunX, sunY, haloR, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = pal.sunCore;
-    ctx.beginPath();
-    ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2);
-    ctx.fill();
-
-    if (pal.isNight) {
-      // Cozy crescent bite
-      ctx.fillStyle = pal.skyTop;
-      ctx.beginPath();
-      ctx.arc(sunX + sunR * 0.38, sunY - sunR * 0.14, sunR * 0.78, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Slowly drifting flat-bottom fluffy clouds (3 clouds matching mockup)
-    const cloudSpecs: ReadonlyArray<[number, number, number, number]> = [
-      [0.18, 0.16, 1.05, 0.008],
-      [0.54, 0.13, 0.9, 0.006],
-      [0.85, 0.18, 0.85, 0.007],
-    ];
-    for (const [baseFrac, yFrac, scale, speed] of cloudSpecs) {
-      const wrap = ((baseFrac + t * speed) % 1.24) - 0.12;
-      this.drawCloud(ctx, wrap * cssW, skyOffset + yFrac * vp.gridH, tileSize * scale, pal);
-    }
 
     // 2-Layer Pastel Rolling Hills spanning full canvas width
     const groundY = offsetY + vp.gridH;
@@ -969,6 +1350,72 @@ export class StageRenderer {
     ctx.lineTo(cssW, cssH);
     ctx.closePath();
     ctx.fill();
+  }
+
+  private drawDynamicSkyAccents(
+    ctx: CanvasRenderingContext2D,
+    vp: StageViewport,
+    pal: ThemeProfile,
+    t: number,
+  ): void {
+    const { cssW, cssH, tileSize, offsetX, offsetY } = vp;
+
+    // Night twinkling stars
+    if (pal.isNight) {
+      const starCoords: ReadonlyArray<[number, number, number]> = [
+        [0.12, 0.14, 1.0],
+        [0.27, 0.22, 0.7],
+        [0.41, 0.11, 1.1],
+        [0.58, 0.19, 0.8],
+        [0.73, 0.13, 1.0],
+        [0.86, 0.24, 0.9],
+        [0.93, 0.12, 0.7],
+      ];
+      ctx.save();
+      ctx.fillStyle = '#FFF9D6';
+      for (let i = 0; i < starCoords.length; i++) {
+        const sc = starCoords[i];
+        if (!sc) continue;
+        ctx.globalAlpha = 0.45 + 0.45 * Math.sin(t * 2.4 + i * 1.7);
+        ctx.beginPath();
+        ctx.arc(sc[0] * cssW, sc[1] * cssH, 2.2 * sc[2], 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Glowing Sun / Moon in upper-left (pre-rendered radial glow sprite, zero per-frame gradient)
+    const skyOffset = offsetY > tileSize ? offsetY * 0.35 : offsetY;
+    const sunX = offsetX + tileSize * 1.85;
+    const sunY = skyOffset + tileSize * 1.95;
+    const sunR = tileSize * 0.72;
+    const haloR = sunR * (2.2 + 0.08 * Math.sin(t * 1.8));
+
+    this.drawRadialGlow(ctx, sunX, sunY, haloR, pal.sunHalo, 'rgba(255, 249, 214, 0)', 0.14);
+
+    ctx.fillStyle = pal.sunCore;
+    ctx.beginPath();
+    ctx.arc(sunX, sunY, sunR, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (pal.isNight) {
+      // Cozy crescent bite
+      ctx.fillStyle = pal.skyTop;
+      ctx.beginPath();
+      ctx.arc(sunX + sunR * 0.38, sunY - sunR * 0.14, sunR * 0.78, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Slowly drifting flat-bottom fluffy clouds (3 clouds matching mockup)
+    const cloudSpecs: ReadonlyArray<[number, number, number, number]> = [
+      [0.18, 0.16, 1.05, 0.008],
+      [0.54, 0.13, 0.9, 0.006],
+      [0.85, 0.18, 0.85, 0.007],
+    ];
+    for (const [baseFrac, yFrac, scale, speed] of cloudSpecs) {
+      const wrap = ((baseFrac + t * speed) % 1.24) - 0.12;
+      this.drawCloud(ctx, wrap * cssW, skyOffset + yFrac * vp.gridH, tileSize * scale, pal);
+    }
   }
 
   private drawCloud(
@@ -1082,13 +1529,11 @@ export class StageRenderer {
     }
   }
 
-  private drawTiles(
+  private drawStaticTiles(
     ctx: CanvasRenderingContext2D,
     s: number,
     stage: StageData,
-    crumbleTable: Uint8Array,
     pal: ThemeProfile,
-    t: number,
   ): void {
     // Pass 1: Connected soil & grass islands (drawn per-tile with neighbor-aware rounded corners)
     for (let gy = 0; gy < GRID_H; gy++) {
@@ -1117,14 +1562,11 @@ export class StageRenderer {
       }
     }
 
-    // Pass 3: Crates (Cracking Ice in Winter), Spikes (Icicles in Winter), Bridges, and Glassy Ice tiles
+    // Pass 3: Static Spikes (Icicles in Winter), Bridges, and Glassy Ice tiles (CRATE is drawn dynamically)
     for (let gy = 0; gy < GRID_H; gy++) {
       for (let gx = 0; gx < GRID_W; gx++) {
         const tile = this.getTile(stage, gx, gy);
-        if (tile === TILE.CRATE) {
-          const crumbleState = crumbleTable[tileIndex(gx, gy)] ?? 0;
-          this.drawCrateTile(ctx, gx * s, gy * s, s, crumbleState, t, pal);
-        } else if (tile === TILE.SPIKE) {
+        if (tile === TILE.SPIKE) {
           this.drawSpikeTile(ctx, gx * s, gy * s, s, pal);
         } else if (tile === TILE.BRIDGE) {
           this.drawBridgeTile(ctx, gx * s, gy * s, s, pal);
@@ -1570,26 +2012,22 @@ export class StageRenderer {
     );
     ctx.fill();
 
-    // 3 crisp white diagonal glass-sheen slashes (///) — CVD & age-6 unmistakable!
-    ctx.save();
-    this.roundedRectPath(ctx, x + 1, y + 1, s - 2, s - 2, rTL, rTR, rBR, rBL);
-    ctx.clip();
+    // 3 crisp white diagonal glass-sheen slashes (///) — geometry bounded strictly inside tile (zero clip)
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.86)';
     ctx.lineCap = 'round';
     ctx.lineWidth = Math.max(2, s * 0.065);
     ctx.beginPath();
-    ctx.moveTo(x + s * 0.14, y + s * 0.46);
-    ctx.lineTo(x + s * 0.44, y + s * 0.14);
+    ctx.moveTo(x + s * 0.16, y + s * 0.44);
+    ctx.lineTo(x + s * 0.44, y + s * 0.16);
     ctx.moveTo(x + s * 0.34, y + s * 0.74);
-    ctx.lineTo(x + s * 0.78, y + s * 0.22);
+    ctx.lineTo(x + s * 0.76, y + s * 0.24);
     ctx.stroke();
 
     ctx.lineWidth = Math.max(1.5, s * 0.042);
     ctx.beginPath();
     ctx.moveTo(x + s * 0.64, y + s * 0.78);
-    ctx.lineTo(x + s * 0.88, y + s * 0.5);
+    ctx.lineTo(x + s * 0.86, y + s * 0.52);
     ctx.stroke();
-    ctx.restore();
 
     // Crisp outer crystal border (skipping shared horizontal seams for smooth ice ponds)
     ctx.strokeStyle = '#1E5F8A';
@@ -1638,8 +2076,20 @@ export class StageRenderer {
     ctx.restore();
   }
 
-  private drawMovers(ctx: CanvasRenderingContext2D, s: number, movers: readonly MoverState[]): void {
-    for (const m of movers) {
+  private drawMovers(
+    ctx: CanvasRenderingContext2D,
+    s: number,
+    movers: readonly MoverState[],
+    prevMovers?: RenderPrevSnapshot['movers'],
+    alpha = 1,
+  ): void {
+    for (let i = 0; i < movers.length; i++) {
+      const m = movers[i]!;
+      const pm = prevMovers && i < prevMovers.length ? prevMovers[i] : undefined;
+      const pos = pm
+        ? this.resolveInterpolatedPos(m.x, m.y, pm.x, pm.y, alpha)
+        : { x: m.x, y: m.y };
+
       ctx.save();
       // Subtle dotted track rail showing motion path
       ctx.strokeStyle = 'rgba(36, 48, 63, 0.22)';
@@ -1658,8 +2108,8 @@ export class StageRenderer {
       ctx.setLineDash([]);
 
       // Chunky toy moving platform
-      const px = m.x * s + 1;
-      const py = m.y * s + 1;
+      const px = pos.x * s + 1;
+      const py = pos.y * s + 1;
       const pw = s - 2;
       const ph = s * 0.52;
       const rad = ph * 0.42;
@@ -1820,6 +2270,8 @@ export class StageRenderer {
     switchOn: boolean,
     pressureHeld: boolean,
     pal: ThemeProfile,
+    prevCritters?: RenderPrevSnapshot['critters'],
+    alpha = 1,
   ): void {
     // Pass 1: Gates & Drawbridges underneath critters/switches/collectibles
     for (const ent of entities) {
@@ -1829,6 +2281,7 @@ export class StageRenderer {
     }
 
     // Pass 2: All remaining stage actors
+    let critterIdx = 0;
     for (const ent of entities) {
       const cx = (ent.x + 0.5) * s;
       const cy = (ent.y + 0.5) * s;
@@ -1877,12 +2330,19 @@ export class StageRenderer {
             ent.active ? 1 : 0.28,
           );
           break;
-        case ACTOR.CRITTER:
+        case ACTOR.CRITTER: {
+          const prevC =
+            prevCritters && critterIdx < prevCritters.length ? prevCritters[critterIdx] : undefined;
+          critterIdx++;
           if (ent.active) {
+            const pos =
+              prevC && prevC.alive === ent.active
+                ? this.resolveInterpolatedPos(ent.x, ent.y, prevC.x, prevC.y, alpha)
+                : { x: ent.x, y: ent.y };
             this.drawCritter(
               ctx,
-              cx,
-              (ent.y + 1) * s,
+              (pos.x + 0.5) * s,
+              (pos.y + 1) * s,
               s,
               ent.param,
               ent.vx,
@@ -1893,6 +2353,7 @@ export class StageRenderer {
             );
           }
           break;
+        }
         case ACTOR.CROWN:
           if (ent.active) {
             const isStarLocked =
@@ -2241,13 +2702,15 @@ export class StageRenderer {
 
       if (isActive) {
         const glowR = s * (0.56 + 0.05 * Math.sin(t * 5));
-        const glow = ctx.createRadialGradient(cx, domeBaseY - domeRy * 0.4, s * 0.06, cx, domeBaseY - domeRy * 0.4, glowR);
-        glow.addColorStop(0, 'rgba(48, 197, 103, 0.46)');
-        glow.addColorStop(1, 'rgba(48, 197, 103, 0)');
-        ctx.fillStyle = glow;
-        ctx.beginPath();
-        ctx.arc(cx, domeBaseY - domeRy * 0.4, glowR, 0, Math.PI * 2);
-        ctx.fill();
+        this.drawRadialGlow(
+          ctx,
+          cx,
+          domeBaseY - domeRy * 0.4,
+          glowR,
+          'rgba(48, 197, 103, 0.46)',
+          'rgba(48, 197, 103, 0)',
+          0.11,
+        );
       }
 
       // Click pulse ring on recent flip
@@ -2780,15 +3243,17 @@ export class StageRenderer {
         : 0;
     const drawCx = cx + rattleX;
 
-    // Soft warm golden glow halo (calmer while Star-Locked)
+    // Soft warm golden glow halo (pre-rendered glow sprite, calmer while Star-Locked)
     const glowR = s * (0.76 + 0.06 * Math.sin(t * 4));
-    const glow = ctx.createRadialGradient(drawCx, cy, s * 0.1, drawCx, cy, glowR);
-    glow.addColorStop(0, isStarLocked ? 'rgba(245, 182, 35, 0.34)' : 'rgba(255, 214, 68, 0.58)');
-    glow.addColorStop(1, 'rgba(255, 214, 68, 0)');
-    ctx.fillStyle = glow;
-    ctx.beginPath();
-    ctx.arc(drawCx, cy, glowR, 0, Math.PI * 2);
-    ctx.fill();
+    this.drawRadialGlow(
+      ctx,
+      drawCx,
+      cy,
+      glowR,
+      isStarLocked ? 'rgba(245, 182, 35, 0.34)' : 'rgba(255, 214, 68, 0.58)',
+      'rgba(255, 214, 68, 0)',
+      0.13,
+    );
 
     const w = s * 0.84;
     const h = s * 0.58;
@@ -3014,15 +3479,17 @@ export class StageRenderer {
     t: number,
   ): void {
     ctx.save();
-    // Pulsing soft radial golden halo
+    // Pulsing soft radial golden halo (pre-rendered glow sprite, zero per-frame gradient)
     const haloR = s * (0.64 + 0.07 * Math.sin(t * 3.8 + cx * 0.03));
-    const halo = ctx.createRadialGradient(cx, cy, s * 0.08, cx, cy, haloR);
-    halo.addColorStop(0, 'rgba(255, 214, 68, 0.52)');
-    halo.addColorStop(1, 'rgba(255, 214, 68, 0)');
-    ctx.fillStyle = halo;
-    ctx.beginPath();
-    ctx.arc(cx, cy, haloR, 0, Math.PI * 2);
-    ctx.fill();
+    this.drawRadialGlow(
+      ctx,
+      cx,
+      cy,
+      haloR,
+      'rgba(255, 214, 68, 0.52)',
+      'rgba(255, 214, 68, 0)',
+      0.125,
+    );
 
     ctx.save();
     ctx.translate(cx, cy);
@@ -3047,17 +3514,56 @@ export class StageRenderer {
     traceStar();
     ctx.fill();
 
-    // Clipped diagonal white gloss sweep every 2.4s
+    // Pure-geometry jewel facet gloss sweep every 2.4s (zero ctx.clip)
     const sweepCycle = (t + cx * 0.01) % 2.4;
     if (sweepCycle < 0.58) {
       const p = sweepCycle / 0.58;
-      const offset = (-1.15 + p * 2.3) * outer;
+      const pulse = Math.sin(p * Math.PI);
+      const v = (i: number): [number, number] => {
+        const r = i % 2 === 0 ? outer * 0.92 : inner * 0.94;
+        const a = -Math.PI / 2 + (Math.PI * i) / 5;
+        return [Math.cos(a) * r, Math.sin(a) * r];
+      };
       ctx.save();
-      traceStar();
-      ctx.clip();
+      ctx.fillStyle = '#FFFFFF';
+      // Upper-left star facet highlight
+      const leftAlpha = Math.max(0, Math.sin(Math.min(1, p * 1.45) * Math.PI)) * 0.52;
+      if (leftAlpha > 0.02) {
+        const [x8, y8] = v(8);
+        const [x9, y9] = v(9);
+        const [x0, y0] = v(0);
+        ctx.globalAlpha = leftAlpha;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(x8, y8);
+        ctx.lineTo(x9, y9);
+        ctx.lineTo(x0, y0);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Upper-right star facet highlight trailing behind
+      const rightT = Math.max(0, Math.min(1, (p - 0.25) / 0.75));
+      const rightAlpha = Math.sin(rightT * Math.PI) * 0.46;
+      if (rightAlpha > 0.02) {
+        const [x0, y0] = v(0);
+        const [x1, y1] = v(1);
+        const [x2, y2] = v(2);
+        ctx.globalAlpha = rightAlpha;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(x0, y0);
+        ctx.lineTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Sleek inner diagonal glint pill strictly within star core
+      const shift = (-0.42 + p * 0.84) * inner;
+      ctx.globalAlpha = pulse * 0.72;
       ctx.rotate(-0.55);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
-      ctx.fillRect(offset - outer * 0.22, -outer * 1.4, outer * 0.44, outer * 2.8);
+      ctx.beginPath();
+      ctx.ellipse(shift, 0, inner * 0.22, inner * 0.76, 0, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     }
 
@@ -3259,12 +3765,14 @@ export class StageRenderer {
     t: number,
     isWon: boolean,
     pal?: ThemeProfile,
+    renderX = p.x,
+    renderY = p.y,
   ): void {
     ctx.save();
-    // PlayerState.x,y is 1x1 tile top-left; feet sit on (p.y + 1.0) * s, center at (p.x + 0.5) * s
-    const cx = (p.x + 0.5) * s;
+    // PlayerState.x,y is 1x1 tile top-left; feet sit on (renderY + 1.0) * s, center at (renderX + 0.5) * s
+    const cx = (renderX + 0.5) * s;
     const danceBounce = isWon ? -Math.abs(Math.sin(t * 7.5 + p.id * 0.9)) * s * 0.26 : 0;
-    const bottomY = (p.y + 1.0) * s + danceBounce;
+    const bottomY = (renderY + 1.0) * s + danceBounce;
 
     const isP2 = p.id === 1;
     const bodyColor = isP2 ? '#29B6C9' : '#39C05E';
@@ -3552,22 +4060,26 @@ export class StageRenderer {
       this.roundedRectPath(ctx, hbX, hbY, hbW, hbH, hbR, hbR, hbR, hbR);
       ctx.fill();
 
-      // Diagonal tangerine-coral stripes clipped cleanly inside headband
-      ctx.save();
-      this.roundedRectPath(ctx, hbX, hbY, hbW, hbH, hbR, hbR, hbR, hbR);
-      ctx.clip();
+      // Diagonal tangerine-coral stripes bounded strictly inside the straight headband span (zero ctx.clip)
+      const stripeBotMin = hbX + hbR;
+      const stripeTopMax = hbX + hbW - hbR;
+      const stripeW = s * 0.06;
+      const skew = s * 0.05;
       ctx.fillStyle = '#FF7A45';
-      for (let i = -1; i < 5; i++) {
-        const sx = hbX + i * s * 0.14;
-        ctx.beginPath();
-        ctx.moveTo(sx, hbY + hbH);
-        ctx.lineTo(sx + s * 0.055, hbY);
-        ctx.lineTo(sx + s * 0.115, hbY);
-        ctx.lineTo(sx + s * 0.06, hbY + hbH);
+      ctx.beginPath();
+      for (let i = 0; i < 3; i++) {
+        const bx = stripeBotMin + i * s * 0.145;
+        const bx2 = Math.min(stripeTopMax, bx + stripeW);
+        const tx = Math.min(stripeTopMax, bx + skew);
+        const tx2 = Math.min(stripeTopMax, bx + stripeW + skew);
+        if (bx2 <= bx || tx2 <= tx) continue;
+        ctx.moveTo(bx, hbY + hbH);
+        ctx.lineTo(tx, hbY);
+        ctx.lineTo(tx2, hbY);
+        ctx.lineTo(bx2, hbY + hbH);
         ctx.closePath();
-        ctx.fill();
       }
-      ctx.restore();
+      ctx.fill();
 
       // Crisp dark-teal headband outline
       ctx.strokeStyle = inkColor;
@@ -3695,13 +4207,15 @@ export class StageRenderer {
     s: number,
     p: PlayerState,
     t: number,
+    renderX = p.x,
+    renderY = p.y,
   ): void {
     const isP2 = p.id === 1;
     const fill = isP2 ? '#29B6C9' : '#39C05E';
     const rim = isP2 ? '#144A54' : '#1B4332';
 
-    const ax = Math.max(s * 0.56, Math.min((GRID_W - 0.56) * s, (p.x + 0.5) * s));
-    const scale = Math.max(0.76, Math.min(1.0, 1 - Math.abs(p.y) * 0.06));
+    const ax = Math.max(s * 0.56, Math.min((GRID_W - 0.56) * s, (renderX + 0.5) * s));
+    const scale = Math.max(0.76, Math.min(1.0, 1 - Math.abs(renderY) * 0.06));
     const bob = Math.sin(t * 9 + p.id * 1.4) * s * 0.035;
     const r = s * 0.28 * scale;
     const cy = s * 0.4 + bob;
@@ -3766,6 +4280,8 @@ export class StageRenderer {
     stage: StageData,
     sim: SimState,
     t: number,
+    prevPlayers?: RenderPrevSnapshot['players'],
+    alpha = 1,
   ): void {
     const waitingFrogIds = new Set<0 | 1>();
     const ruleCount = Math.min(stage.rules.length, LIMITS.MAX_RULES);
@@ -3864,9 +4380,10 @@ export class StageRenderer {
     for (const waitingId of waitingFrogIds) {
       const wf = sim.players[waitingId];
       if (!wf) continue;
+      const wPos = this.resolvePlayerRenderPos(wf, prevPlayers, alpha);
       const color = waitingId === 0 ? '#39C05E' : '#29B6C9';
-      const fx = (wf.x + 0.5) * s;
-      const fy = (wf.y + 0.52) * s;
+      const fx = (wPos.x + 0.5) * s;
+      const fy = (wPos.y + 0.52) * s;
       const pulse = 0.5 + 0.5 * Math.sin(t * 8);
       const r = s * (0.58 + pulse * 0.14);
 
@@ -3945,8 +4462,13 @@ export class StageRenderer {
   }
 
   private drawParticles(ctx: CanvasRenderingContext2D, s: number): void {
+    const cap = this.particleRing.length;
+    if (this.particleCount === 0 || cap === 0) return;
+
     ctx.save();
-    for (const p of this.particles) {
+    for (let i = 0; i < this.particleCount; i++) {
+      const p = this.particleRing[(this.particleHead + i) % cap];
+      if (!p) continue;
       const progress = p.life / p.maxLife;
       const alpha = Math.max(0, 1 - progress);
       const px = p.x * s;
@@ -4020,6 +4542,191 @@ export class StageRenderer {
     ctx.restore();
   }
 
+  /**
+   * Soft warm cream/paper veil outside the buildable 16x10 stage bounds in Edit mode,
+   * plus a crisp tactile paper border frame so kids immediately see the exact stage edges.
+   */
+  private drawEditPaperVeil(
+    ctx: CanvasRenderingContext2D,
+    vp: StageViewport,
+    pal: ThemeProfile,
+  ): void {
+    const { cssW, cssH, offsetX, offsetY, gridW, gridH } = vp;
+    const rightX = offsetX + gridW;
+    const botY = offsetY + gridH;
+
+    ctx.save();
+    ctx.fillStyle = pal.isNight ? 'rgba(255, 248, 232, 0.24)' : 'rgba(255, 250, 240, 0.56)';
+    // Top margin
+    if (offsetY > 0) {
+      ctx.fillRect(0, 0, cssW, offsetY);
+    }
+    // Bottom margin
+    if (botY < cssH) {
+      ctx.fillRect(0, botY, cssW, cssH - botY);
+    }
+    // Left margin
+    if (offsetX > 0) {
+      ctx.fillRect(0, offsetY, offsetX, gridH);
+    }
+    // Right margin
+    if (rightX < cssW) {
+      ctx.fillRect(rightX, offsetY, cssW - rightX, gridH);
+    }
+
+    // Crisp warm tactile border framing the buildable [0..GRID_W] x [0..GRID_H] stage
+    ctx.strokeStyle = pal.isNight ? 'rgba(255, 248, 232, 0.62)' : 'rgba(255, 251, 242, 0.9)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(offsetX + 0.5, offsetY + 0.5, gridW - 1, gridH - 1);
+
+    ctx.strokeStyle = pal.isNight ? 'rgba(24, 36, 64, 0.45)' : 'rgba(138, 102, 62, 0.28)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(offsetX + 0.5, offsetY + 0.5, gridW - 1, gridH - 1);
+    ctx.restore();
+  }
+
+  /**
+   * Mario Maker-style Last-Run Frog Ghost Trail shown in Build/Edit mode:
+   * faint translucent dotted arc + miniature frog ghost footprints from the last Play run.
+   */
+  private drawGhostTrail(
+    ctx: CanvasRenderingContext2D,
+    s: number,
+    trail: ReadonlyArray<{ x: number; y: number }>,
+    pal: ThemeProfile,
+  ): void {
+    const len = trail.length;
+    if (len === 0) return;
+
+    ctx.save();
+    // 1. Batched faint dotted arc connecting continuous segments (breaks on warps/respawns > 2.2 tiles)
+    if (len >= 2) {
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.setLineDash([Math.max(3, s * 0.08), Math.max(5, s * 0.14)]);
+
+      ctx.beginPath();
+      let prev = trail[0]!;
+      ctx.moveTo(prev.x * s, prev.y * s);
+      for (let i = 1; i < len; i++) {
+        const pt = trail[i]!;
+        if (Math.hypot(pt.x - prev.x, pt.y - prev.y) > 2.2) {
+          ctx.moveTo(pt.x * s, pt.y * s);
+        } else {
+          ctx.lineTo(pt.x * s, pt.y * s);
+        }
+        prev = pt;
+      }
+
+      // Soft cream backing for contrast on both bright and twilight themes
+      ctx.strokeStyle = pal.isNight ? 'rgba(255, 251, 242, 0.24)' : 'rgba(255, 251, 242, 0.52)';
+      ctx.lineWidth = Math.max(3, s * 0.085);
+      ctx.stroke();
+
+      // Translucent emerald frog-path dash
+      ctx.strokeStyle = pal.isNight ? 'rgba(116, 232, 164, 0.46)' : 'rgba(57, 192, 94, 0.44)';
+      ctx.lineWidth = Math.max(1.8, s * 0.048);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 2. Spaced translucent frog footprints & miniature ghost frog pips
+    let lastDrawX = -999;
+    let lastDrawY = -999;
+    let pipIndex = 0;
+    const minDist = 0.55;
+
+    for (let i = 0; i < len; i++) {
+      const pt = trail[i]!;
+      const isLast = i === len - 1;
+      if (!isLast && Math.hypot(pt.x - lastDrawX, pt.y - lastDrawY) < minDist) {
+        continue;
+      }
+      lastDrawX = pt.x;
+      lastDrawY = pt.y;
+
+      const frac = len > 1 ? i / (len - 1) : 1;
+      const alpha = 0.22 + frac * 0.34;
+      const px = pt.x * s;
+      const py = pt.y * s;
+
+      if (pipIndex % 3 === 0 || isLast) {
+        // Translucent mini ghost-frog silhouette pip (oval body + two tiny eye bumps)
+        const r = s * (isLast ? 0.14 : 0.105);
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = '#39C05E';
+        ctx.strokeStyle = 'rgba(255, 251, 242, 0.85)';
+        ctx.lineWidth = Math.max(1.2, s * 0.032);
+        ctx.beginPath();
+        ctx.arc(px - r * 0.48, py - r * 0.72, r * 0.42, 0, Math.PI * 2);
+        ctx.arc(px + r * 0.48, py - r * 0.72, r * 0.42, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(px, py, r * 1.15, r * 0.88, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        // Subtle translucent cream-rimmed trail dot
+        const dr = s * 0.062;
+        ctx.globalAlpha = alpha * 0.9;
+        ctx.fillStyle = '#FFFBF2';
+        ctx.beginPath();
+        ctx.arc(px, py, dr * 1.25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#5AD67C';
+        ctx.beginPath();
+        ctx.arc(px, py, dr * 0.82, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      pipIndex++;
+    }
+
+    ctx.restore();
+  }
+
+  /**
+   * Subtle tactile LEGO-snap placement pop ring & dust puffs when stamping a cell.
+   */
+  private drawStampBurst(
+    ctx: CanvasRenderingContext2D,
+    s: number,
+    burst: { col: number; row: number; age: number },
+    pal: ThemeProfile,
+  ): void {
+    const age = Math.max(0, Math.min(1, burst.age));
+    const inv = 1 - age;
+    const easeOut = 1 - inv * inv;
+    const cx = (burst.col + 0.5) * s;
+    const cy = (burst.row + 0.5) * s;
+
+    ctx.save();
+    // Expanding rounded pop square frame
+    const boxSize = s * (0.94 + easeOut * 0.34);
+    const half = boxSize * 0.5;
+    const rad = Math.max(4, s * 0.16);
+    ctx.globalAlpha = inv * 0.72;
+    ctx.strokeStyle = '#FFD43B';
+    ctx.lineWidth = Math.max(2, s * 0.06 * (0.5 + inv * 0.5));
+    this.roundedRectPath(ctx, cx - half, cy - half, boxSize, boxSize, rad, rad, rad, rad);
+    ctx.stroke();
+
+    // 6 soft radial dust puffs
+    const puffDist = s * (0.34 + easeOut * 0.36);
+    const puffR = Math.max(1.5, s * 0.105 * (1 - age * 0.62));
+    ctx.globalAlpha = inv * 0.78;
+    ctx.fillStyle = pal.dustColor;
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = (Math.PI * 2 * i) / 6 + 0.35;
+      const px = cx + Math.cos(a) * puffDist;
+      const py = cy + Math.sin(a) * puffDist;
+      ctx.moveTo(px + puffR, py);
+      ctx.arc(px, py, puffR, 0, Math.PI * 2);
+    }
+    ctx.fill();
+    ctx.restore();
+  }
+
   private drawEditOverlay(
     ctx: CanvasRenderingContext2D,
     s: number,
@@ -4030,22 +4737,24 @@ export class StageRenderer {
     t: number,
   ): void {
     ctx.save();
-    // Crisp soft dotted 16x10 grid
+    // Crisp soft dotted 16x10 grid — batched into a single beginPath() + stroke()
     ctx.strokeStyle = pal.isNight ? 'rgba(255, 255, 255, 0.16)' : 'rgba(36, 48, 63, 0.14)';
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 4]);
+    ctx.beginPath();
+    const gridHpx = GRID_H * s;
+    const gridWpx = GRID_W * s;
     for (let x = 0; x <= GRID_W; x++) {
-      ctx.beginPath();
-      ctx.moveTo(x * s + 0.5, 0);
-      ctx.lineTo(x * s + 0.5, GRID_H * s);
-      ctx.stroke();
+      const gxPos = x * s + 0.5;
+      ctx.moveTo(gxPos, 0);
+      ctx.lineTo(gxPos, gridHpx);
     }
     for (let y = 0; y <= GRID_H; y++) {
-      ctx.beginPath();
-      ctx.moveTo(0, y * s + 0.5);
-      ctx.lineTo(GRID_W * s, y * s + 0.5);
-      ctx.stroke();
+      const gyPos = y * s + 0.5;
+      ctx.moveTo(0, gyPos);
+      ctx.lineTo(gridWpx, gyPos);
     }
+    ctx.stroke();
     ctx.setLineDash([]);
 
     // Show subtle spawn indicators for Frog1 / Frog2 in Edit mode
@@ -4060,9 +4769,13 @@ export class StageRenderer {
       }
     }
 
-    // Live Dotted Spring-Arc Preview for every placed Spring (alpha 0.45)
+    // Live Dotted Spring-Arc Preview for every placed Spring (alpha 0.45) using cached trajectories
     const hoverIsSpring =
       hoverCell !== null && tool.kind === 'actor' && tool.actor === ACTOR.SPRING;
+    const hasAnySpring = hoverIsSpring || stage.actors.some((a) => a.kind === ACTOR.SPRING);
+    if (hasAnySpring) {
+      this.ensureSpringBlockingCache(stage);
+    }
     for (const a of stage.actors) {
       if (a.kind === ACTOR.SPRING) {
         if (hoverIsSpring && hoverCell && hoverCell.gx === a.gx && hoverCell.gy === a.gy) {
@@ -4193,37 +4906,63 @@ export class StageRenderer {
     ctx.restore();
   }
 
-  /**
-   * Edit-mode live dotted spring parabola preview:
-   * Integrates exact 60Hz kinematics via getSpringLaunchVelocity(param, 0, 1) for angled springs
-   * (1 ↗ / 2 ↖) and { vx: 0, vy: -12.6 } for upright (0 ↑) with GRAVITY=18.5 & AIR_DECEL=5.5,
-   * clipping cleanly at solid tiles, initially-solid gates, or stage bounds.
-   */
-  private drawSpringArcPreview(
-    ctx: CanvasRenderingContext2D,
-    s: number,
+  private computeStageBlockingSignature(stage: StageData): string {
+    let h = 0x811c9dc5;
+    const tiles = stage.tiles;
+    for (let i = 0; i < tiles.length; i++) {
+      const tile = tiles[i]!;
+      const solidBit =
+        tile === TILE.GRASS ||
+        tile === TILE.DIRT ||
+        tile === TILE.CRATE ||
+        tile === TILE.SPIKE ||
+        tile === TILE.ICE
+          ? 1
+          : 0;
+      h ^= solidBit + (i & 15);
+      h = Math.imul(h, 0x01000193);
+    }
+    let gateSig = '';
+    for (let i = 0; i < stage.actors.length; i++) {
+      const a = stage.actors[i]!;
+      if (a.kind === ACTOR.GATE && isGateSolid(a.param, false)) {
+        gateSig += `|${a.gx},${a.gy},${a.param}`;
+      }
+    }
+    return `${h >>> 0}${gateSig}`;
+  }
+
+  private ensureSpringBlockingCache(stage: StageData): void {
+    const sig = this.computeStageBlockingSignature(stage);
+    if (sig === this.lastSpringBlockingSig) return;
+    this.lastSpringBlockingSig = sig;
+    this.springArcCache.clear();
+    this.cachedGateSolidSet.clear();
+    for (const a of stage.actors) {
+      if (a.kind === ACTOR.GATE && isGateSolid(a.param, false)) {
+        for (const c of getGateFootprint(a.gx, a.gy, a.param)) {
+          this.cachedGateSolidSet.add(tileIndex(c.gx, c.gy));
+        }
+      }
+    }
+  }
+
+  private getSpringArcTrajectory(
     stage: StageData,
     springGx: number,
     springGy: number,
-    springParam: number,
-    alpha: number,
-    t: number,
-  ): void {
-    const mode = (springParam | 0) & 0x0f;
+    mode: number,
+  ): ReadonlyArray<{ x: number; y: number }> {
+    const key = `${springGx}:${springGy}:${mode}`;
+    const cached = this.springArcCache.get(key);
+    if (cached) return cached;
+
     const launch =
       mode === 1 || mode === 2
         ? getSpringLaunchVelocity(mode, 0, 1)
         : { vx: 0, vy: -12.6 };
 
-    const gateSolidSet = new Set<number>();
-    for (const a of stage.actors) {
-      if (a.kind === ACTOR.GATE && isGateSolid(a.param, false)) {
-        for (const c of getGateFootprint(a.gx, a.gy, a.param)) {
-          gateSolidSet.add(tileIndex(c.gx, c.gy));
-        }
-      }
-    }
-
+    const gateSolidSet = this.cachedGateSolidSet;
     const isBlocked = (gx: number, gy: number): boolean => {
       if (gateSolidSet.has(tileIndex(gx, gy))) return true;
       const tile = this.getTile(stage, gx, gy);
@@ -4274,6 +5013,32 @@ export class StageRenderer {
       }
     }
 
+    if (this.springArcCache.size >= MAX_SPRING_ARC_CACHE) {
+      this.springArcCache.clear();
+    }
+    this.springArcCache.set(key, traj);
+    return traj;
+  }
+
+  /**
+   * Edit-mode live dotted spring parabola preview:
+   * Integrates exact 60Hz kinematics via getSpringLaunchVelocity(param, 0, 1) for angled springs
+   * (1 ↗ / 2 ↖) and { vx: 0, vy: -12.6 } for upright (0 ↑) with GRAVITY=18.5 & AIR_DECEL=5.5,
+   * clipping cleanly at solid tiles, initially-solid gates, or stage bounds.
+   * Trajectories are cached per stage blocking signature + spring coordinates/mode.
+   */
+  private drawSpringArcPreview(
+    ctx: CanvasRenderingContext2D,
+    s: number,
+    stage: StageData,
+    springGx: number,
+    springGy: number,
+    springParam: number,
+    alpha: number,
+    t: number,
+  ): void {
+    const mode = (springParam | 0) & 0x0f;
+    const traj = this.getSpringArcTrajectory(stage, springGx, springGy, mode);
     if (traj.length < 2) return;
 
     ctx.save();

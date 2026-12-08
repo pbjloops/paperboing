@@ -57,6 +57,15 @@ type GamepadsProvider = () => readonly (GamepadLike | null | undefined)[];
 const STICK_ENGAGE = 0.28;
 const STICK_RELEASE = 0.2;
 const TRIGGER_THRESHOLD = 0.65;
+const IDLE_GAMEPAD_PROBE_MS = 250; // 4Hz idle fallback when no gamepad is connected
+const EMPTY_GAMEPADS: readonly (GamepadLike | null | undefined)[] = [];
+
+function nowHighResMs(): number {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    return performance.now();
+  }
+  return Date.now();
+}
 
 const COUCH_BIT = {
   PLAY_AGAIN: 1,
@@ -77,17 +86,13 @@ interface PadSample {
 function defaultGetGamepads(): readonly (GamepadLike | null | undefined)[] {
   try {
     if (typeof navigator === 'undefined' || typeof navigator.getGamepads !== 'function') {
-      return [];
+      return EMPTY_GAMEPADS;
     }
     const raw = navigator.getGamepads();
-    if (!raw || typeof raw.length !== 'number') return [];
-    const list: (GamepadLike | null | undefined)[] = [];
-    for (let i = 0; i < raw.length; i++) {
-      list.push(raw[i] as GamepadLike | null | undefined);
-    }
-    return list;
+    if (!raw || typeof raw.length !== 'number' || raw.length === 0) return EMPTY_GAMEPADS;
+    return raw as unknown as readonly (GamepadLike | null | undefined)[];
   } catch {
-    return [];
+    return EMPTY_GAMEPADS;
   }
 }
 
@@ -175,12 +180,14 @@ function hasWakeActivity(gp: GamepadLike): boolean {
 export class GamepadManager {
   private readonly provider: GamepadsProvider;
   private readonly awakeOrder: number[] = [];
+  private readonly connectedSlots = new Set<number>();
   private readonly stickXState = new Map<number, -1 | 0 | 1>();
   private readonly prevCouchMask = new Map<number, number>();
   private readonly prevBtnMask = new Map<number, number>();
   private readonly prevStickEngaged = new Map<number, boolean>();
   private readonly latestBitsBySlot = new Map<number, number>();
 
+  private lastSawConnectedHardware = false;
   private lastJustPressedAny = false;
   private lastP1UsingTouch = false;
 
@@ -188,13 +195,19 @@ export class GamepadManager {
     this.provider = provider ?? defaultGetGamepads;
   }
 
+  public hasConnectedHardware(): boolean {
+    return this.lastSawConnectedHardware;
+  }
+
   public reset(): void {
     this.awakeOrder.length = 0;
+    this.connectedSlots.clear();
     this.stickXState.clear();
     this.prevCouchMask.clear();
     this.prevBtnMask.clear();
     this.prevStickEngaged.clear();
     this.latestBitsBySlot.clear();
+    this.lastSawConnectedHardware = false;
     this.lastJustPressedAny = false;
     this.lastP1UsingTouch = false;
   }
@@ -352,6 +365,19 @@ export class GamepadManager {
     p1UsingTouch = this.lastP1UsingTouch,
   ): GamepadStatus {
     const connectedCount = this.awakeOrder.length;
+    if (connectedCount === 0) {
+      const idleSrc: PlayerInputSource = touchEnabled ? 'touch' : 'keyboard';
+      return {
+        connectedCount: 0,
+        p1Source: idleSrc,
+        p2Source: idleSrc,
+        p1PadIndex: null,
+        p2PadIndex: null,
+        anyActive: false,
+        justPressedAny: this.lastJustPressedAny,
+      };
+    }
+
     const effectiveP1Touch = connectedCount === 1 && twoPlayer ? p1UsingTouch : false;
     const { p1PadIndex, p2PadIndex } = this.resolveAssignments(twoPlayer, effectiveP1Touch);
 
@@ -375,14 +401,15 @@ export class GamepadManager {
       p2Source,
       p1PadIndex,
       p2PadIndex,
-      anyActive: connectedCount > 0,
+      anyActive: true,
       justPressedAny: this.lastJustPressedAny,
     };
   }
 
   public poll(twoPlayer: boolean, p1UsingTouch = false, touchEnabled = false): GamepadPollResult {
     const pads = this.provider();
-    const connectedSlots = new Set<number>();
+    const connectedSlots = this.connectedSlots;
+    connectedSlots.clear();
 
     for (let i = 0; i < pads.length; i++) {
       const gp = pads[i];
@@ -390,6 +417,7 @@ export class GamepadManager {
         connectedSlots.add(i);
       }
     }
+    this.lastSawConnectedHardware = connectedSlots.size > 0;
 
     // Prune disconnected pads cleanly so no bits or hysteresis ever stick
     for (let i = this.awakeOrder.length - 1; i >= 0; i--) {
@@ -472,27 +500,42 @@ export class GamepadManager {
 export class InputManager {
   private readonly keys = new Set<string>();
   private readonly gamepads = new GamepadManager();
+  private readonly emptyCouchActions: CouchAction[] = [];
   private touchP1 = 0;
   private touchP2 = 0;
   private padP1 = 0;
   private padP2 = 0;
   private p1UsingTouch = false;
   private hasPolledExternally = false;
+  private hasConnectedGamepad = false;
+  private gamepadNeedsPoll = true;
+  private lastGamepadProbeMs = -Infinity;
   private p1Moved = false;
   private p2Moved = false;
   private enabled = true;
   private readonly onKeyDownBound: (e: KeyboardEvent) => void;
   private readonly onKeyUpBound: (e: KeyboardEvent) => void;
   private readonly onBlurBound: () => void;
+  private readonly onGamepadConnectedBound: () => void;
+  private readonly onGamepadDisconnectedBound: () => void;
 
   constructor() {
     this.onKeyDownBound = (e) => this.handleKeyDown(e);
     this.onKeyUpBound = (e) => this.handleKeyUp(e);
     this.onBlurBound = () => this.clear();
+    this.onGamepadConnectedBound = () => {
+      this.hasConnectedGamepad = true;
+      this.gamepadNeedsPoll = true;
+    };
+    this.onGamepadDisconnectedBound = () => {
+      this.gamepadNeedsPoll = true;
+    };
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('keydown', this.onKeyDownBound);
       window.addEventListener('keyup', this.onKeyUpBound);
       window.addEventListener('blur', this.onBlurBound);
+      window.addEventListener('gamepadconnected', this.onGamepadConnectedBound);
+      window.addEventListener('gamepaddisconnected', this.onGamepadDisconnectedBound);
     }
   }
 
@@ -537,10 +580,32 @@ export class InputManager {
    * Poll connected Bluetooth/USB gamepads ONCE per animation frame outside the
    * fixed-step simulation loop, latching digital bits for `sample(twoPlayer)`
    * and returning rising-edge couch UI actions.
+   *
+   * Event-gated via `gamepadconnected` / `gamepaddisconnected` with a 4Hz (250ms)
+   * idle fallback probe so zero `navigator.getGamepads()` calls or heap allocations
+   * occur at 60/120Hz when no controller is connected.
    */
   public pollGamepads(twoPlayer: boolean): CouchAction[] {
     this.hasPolledExternally = true;
+    const nowMs = nowHighResMs();
+    const shouldPoll =
+      this.hasConnectedGamepad ||
+      this.gamepadNeedsPoll ||
+      nowMs - this.lastGamepadProbeMs >= IDLE_GAMEPAD_PROBE_MS;
+
+    if (!shouldPoll) {
+      if (this.touchP1 === 0) {
+        this.p1UsingTouch = false;
+      }
+      this.padP1 = 0;
+      this.padP2 = 0;
+      return this.emptyCouchActions;
+    }
+
+    this.gamepadNeedsPoll = false;
+    this.lastGamepadProbeMs = nowMs;
     const res = this.gamepads.poll(twoPlayer, this.p1UsingTouch);
+    this.hasConnectedGamepad = this.gamepads.hasConnectedHardware();
 
     // Reset P1 touch-override once a 2nd controller joins, or all pads disconnect while idle
     if (res.status.connectedCount >= 2 || (res.status.connectedCount === 0 && this.touchP1 === 0)) {
@@ -550,7 +615,7 @@ export class InputManager {
     if (!this.enabled) {
       this.padP1 = 0;
       this.padP2 = 0;
-      return [];
+      return this.emptyCouchActions;
     }
 
     this.padP1 = res.p1Bits;
@@ -571,6 +636,8 @@ export class InputManager {
       window.removeEventListener('keydown', this.onKeyDownBound);
       window.removeEventListener('keyup', this.onKeyUpBound);
       window.removeEventListener('blur', this.onBlurBound);
+      window.removeEventListener('gamepadconnected', this.onGamepadConnectedBound);
+      window.removeEventListener('gamepaddisconnected', this.onGamepadDisconnectedBound);
     }
   }
 
@@ -633,9 +700,22 @@ export class InputManager {
     let gp0 = this.padP1;
     let gp1 = this.padP2;
     if (!this.hasPolledExternally) {
-      const res = this.gamepads.poll(twoPlayer, this.p1UsingTouch);
-      gp0 = res.p1Bits;
-      gp1 = res.p2Bits;
+      const nowMs = nowHighResMs();
+      if (
+        this.hasConnectedGamepad ||
+        this.gamepadNeedsPoll ||
+        nowMs - this.lastGamepadProbeMs >= IDLE_GAMEPAD_PROBE_MS
+      ) {
+        this.gamepadNeedsPoll = false;
+        this.lastGamepadProbeMs = nowMs;
+        const res = this.gamepads.poll(twoPlayer, this.p1UsingTouch);
+        this.hasConnectedGamepad = this.gamepads.hasConnectedHardware();
+        gp0 = res.p1Bits;
+        gp1 = res.p2Bits;
+      } else {
+        gp0 = 0;
+        gp1 = 0;
+      }
     } else if (twoPlayer && this.p1UsingTouch) {
       // If P1 touched the screen mid-frame after pollGamepads, re-route latched pad immediately
       const latched = this.gamepads.getLatchedBits(true, true);

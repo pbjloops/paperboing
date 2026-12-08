@@ -53,6 +53,35 @@ interface ActivePointer {
   btnEl: HTMLElement;
 }
 
+interface CachedRect {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  midX: number;
+}
+
+interface CachedDpadZone {
+  dpad: CachedRect;
+  leftBtn: CachedRect | null;
+  rightBtn: CachedRect | null;
+  leftEl: HTMLButtonElement;
+  rightEl: HTMLButtonElement;
+}
+
+function readElementRect(el: HTMLElement): CachedRect | null {
+  if (typeof el.getBoundingClientRect !== 'function') return null;
+  const r = el.getBoundingClientRect();
+  if (!r || r.width <= 0 || r.height <= 0) return null;
+  return {
+    left: r.left,
+    right: r.left + r.width,
+    top: r.top,
+    bottom: r.top + r.height,
+    midX: r.left + r.width / 2,
+  };
+}
+
 const TOUCH_PREF_STORAGE_KEY = 'paperboing_touch_pref';
 const P2_MIRROR_STORAGE_KEY = 'paperboing_p2_mirror';
 
@@ -216,6 +245,11 @@ export class TouchControls {
     HTMLElement,
     { player: 0 | 1; left: HTMLButtonElement; right: HTMLButtonElement }
   >();
+  private readonly dpadByPlayer = new Map<
+    0 | 1,
+    { dpadEl: HTMLElement; left: HTMLButtonElement; right: HTMLButtonElement }
+  >();
+  private readonly cachedDpadZones = new Map<0 | 1, CachedDpadZone | null>();
   private readonly activePointers = new Map<number, ActivePointer>();
 
   private pref: TouchPref;
@@ -236,6 +270,7 @@ export class TouchControls {
   private readonly onContextMenuBound: (e: Event) => void;
   private readonly onSwapClickBound: (e: Event) => void;
   private readonly onWindowBlurBound: () => void;
+  private readonly onWindowResizeBound: () => void;
   private readonly onOrientationChangeBound: () => void;
   private readonly onWindowPointerReleaseBound: (e: Event) => void;
   private readonly onVisibilityChangeBound: () => void;
@@ -259,7 +294,11 @@ export class TouchControls {
       this.togglePocketActivePlayer();
     };
     this.onWindowBlurBound = () => this.clear();
-    this.onOrientationChangeBound = () => this.clear();
+    this.onWindowResizeBound = () => this.refreshAllDpadRects();
+    this.onOrientationChangeBound = () => {
+      this.clear();
+      this.invalidateDpadRects();
+    };
     this.onWindowPointerReleaseBound = (e) => this.handlePointerRelease(e as PointerEvent);
     this.onVisibilityChangeBound = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
@@ -272,6 +311,7 @@ export class TouchControls {
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('blur', this.onWindowBlurBound);
+      window.addEventListener('resize', this.onWindowResizeBound);
       window.addEventListener('orientationchange', this.onOrientationChangeBound);
       window.addEventListener('pointerup', this.onWindowPointerReleaseBound);
       window.addEventListener('pointercancel', this.onWindowPointerReleaseBound);
@@ -483,6 +523,7 @@ export class TouchControls {
 
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       window.removeEventListener('blur', this.onWindowBlurBound);
+      window.removeEventListener('resize', this.onWindowResizeBound);
       window.removeEventListener('orientationchange', this.onOrientationChangeBound);
       window.removeEventListener('pointerup', this.onWindowPointerReleaseBound);
       window.removeEventListener('pointercancel', this.onWindowPointerReleaseBound);
@@ -510,6 +551,7 @@ export class TouchControls {
     dpadP1.appendChild(p1LeftBtn);
     dpadP1.appendChild(p1RightBtn);
     this.dpadMeta.set(dpadP1, { player: 0, left: p1LeftBtn, right: p1RightBtn });
+    this.dpadByPlayer.set(0, { dpadEl: dpadP1, left: p1LeftBtn, right: p1RightBtn });
     clusterP1.appendChild(dpadP1);
 
     // Phone Pocket 2P Tag-Team Frog Swap Button (only visible on 2P stages in phonePocket mode)
@@ -555,6 +597,7 @@ export class TouchControls {
     dpadP2.appendChild(p2LeftBtn);
     dpadP2.appendChild(p2RightBtn);
     this.dpadMeta.set(dpadP2, { player: 1, left: p2LeftBtn, right: p2RightBtn });
+    this.dpadByPlayer.set(1, { dpadEl: dpadP2, left: p2LeftBtn, right: p2RightBtn });
     clusterP2.appendChild(dpadP2);
     clusterP2.appendChild(this.createButton(P2_JUMP_SPEC));
     this.clusterP2El = clusterP2;
@@ -616,6 +659,60 @@ export class TouchControls {
       this.swapIconEl.innerHTML = isPocketP2 ? SVG_FROG_P2 : SVG_FROG_P1;
       this.swapTagEl.textContent = isPocketP2 ? 'P2' : 'P1';
     }
+
+    this.invalidateDpadRects();
+  }
+
+  private invalidateDpadRects(): void {
+    this.cachedDpadZones.clear();
+  }
+
+  private cacheDpadZone(player: 0 | 1): CachedDpadZone | null {
+    const entry = this.dpadByPlayer.get(player);
+    if (!entry) return null;
+    const dpad = readElementRect(entry.dpadEl);
+    if (!dpad) {
+      this.cachedDpadZones.set(player, null);
+      return null;
+    }
+    const zone: CachedDpadZone = {
+      dpad,
+      leftBtn: readElementRect(entry.left),
+      rightBtn: readElementRect(entry.right),
+      leftEl: entry.left,
+      rightEl: entry.right,
+    };
+    this.cachedDpadZones.set(player, zone);
+    return zone;
+  }
+
+  private refreshAllDpadRects(): void {
+    this.cachedDpadZones.clear();
+    if (!this.isDockVisible()) return;
+    this.cacheDpadZone(0);
+    if (this.twoPlayer && !this.phonePocket) {
+      this.cacheDpadZone(1);
+    }
+  }
+
+  private hitTestCachedDpadZone(
+    zone: CachedDpadZone,
+    x: number,
+    y: number,
+  ): HTMLElement | null {
+    const lb = zone.leftBtn;
+    if (lb && x >= lb.left && x <= lb.right && y >= lb.top && y <= lb.bottom) {
+      return zone.leftEl;
+    }
+    const rb = zone.rightBtn;
+    if (rb && x >= rb.left && x <= rb.right && y >= rb.top && y <= rb.bottom) {
+      return zone.rightEl;
+    }
+    const d = zone.dpad;
+    if (x >= d.left && x <= d.right && y >= d.top && y <= d.bottom) {
+      return x < d.midX ? zone.leftEl : zone.rightEl;
+    }
+    return null;
   }
 
   private handlePointerDown(e: PointerEvent): void {
@@ -641,6 +738,10 @@ export class TouchControls {
       // Synthetic PointerEvents (Playwright / unit tests) may reject pointer capture
     }
 
+    if (meta.isDirection) {
+      this.cacheDpadZone(meta.player);
+    }
+
     this.activePointers.set(e.pointerId, {
       player: meta.player,
       bit: meta.bit,
@@ -656,13 +757,15 @@ export class TouchControls {
     if (active.bit !== INPUT.LEFT && active.bit !== INPUT.RIGHT) return;
     if (this.isClusterPadHidden(active.player)) return;
 
-    if (typeof document === 'undefined' || typeof document.elementFromPoint !== 'function') {
-      return;
+    let targetBtn: HTMLElement | null = null;
+    const cachedZone = this.cachedDpadZones.get(active.player) ?? null;
+    if (cachedZone) {
+      targetBtn = this.hitTestCachedDpadZone(cachedZone, e.clientX, e.clientY);
+    } else if (typeof document !== 'undefined' && typeof document.elementFromPoint === 'function') {
+      const hit = document.elementFromPoint(e.clientX, e.clientY);
+      targetBtn =
+        this.findTouchButton(hit) ?? this.findDpadMidpointButton(hit, active.player, e.clientX);
     }
-
-    const hit = document.elementFromPoint(e.clientX, e.clientY);
-    const targetBtn =
-      this.findTouchButton(hit) ?? this.findDpadMidpointButton(hit, active.player, e.clientX);
     if (!targetBtn) return;
 
     const nextMeta = this.btnMeta.get(targetBtn);
@@ -716,10 +819,9 @@ export class TouchControls {
     if (!dpad) return null;
     const meta = this.dpadMeta.get(dpad);
     if (!meta || meta.player !== player) return null;
-    if (typeof dpad.getBoundingClientRect !== 'function') return null;
-    const rect = dpad.getBoundingClientRect();
-    if (!rect || rect.width <= 0) return null;
-    return clientX < rect.left + rect.width / 2 ? meta.left : meta.right;
+    const zone = this.cacheDpadZone(player);
+    if (!zone) return null;
+    return clientX < zone.dpad.midX ? meta.left : meta.right;
   }
 
   private recompute(): void {

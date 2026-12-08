@@ -1,6 +1,6 @@
 {
   "name": "paperboing",
-  "version": "0.1.0",
+  "version": "3.0.0",
   "private": true,
   "description": "Offline-first picture-rule 2D toy game foundry & printable QR trading-card maker for kids and parents.",
   "type": "module",

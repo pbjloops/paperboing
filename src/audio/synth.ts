@@ -60,6 +60,7 @@ interface AudioParamLike {
 
 interface AudioNodeLike {
   connect(destination: AudioNodeLike): unknown;
+  disconnect?: () => void;
 }
 
 interface GainNodeLike extends AudioNodeLike {
@@ -69,6 +70,7 @@ interface GainNodeLike extends AudioNodeLike {
 interface OscillatorNodeLike extends AudioNodeLike {
   type: OscillatorType;
   frequency: AudioParamLike;
+  onended?: (() => void) | null;
   start(when?: number): void;
   stop(when?: number): void;
 }
@@ -85,6 +87,7 @@ interface AudioBufferLike {
 
 interface BufferSourceNodeLike extends AudioNodeLike {
   buffer: AudioBufferLike | null;
+  onended?: (() => void) | null;
   start(when?: number): void;
   stop(when?: number): void;
 }
@@ -114,6 +117,23 @@ function getGlobalAudioContextCtor(): AudioContextCtor | null {
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
+}
+
+function safeDisconnect(node: AudioNodeLike | null | undefined): void {
+  if (!node || typeof node.disconnect !== 'function') return;
+  try {
+    node.disconnect();
+  } catch {
+    // Ignore already-disconnected node errors on Safari/WebKit.
+  }
+}
+
+interface SharedFilterBuses {
+  lowpassWarm: BiquadFilterNodeLike;
+  lowpassMid: BiquadFilterNodeLike;
+  lowpassBright: BiquadFilterNodeLike;
+  bandpassWarm: BiquadFilterNodeLike;
+  bandpassCrisp: BiquadFilterNodeLike;
 }
 
 function resolvePitchMultiplier(pitch?: number): number {
@@ -151,6 +171,8 @@ function writePersistedMute(muted: boolean): void {
 export class ToySynth {
   private ctx: AudioContextLike | null = null;
   private masterGain: GainNodeLike | null = null;
+  private filterBuses: SharedFilterBuses | null = null;
+  private filterBusesFailed = false;
   private noiseBuffer: AudioBufferLike | null = null;
   private muted: boolean;
   private themeId: ThemeId = THEME.MEADOW;
@@ -169,6 +191,8 @@ export class ToySynth {
   private attachContext(ctx: AudioContextLike): void {
     this.ctx = ctx;
     this.noiseBuffer = null;
+    this.filterBuses = null;
+    this.filterBusesFailed = false;
     try {
       const master = ctx.createGain();
       master.gain.setValueAtTime(0.72, ctx.currentTime);
@@ -177,6 +201,48 @@ export class ToySynth {
     } catch {
       this.masterGain = null;
     }
+  }
+
+  private ensureFilterBuses(ctx: AudioContextLike): SharedFilterBuses | null {
+    if (this.filterBuses) return this.filterBuses;
+    if (this.filterBusesFailed || typeof ctx.createBiquadFilter !== 'function') {
+      return null;
+    }
+    const out = this.getOutputNode(ctx);
+    try {
+      const makeBus = (type: BiquadFilterType, freqHz: number, q?: number): BiquadFilterNodeLike => {
+        const filter = ctx.createBiquadFilter!();
+        filter.type = type;
+        filter.frequency.setValueAtTime(freqHz, ctx.currentTime);
+        if (q !== undefined && filter.Q) {
+          filter.Q.setValueAtTime(q, ctx.currentTime);
+        }
+        filter.connect(out);
+        return filter;
+      };
+      this.filterBuses = {
+        lowpassWarm: makeBus('lowpass', 1400),
+        lowpassMid: makeBus('lowpass', 2600),
+        lowpassBright: makeBus('lowpass', 4200),
+        bandpassWarm: makeBus('bandpass', 2600, 1.4),
+        bandpassCrisp: makeBus('bandpass', 4500, 1.4),
+      };
+      return this.filterBuses;
+    } catch {
+      this.filterBusesFailed = true;
+      return null;
+    }
+  }
+
+  private attachAutoDisconnect(
+    source: OscillatorNodeLike | BufferSourceNodeLike,
+    gain: GainNodeLike,
+  ): void {
+    source.onended = () => {
+      source.onended = null;
+      safeDisconnect(source);
+      safeDisconnect(gain);
+    };
   }
 
   private ensureContext(): AudioContextLike | null {
@@ -321,24 +387,25 @@ export class ToySynth {
     ctx: AudioContextLike,
     cutoffHz?: number,
     filterType: BiquadFilterType = 'lowpass',
-    q?: number,
   ): AudioNodeLike {
     const out = this.getOutputNode(ctx);
-    if (!cutoffHz || typeof ctx.createBiquadFilter !== 'function') {
+    if (!cutoffHz) {
       return out;
     }
-    try {
-      const filter = ctx.createBiquadFilter();
-      filter.type = filterType;
-      filter.frequency.setValueAtTime(cutoffHz, ctx.currentTime);
-      if (q !== undefined && filter.Q) {
-        filter.Q.setValueAtTime(q, ctx.currentTime);
-      }
-      filter.connect(out);
-      return filter;
-    } catch {
+    const buses = this.ensureFilterBuses(ctx);
+    if (!buses) {
       return out;
     }
+    if (filterType === 'bandpass') {
+      return cutoffHz <= 3400 ? buses.bandpassWarm : buses.bandpassCrisp;
+    }
+    if (cutoffHz <= 1850) {
+      return buses.lowpassWarm;
+    }
+    if (cutoffHz <= 3450) {
+      return buses.lowpassMid;
+    }
+    return buses.lowpassBright;
   }
 
   private playTone(
@@ -379,6 +446,7 @@ export class ToySynth {
     gain.gain.linearRampToValueAtTime(opts.peakGain, t0 + attack);
     gain.gain.exponentialRampToValueAtTime(0.0001, tEnd);
 
+    this.attachAutoDisconnect(osc, gain);
     osc.connect(gain);
     gain.connect(target);
     osc.start(t0);
@@ -426,13 +494,14 @@ export class ToySynth {
 
       const src = ctx.createBufferSource();
       const gain = ctx.createGain();
-      const target = this.createVoiceTarget(ctx, centerFreq, 'bandpass', 1.4);
+      const target = this.createVoiceTarget(ctx, centerFreq, 'bandpass');
 
       src.buffer = this.noiseBuffer;
       gain.gain.setValueAtTime(0.0001, startTime);
       gain.gain.linearRampToValueAtTime(peakGain, startTime + 0.012);
       gain.gain.exponentialRampToValueAtTime(0.0001, startTime + duration);
 
+      this.attachAutoDisconnect(src, gain);
       src.connect(gain);
       gain.connect(target);
       src.start(startTime);
@@ -568,6 +637,7 @@ export class ToySynth {
         gain.gain.linearRampToValueAtTime(0.24, t + 0.012);
         gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
 
+        this.attachAutoDisconnect(osc, gain);
         osc.connect(gain);
         gain.connect(target);
         osc.start(t);
@@ -639,6 +709,7 @@ export class ToySynth {
         gainLow.gain.setValueAtTime(0.0001, t);
         gainLow.gain.linearRampToValueAtTime(0.18, t + 0.02);
         gainLow.gain.exponentialRampToValueAtTime(0.0001, t + 0.36);
+        this.attachAutoDisconnect(oscLow, gainLow);
         oscLow.connect(gainLow);
         gainLow.connect(targetLow);
         oscLow.start(t);
@@ -654,6 +725,7 @@ export class ToySynth {
         gainHigh.gain.setValueAtTime(0.0001, t + 0.025);
         gainHigh.gain.linearRampToValueAtTime(0.09, t + 0.05);
         gainHigh.gain.exponentialRampToValueAtTime(0.0001, t + 0.38);
+        this.attachAutoDisconnect(oscHigh, gainHigh);
         oscHigh.connect(gainHigh);
         gainHigh.connect(targetHigh);
         oscHigh.start(t + 0.025);
@@ -815,6 +887,7 @@ export class ToySynth {
         gain.gain.setValueAtTime(0.0001, t);
         gain.gain.linearRampToValueAtTime(0.19, t + 0.008);
         gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
+        this.attachAutoDisconnect(osc, gain);
         osc.connect(gain);
         gain.connect(target);
         osc.start(t);

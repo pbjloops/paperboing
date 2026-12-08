@@ -870,9 +870,12 @@ describe('Pure Canvas2D Trading-Card PNG Renderer (cardPng.ts)', () => {
       expect(outCanvas.height).toBe(980);
 
       const mock = createdMocks.find((m) => m.canvas === outCanvas)!;
-      expect(mock.getDrawImageCount()).toBe(1);
       if (!inkSaver) {
+        expect(mock.getDrawImageCount()).toBe(1);
         expect(mock.texts).toContain('Portal Buddies');
+      } else {
+        // Pure-vector Crayon diorama uses Canvas2D paths directly (zero raster thumb blit)
+        expect(mock.getDrawImageCount()).toBe(0);
       }
       expect(mock.texts).toContain('2P');
       expect(mock.texts).toContain('PaperBoing');

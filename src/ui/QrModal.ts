@@ -5,11 +5,14 @@
  * - 3-Segment Print Mode Switcher:
  *   1. Single (1x): exact v0.1 Front + Back 55mm x 85mm trading card preview & print.
  *   2. A4 Fold (4x): 2x2 grid of 90deg-rotated foldable Front+Back pairs on 1 A4 sheet.
- *   3. A4 9-Up (9x): 2-page A4 duplex sheet (3x3 Fronts + row-mirrored 3x3 Backs).
+ *   3. A4 9-Up (9x): 2-page A4 duplex sheet (3x3 Fronts + row-mirrored 3x3 Backs + long-edge flip hint).
  * - Dual-QR Payload Bar: Pure Offline (PB1: Alphanumeric ECC M, default) vs Camera Link
- *   (URL-wrapped #PB1: Byte ECC M with inkjet density recommendation & auto-fallback).
- * - Compact Card Customizer (Single 1x): 16 closed-enum icon chips (8x2) + 16-title stepper.
- * - Live byte/char gauge, 1-tap Save Card PNG, and 1-tap Print Card / Print A4.
+ *   (URL-wrapped #PB1: Byte ECC M with inkjet density recommendation & auto-fallback),
+ *   plus Color / Pure-Vector Crayon ink mode toggle.
+ * - Compact Card Customizer (Single 1x): 16 closed-enum icon chips (8x2) + 16-title stepper
+ *   (dimmed in Crayon mode) + 1-tap Play-Lock / Remixable toggle.
+ * - Kid-friendly 3-bar QR Clarity Meter (with parent/debug stats tooltip), calm missing-goal
+ *   warning, 1-tap Save Card PNG, and 1-tap Print Card / Print A4.
  *
  * Scan Tab:
  * - Camera Scan (live viewfinder, stops all tracks on close/tab/success/hidden).
@@ -21,8 +24,10 @@ import { encodeStage } from '../core/codec';
 import { createSim } from '../core/physics';
 import { encodeQrMatrix } from '../core/qr';
 import {
+  ACTOR,
   ICON_IDS,
   LIMITS,
+  RULE_ACTION,
   THEME,
   cloneStage,
   type IconId,
@@ -37,11 +42,11 @@ import {
 import { toySynth } from '../audio/synth';
 import { formatCardTitle, t, type StringKey } from '../i18n/strings';
 import {
-  convertCanvasToCrayonLineArt,
   downloadTradingCardPng,
   renderTradingCardPngCanvas,
 } from '../qr/cardPng';
 import { renderQrSvg } from '../qr/cardSvg';
+import { renderCrayonSceneSvg } from '../qr/crayonArt';
 import { decodeQrFromFile, startCameraScan, type CameraScanHandle } from '../qr/scanner';
 import {
   CAMERA_LINK_LIMITS,
@@ -69,7 +74,7 @@ const CAMERA_MAX_CODEWORDS = Math.ceil(CAMERA_LINK_LIMITS.HARD_MAX_BITS / 8); //
 
 export interface QrModalCallbacks {
   onImportStage: (stage: StageData, qrText?: string) => void;
-  onStageMetaChange?: (patch: { iconId?: IconId; titleId?: TitleId }) => void;
+  onStageMetaChange?: (patch: { iconId?: IconId; titleId?: TitleId; locked?: boolean }) => void;
   onClose: () => void;
 }
 
@@ -90,14 +95,18 @@ interface PreparedPrintCard {
   qrText: string;
   payloadText: string;
   effectiveMode: QrLinkMode;
+  rawBytes: number;
   qrChars: number;
   byteCount: number;
+  payloadChars: number;
+  maxLimit: number;
   fitsRecommended: boolean;
   qrVersion: number;
   qrMatrix: QrMatrix;
   qrSvgPrint: string;
   qrSvgMini: string;
   thumbDataUrl: string;
+  crayonSvg: string | null;
 }
 
 export class QrModal {
@@ -115,6 +124,9 @@ export class QrModal {
   private sim: SimState | null = null;
   private deck: StageData[] = [];
   private locked = false;
+
+  private deckCacheKey: string | null = null;
+  private deckCacheCards: PreparedPrintCard[] = [];
 
   private cameraHandle: CameraScanHandle | null = null;
   private cameraActive = false;
@@ -157,6 +169,7 @@ export class QrModal {
 
   public destroy(): void {
     this.close();
+    this.invalidateDeckCache();
     this.printSheetEl.remove();
     document.removeEventListener('keydown', this.onKeyDownBound);
     document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
@@ -172,6 +185,7 @@ export class QrModal {
     this.qrLinkMode = 'offline';
     this.inkMode = 'color';
     this.a4PageSide = 'fronts';
+    this.invalidateDeckCache();
     this.clearAutoClose();
     this.stopCamera();
     this.renderModal();
@@ -190,6 +204,7 @@ export class QrModal {
     this.qrLinkMode = 'offline';
     this.inkMode = 'color';
     this.a4PageSide = 'fronts';
+    this.invalidateDeckCache();
     this.clearAutoClose();
     this.stopCamera();
     this.renderModal();
@@ -198,6 +213,7 @@ export class QrModal {
 
   public setLang(lang: Lang): void {
     this.lang = lang;
+    this.invalidateDeckCache();
     if (this.isOpen()) {
       this.stopCamera();
       this.renderModal();
@@ -227,6 +243,11 @@ export class QrModal {
       this.videoEl = null;
       this.callbacks.onClose();
     }
+  }
+
+  private invalidateDeckCache(): void {
+    this.deckCacheKey = null;
+    this.deckCacheCards = [];
   }
 
   private clearAutoClose(): void {
@@ -554,11 +575,15 @@ export class QrModal {
   }
 
   private buildCustomizerRow(stage: StageData): HTMLDivElement {
-    const isLocked = this.locked || stage.locked === true;
+    const sessionLocked = this.locked;
+    const cardLocked = stage.locked === true;
+    const metaLocked = sessionLocked || cardLocked;
+    const isCrayon = this.inkMode === 'crayon';
+
     const tray = document.createElement('div');
-    tray.className = isLocked ? 'qr-customizer is-locked' : 'qr-customizer';
+    tray.className = metaLocked ? 'qr-customizer is-locked' : 'qr-customizer';
     tray.dataset.testid = 'qr-customizer';
-    tray.dataset.locked = String(isLocked);
+    tray.dataset.locked = String(metaLocked);
 
     const iconsGroup = document.createElement('div');
     iconsGroup.className = 'qr-customizer-icons';
@@ -571,16 +596,17 @@ export class QrModal {
       const active = stage.iconId === iconId;
       btn.className = `qr-icon-chip ${active ? 'is-selected' : ''}`;
       btn.dataset.testid = `card-icon-${iconId}`;
-      btn.disabled = isLocked;
+      btn.disabled = metaLocked;
       btn.setAttribute('aria-pressed', String(active));
       btn.setAttribute('aria-label', `${t(this.lang, 'cardIcon')} ${iconId + 1}`);
       btn.style.background = CARD_ICON_BG[iconId] ?? CARD_ICON_BG[0];
       btn.innerHTML = getCardIconSvg(iconId);
       btn.addEventListener('click', () => {
-        if (isLocked || stage.iconId === iconId) return;
+        if (metaLocked || stage.iconId === iconId) return;
         toySynth.play('cardFlip');
-        this.callbacks.onStageMetaChange?.({ iconId });
         stage.iconId = iconId;
+        this.callbacks.onStageMetaChange?.({ iconId });
+        this.invalidateDeckCache();
         this.renderModal();
         this.syncPrintSheet();
       });
@@ -591,17 +617,24 @@ export class QrModal {
     divider.className = 'qr-customizer-div';
     divider.setAttribute('aria-hidden', 'true');
 
+    const titleColumn = document.createElement('div');
+    titleColumn.className = 'qr-customizer-right';
+
     const titleGroup = document.createElement('div');
-    titleGroup.className = 'qr-customizer-title';
+    titleGroup.className = `qr-customizer-title qr-title-stepper${isCrayon ? ' is-crayon-dimmed' : ''}`;
     titleGroup.setAttribute('role', 'group');
     titleGroup.setAttribute('aria-label', t(this.lang, 'cardTitle'));
+    if (isCrayon) {
+      titleGroup.title = t(this.lang, 'crayonHandwriteHint');
+    }
 
     const stepTitle = (delta: number): void => {
-      if (isLocked) return;
+      if (metaLocked) return;
       const nextId = (((stage.titleId + delta) % TITLE_COUNT) + TITLE_COUNT) % TITLE_COUNT as TitleId;
       toySynth.play('cardFlip');
-      this.callbacks.onStageMetaChange?.({ titleId: nextId });
       stage.titleId = nextId;
+      this.callbacks.onStageMetaChange?.({ titleId: nextId });
+      this.invalidateDeckCache();
       this.renderModal();
       this.syncPrintSheet();
     };
@@ -610,7 +643,7 @@ export class QrModal {
     prevBtn.type = 'button';
     prevBtn.className = 'qr-title-step-btn';
     prevBtn.dataset.testid = 'card-title-prev';
-    prevBtn.disabled = isLocked;
+    prevBtn.disabled = metaLocked;
     prevBtn.setAttribute('aria-label', t(this.lang, 'cardTitle'));
     prevBtn.innerHTML = getUiIconSvg('chevronLeft');
     prevBtn.addEventListener('click', () => stepTitle(-1));
@@ -620,22 +653,119 @@ export class QrModal {
     cycleBtn.className = 'qr-title-cycle-btn';
     cycleBtn.dataset.testid = 'card-title-cycle';
     cycleBtn.dataset.titleId = String(stage.titleId);
-    cycleBtn.disabled = isLocked;
+    cycleBtn.disabled = metaLocked;
     cycleBtn.textContent = formatCardTitle(this.lang, stage.iconId, stage.titleId);
+    if (isCrayon) {
+      cycleBtn.title = t(this.lang, 'crayonHandwriteHint');
+    }
     cycleBtn.addEventListener('click', () => stepTitle(1));
 
     const nextBtn = document.createElement('button');
     nextBtn.type = 'button';
     nextBtn.className = 'qr-title-step-btn';
     nextBtn.dataset.testid = 'card-title-next';
-    nextBtn.disabled = isLocked;
+    nextBtn.disabled = metaLocked;
     nextBtn.setAttribute('aria-label', t(this.lang, 'cardTitle'));
     nextBtn.innerHTML = getUiIconSvg('chevronRight');
     nextBtn.addEventListener('click', () => stepTitle(1));
 
     titleGroup.append(prevBtn, cycleBtn, nextBtn);
-    tray.append(iconsGroup, divider, titleGroup);
+
+    const lockToggleBtn = document.createElement('button');
+    lockToggleBtn.type = 'button';
+    lockToggleBtn.className = `toy-btn toy-btn-cream qr-lock-toggle ${cardLocked ? 'is-locked' : ''}`;
+    lockToggleBtn.dataset.testid = 'qr-lock-toggle';
+    lockToggleBtn.disabled = sessionLocked;
+    lockToggleBtn.setAttribute('aria-pressed', String(cardLocked));
+    lockToggleBtn.title = t(this.lang, cardLocked ? 'cardPlayLock' : 'cardRemixable');
+    lockToggleBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg(cardLocked ? 'lock' : 'unlock')}</span><span class="btn-label">${t(this.lang, cardLocked ? 'cardPlayLock' : 'cardRemixable')}</span>`;
+    lockToggleBtn.addEventListener('click', () => {
+      if (this.locked) return;
+      const nextLocked = !(stage.locked === true);
+      toySynth.play('cardFlip');
+      if (nextLocked) {
+        stage.locked = true;
+      } else {
+        delete stage.locked;
+      }
+      this.callbacks.onStageMetaChange?.({ locked: nextLocked });
+      this.invalidateDeckCache();
+      this.renderModal();
+      this.syncPrintSheet();
+    });
+
+    titleColumn.append(titleGroup, lockToggleBtn);
+
+    tray.append(iconsGroup, divider, titleColumn);
     return tray;
+  }
+
+  private buildClarityMeter(opts: {
+    valid: boolean;
+    rawBytes: number;
+    payloadChars: number;
+    maxLimit: number;
+    qrVersion: number;
+    locked: boolean;
+  }): HTMLDivElement {
+    const meter = document.createElement('div');
+    meter.className = 'qr-clarity-meter';
+    meter.dataset.testid = 'qr-clarity-meter';
+
+    const lockBadge = opts.locked
+      ? `<span class="gauge-lock-ic" data-testid="qr-lock-badge" aria-hidden="true">${getUiIconSvg('lock')}</span>`
+      : '';
+
+    if (!opts.valid) {
+      meter.classList.add('is-dense', 'gauge-red');
+      const statsText = `>${LIMITS.MAX_RAW_BYTES}B · >${LIMITS.MAX_QR_CHARS}/${LIMITS.MAX_QR_CHARS} · V-`;
+      meter.title = statsText;
+      meter.dataset.qrStats = statsText;
+      meter.innerHTML = `
+        <span class="qr-clarity-bars" aria-hidden="true">
+          <span class="qr-clarity-bar is-lit"></span>
+          <span class="qr-clarity-bar"></span>
+          <span class="qr-clarity-bar"></span>
+        </span>
+        ${lockBadge}
+        <span class="qr-clarity-label">${t(this.lang, 'qrClarityDense')}</span>
+      `;
+      return meter;
+    }
+
+    let litBars: 1 | 2 | 3;
+    let labelKey: 'qrClarityEasy' | 'qrClarityGood' | 'qrClarityDense';
+    let tierClasses: readonly [string, string];
+
+    if (opts.payloadChars <= 120 && opts.qrVersion <= 6) {
+      litBars = 3;
+      labelKey = 'qrClarityEasy';
+      tierClasses = ['is-easy', 'gauge-green'];
+    } else if (opts.payloadChars <= 175 && opts.qrVersion <= 7) {
+      litBars = 2;
+      labelKey = 'qrClarityGood';
+      tierClasses = ['is-good', 'gauge-amber'];
+    } else {
+      litBars = 1;
+      labelKey = 'qrClarityDense';
+      tierClasses = ['is-dense', 'gauge-red'];
+    }
+
+    meter.classList.add(...tierClasses);
+    const statsText = `${opts.rawBytes}B · ${opts.payloadChars}/${opts.maxLimit} · V${opts.qrVersion}`;
+    meter.title = statsText;
+    meter.dataset.qrStats = statsText;
+
+    const barsHtml = [1, 2, 3]
+      .map((n) => `<span class="qr-clarity-bar${n <= litBars ? ' is-lit' : ''}"></span>`)
+      .join('');
+
+    meter.innerHTML = `
+      <span class="qr-clarity-bars" aria-hidden="true">${barsHtml}</span>
+      ${lockBadge}
+      <span class="qr-clarity-label">${t(this.lang, labelKey)}</span>
+    `;
+    return meter;
   }
 
   private createWinterCornersMarkup(isPrint: boolean): string {
@@ -748,24 +878,35 @@ export class QrModal {
 
     const frontStageBox = document.createElement('div');
     frontStageBox.className = 'card-stage-thumb-wrap';
-    const rawThumbCanvas = document.createElement('canvas');
-    this.renderer.renderThumbnailToCanvas(rawThumbCanvas, stage, sim, 372, 392);
-    const displayThumb = isCrayon
-      ? convertCanvasToCrayonLineArt(rawThumbCanvas)
-      : rawThumbCanvas;
-    displayThumb.className = 'card-stage-thumb';
-    frontStageBox.append(displayThumb);
+    if (isCrayon) {
+      const svgWrap = document.createElement('div');
+      svgWrap.className = 'card-stage-svg';
+      svgWrap.innerHTML = renderCrayonSceneSvg(stage);
+      frontStageBox.append(svgWrap);
+    } else {
+      const rawThumbCanvas = document.createElement('canvas');
+      this.renderer.renderThumbnailToCanvas(rawThumbCanvas, stage, sim, 372, 392);
+      rawThumbCanvas.className = 'card-stage-thumb';
+      frontStageBox.append(rawThumbCanvas);
+    }
+
+    if (stage.twoPlayer) {
+      const badge2p = document.createElement('span');
+      badge2p.className = `card-badge-2p ${isCrayon ? 'is-crayon-outline' : ''}`;
+      badge2p.textContent = t(this.lang, 'coop');
+      frontCard.append(badge2p);
+    }
 
     const frontTitle = document.createElement('div');
     frontTitle.className = isCrayon ? 'card-front-title is-crayon-ribbon' : 'card-front-title';
     if (isCrayon) {
-      frontTitle.innerHTML = `<span class="card-title-emblem">${iconSvg}</span><span class="card-crayon-line" style="display:inline-block;width:96px;height:0;margin-top:8px;border-bottom:1.5px dotted #627082;" aria-hidden="true"></span>`;
+      frontTitle.innerHTML = `<span class="card-title-emblem is-crayon-outline">${iconSvg}</span><span class="card-crayon-line" style="display:inline-block;width:96px;height:0;margin-top:8px;border-bottom:1.5px dotted #627082;" aria-hidden="true"></span>`;
     } else {
       frontTitle.innerHTML = `<span class="card-title-emblem" style="background:${iconBg}">${iconSvg}</span><span class="card-title-text">${titleText}</span>`;
     }
 
     const ruleStrip = document.createElement('div');
-    ruleStrip.className = 'card-rule-preview';
+    ruleStrip.className = isCrayon ? 'card-rule-preview is-crayon-outline' : 'card-rule-preview';
     const r0 = stage.rules[0];
     if (r0) {
       ruleStrip.innerHTML = `
@@ -789,8 +930,10 @@ export class QrModal {
     }
 
     const backBadge = document.createElement('div');
-    backBadge.className = 'card-frog-pill';
-    backBadge.style.background = iconBg;
+    backBadge.className = isCrayon ? 'card-frog-pill is-crayon-outline' : 'card-frog-pill';
+    if (!isCrayon) {
+      backBadge.style.background = iconBg;
+    }
     backBadge.innerHTML = iconSvg;
 
     const qrPlate = document.createElement('div');
@@ -798,10 +941,10 @@ export class QrModal {
     qrPlate.dataset.testid = 'qr-svg-container';
     qrPlate.dataset.qrMode = resolved ? resolved.effectiveMode : 'offline';
 
-    let qrVersionText = '';
+    let qrVersion = 1;
     if (resolved) {
       const matrix = encodeQrMatrix(resolved.payloadText);
-      qrVersionText = `V${matrix.version}`;
+      qrVersion = matrix.version;
       qrPlate.innerHTML = renderQrSvg(matrix, { quietZone: 4, sizePx: 152 });
     } else {
       qrPlate.innerHTML = `<div class="qr-overflow-icon">${getUiIconSvg('frogCurious')}</div>`;
@@ -820,36 +963,48 @@ export class QrModal {
     // Row 4: Compact Card Customizer (Single 1x only)
     const customizer = this.buildCustomizerRow(stage);
 
-    // Row 5: Footer — Byte Gauge | Save PNG + Print Card
+    container.append(previewRow, customizer);
+
+    // Calm non-blocking missing-goal warning
+    const hasCrown = stage.actors.some((a) => a.kind === ACTOR.CROWN);
+    const hasWinRule = stage.rules.some(
+      (r) => r.enabled && r.action === RULE_ACTION.CONFETTI_WIN,
+    );
+    if (!hasCrown || !hasWinRule) {
+      const warnMsg = !hasCrown
+        ? t(this.lang, 'missingCrownWarn')
+        : t(this.lang, 'missingWinRuleWarn');
+      const warnEl = document.createElement('div');
+      warnEl.className = 'qr-stage-warn';
+      warnEl.dataset.testid = 'qr-stage-warn';
+      warnEl.setAttribute('role', 'status');
+      warnEl.innerHTML = `<span class="qr-stage-warn-ic">${getUiIconSvg('warn')}</span><span>${warnMsg}</span>`;
+      container.append(warnEl);
+    }
+
+    // Row 5: Footer — 3-Bar QR Clarity Meter | Save PNG + Print Card
     const footer = document.createElement('div');
     footer.className = 'qr-print-footer';
 
-    const gauge = document.createElement('div');
-    gauge.className = 'qr-byte-gauge';
-    gauge.dataset.testid = 'qr-byte-gauge';
-
-    if (resolved) {
-      let tier: 'gauge-green' | 'gauge-amber' | 'gauge-red';
-      if (resolved.effectiveMode === 'camera') {
-        tier = resolved.fitsRecommended ? 'gauge-green' : 'gauge-amber';
-      } else {
-        tier =
-          resolved.byteCount <= LIMITS.STARTER_TARGET_CHARS
-            ? 'gauge-green'
-            : resolved.byteCount <= 205
-              ? 'gauge-amber'
-              : 'gauge-red';
-      }
-      gauge.classList.add(tier);
-      const lockBadge = stage.locked
-        ? `<span class="gauge-lock-ic" data-testid="qr-lock-badge" aria-hidden="true">${getUiIconSvg('lock')}</span>`
-        : '';
-      const unit = resolved.effectiveMode === 'camera' ? 'B' : 'ch';
-      gauge.innerHTML = `<span class="gauge-dot"></span>${lockBadge}<span>${resolved.byteCount} / ${resolved.maxLimit} ${unit}</span><span class="gauge-ver">${qrVersionText}</span>`;
-    } else {
-      gauge.classList.add('gauge-red');
-      gauge.innerHTML = `<span class="gauge-dot"></span><span>&gt; ${LIMITS.MAX_QR_CHARS} ch</span>`;
-    }
+    const clarityMeter = this.buildClarityMeter(
+      encoded.ok && resolved
+        ? {
+            valid: true,
+            rawBytes: resolved.effectiveMode === 'camera' ? resolved.byteCount : encoded.byteLength,
+            payloadChars: resolved.payloadText.length,
+            maxLimit: resolved.maxLimit,
+            qrVersion,
+            locked: stage.locked === true,
+          }
+        : {
+            valid: false,
+            rawBytes: LIMITS.MAX_RAW_BYTES + 1,
+            payloadChars: LIMITS.MAX_QR_CHARS + 1,
+            maxLimit: LIMITS.MAX_QR_CHARS,
+            qrVersion: 8,
+            locked: stage.locked === true,
+          },
+    );
 
     const actions = document.createElement('div');
     actions.className = 'qr-print-actions';
@@ -875,8 +1030,8 @@ export class QrModal {
     });
 
     actions.append(savePngBtn, printBtn);
-    footer.append(gauge, actions);
-    container.append(previewRow, customizer, this.buildPrintTipsStrip(), footer);
+    footer.append(clarityMeter, actions);
+    container.append(this.buildPrintTipsStrip(), footer);
   }
 
   private buildA4PreviewAndFooter(container: HTMLElement): void {
@@ -907,11 +1062,12 @@ export class QrModal {
     container.append(payloadBar);
 
     const cards = this.prepareDeckCards();
+    const isCrayon = this.inkMode === 'crayon';
 
     const stageWrap = document.createElement('div');
     stageWrap.className = 'qr-a4-stage';
 
-    // Top controls inside A4 preview tray (Fronts/Backs toggle in 9-Up mode + sheet info)
+    // Top controls inside A4 preview tray (sheet info + Fronts/Backs toggle + Duplex flip hint in 9-Up mode)
     const controlsBar = document.createElement('div');
     controlsBar.className = 'qr-a4-controls';
 
@@ -940,6 +1096,12 @@ export class QrModal {
         this.renderModal();
       });
       controlsBar.append(toggleBtn);
+
+      const duplexHint = document.createElement('div');
+      duplexHint.className = 'qr-duplex-hint';
+      duplexHint.dataset.testid = 'qr-duplex-hint';
+      duplexHint.innerHTML = `<span class="qr-duplex-ic">${getUiIconSvg('duplexFlip')}</span><span>${t(this.lang, 'duplexFlipLongEdge')}</span>`;
+      controlsBar.append(duplexHint);
     }
 
     // Miniature white A4 paper sheet (aspect-ratio 210/297)
@@ -958,9 +1120,13 @@ export class QrModal {
         const slot = document.createElement('div');
         slot.className = card ? 'qr-mini-fold-slot' : 'qr-mini-fold-slot is-empty';
         if (card) {
+          const frontArtHtml =
+            isCrayon && card.crayonSvg
+              ? `<div class="qr-mini-thumb card-stage-svg">${card.crayonSvg}</div>`
+              : `<img class="qr-mini-thumb" src="${card.thumbDataUrl}" alt="" />`;
           slot.innerHTML = `
             <div class="qr-mini-fold-half qr-mini-fold-front">
-              <img class="qr-mini-thumb" src="${card.thumbDataUrl}" alt="" />
+              ${frontArtHtml}
             </div>
             <div class="qr-mini-fold-crease" aria-hidden="true"></div>
             <div class="qr-mini-fold-half qr-mini-fold-back">
@@ -983,16 +1149,22 @@ export class QrModal {
           cell.className = card ? 'qr-mini-9up-cell' : 'qr-mini-9up-cell is-empty';
           cell.dataset.slotIndex = String(i);
           if (card) {
-            cell.innerHTML =
-              this.inkMode === 'crayon'
-                ? `
-                  <img class="qr-mini-thumb" src="${card.thumbDataUrl}" alt="" />
-                  <span class="qr-mini-crayon-line" aria-hidden="true"></span>
-                `
-                : `
-                  <img class="qr-mini-thumb" src="${card.thumbDataUrl}" alt="" />
-                  <span class="qr-mini-title">${card.title}</span>
-                `;
+            const badge2p = card.stage.twoPlayer
+              ? `<span class="card-badge-2p is-mini${isCrayon ? ' is-crayon-outline' : ''}">${t(this.lang, 'coop')}</span>`
+              : '';
+            if (isCrayon) {
+              cell.innerHTML = `
+                ${badge2p}
+                <div class="qr-mini-thumb card-stage-svg">${card.crayonSvg ?? ''}</div>
+                <span class="qr-mini-crayon-line" aria-hidden="true"></span>
+              `;
+            } else {
+              cell.innerHTML = `
+                ${badge2p}
+                <img class="qr-mini-thumb" src="${card.thumbDataUrl}" alt="" />
+                <span class="qr-mini-title">${card.title}</span>
+              `;
+            }
           }
           grid.append(cell);
         }
@@ -1017,44 +1189,41 @@ export class QrModal {
 
     stageWrap.append(controlsBar, sheetEl);
 
-    // Footer: Max byte gauge across deck | Save PNG + Print A4 button
+    // Footer: Worst-case clarity meter across deck | Save PNG + Print A4 button
     const footer = document.createElement('div');
     footer.className = 'qr-print-footer';
 
-    let maxBytes = 0;
-    let maxVer = 1;
-    let anyCardCamera = false;
-    let allFitRecommended = true;
+    let worstCard: PreparedPrintCard | null = null;
     for (const c of cards) {
-      if (c.byteCount > maxBytes) maxBytes = c.byteCount;
-      if (c.qrVersion > maxVer) maxVer = c.qrVersion;
-      if (c.effectiveMode === 'camera') anyCardCamera = true;
-      if (!c.fitsRecommended) allFitRecommended = false;
+      if (
+        !worstCard ||
+        c.payloadChars > worstCard.payloadChars ||
+        (c.payloadChars === worstCard.payloadChars && c.qrVersion > worstCard.qrVersion)
+      ) {
+        worstCard = c;
+      }
     }
+    const anyLocked = cards.some((c) => c.stage.locked === true);
 
-    const maxLimit = anyCardCamera ? CAMERA_MAX_CODEWORDS : LIMITS.MAX_QR_CHARS;
-
-    const gauge = document.createElement('div');
-    gauge.className = 'qr-byte-gauge';
-    gauge.dataset.testid = 'qr-byte-gauge';
-
-    if (cards.length > 0) {
-      const tier = allFitRecommended
-        ? 'gauge-green'
-        : anyCardCamera || maxBytes <= 205
-          ? 'gauge-amber'
-          : 'gauge-red';
-      gauge.classList.add(tier);
-      const anyLocked = cards.some((c) => c.stage.locked === true);
-      const lockBadge = anyLocked
-        ? `<span class="gauge-lock-ic" data-testid="qr-lock-badge" aria-hidden="true">${getUiIconSvg('lock')}</span>`
-        : '';
-      const unit = anyCardCamera ? 'B' : 'ch';
-      gauge.innerHTML = `<span class="gauge-dot"></span>${lockBadge}<span>${maxBytes} / ${maxLimit} ${unit}</span><span class="gauge-ver">V${maxVer}</span>`;
-    } else {
-      gauge.classList.add('gauge-red');
-      gauge.innerHTML = `<span class="gauge-dot"></span><span>&gt; ${LIMITS.MAX_QR_CHARS} ch</span>`;
-    }
+    const clarityMeter = this.buildClarityMeter(
+      worstCard
+        ? {
+            valid: true,
+            rawBytes: worstCard.effectiveMode === 'camera' ? worstCard.byteCount : worstCard.rawBytes,
+            payloadChars: worstCard.payloadChars,
+            maxLimit: worstCard.maxLimit,
+            qrVersion: worstCard.qrVersion,
+            locked: anyLocked,
+          }
+        : {
+            valid: false,
+            rawBytes: LIMITS.MAX_RAW_BYTES + 1,
+            payloadChars: LIMITS.MAX_QR_CHARS + 1,
+            maxLimit: LIMITS.MAX_QR_CHARS,
+            qrVersion: 8,
+            locked: anyLocked,
+          },
+    );
 
     const actions = document.createElement('div');
     actions.className = 'qr-print-actions';
@@ -1085,7 +1254,7 @@ export class QrModal {
     });
 
     actions.append(savePngBtn, printBtn);
-    footer.append(gauge, actions);
+    footer.append(clarityMeter, actions);
     container.append(stageWrap, this.buildPrintTipsStrip(), footer);
   }
 
@@ -1232,72 +1401,128 @@ export class QrModal {
 
   private prepareDeckCards(): PreparedPrintCard[] {
     const sourceStages = this.deck.length > 0 ? this.deck : this.stage ? [this.stage] : [];
-    const prepared: PreparedPrintCard[] = [];
-    const scratchCanvas = document.createElement('canvas');
+    const encodedEntries: Array<{
+      index: number;
+      stage: StageData;
+      qrText: string;
+      rawBytes: number;
+      qrChars: number;
+    }> = [];
+    const keyParts: string[] = [];
 
     for (let i = 0; i < sourceStages.length; i++) {
       const stage = sourceStages[i];
       if (!stage) continue;
       const encoded = encodeStage(stage);
       if (!encoded.ok) continue;
+      encodedEntries.push({
+        index: i,
+        stage,
+        qrText: encoded.qrText,
+        rawBytes: encoded.byteLength,
+        qrChars: encoded.qrChars,
+      });
+      keyParts.push(encoded.qrText);
+    }
 
-      const sim = i === 0 && this.sim && stage === this.stage ? this.sim : createSim(stage);
+    const cacheKey = `${keyParts.join(',')}::${this.qrLinkMode}::${this.inkMode}::${this.lang}`;
+    if (this.deckCacheKey === cacheKey) {
+      return this.deckCacheCards;
+    }
+
+    const prepared: PreparedPrintCard[] = [];
+    const isCrayon = this.inkMode === 'crayon';
+    const scratchCanvas = isCrayon ? null : document.createElement('canvas');
+
+    for (const entry of encodedEntries) {
+      const { index, stage, qrText, rawBytes, qrChars } = entry;
+      const sim = index === 0 && this.sim && stage === this.stage ? this.sim : createSim(stage);
       // Graceful per-card fallback to raw PB1: if Camera Link exceeds 213 B or has no base
-      const resolved = this.resolvePayloadForRaw(encoded.qrText, encoded.qrChars, this.qrLinkMode);
+      const resolved = this.resolvePayloadForRaw(qrText, qrChars, this.qrLinkMode);
       const matrix = encodeQrMatrix(resolved.payloadText);
       const qrSvgPrint = renderQrSvg(matrix, { quietZone: 4, sizePx: 260 });
       const qrSvgMini = renderQrSvg(matrix, { quietZone: 4, sizePx: 96 });
-      this.renderer.renderThumbnailToCanvas(scratchCanvas, stage, sim, 480, 520);
-      const artCanvas =
-        this.inkMode === 'crayon' ? convertCanvasToCrayonLineArt(scratchCanvas) : scratchCanvas;
-      const thumbDataUrl = artCanvas.toDataURL('image/png');
+
+      let thumbDataUrl = '';
+      let crayonSvg: string | null = null;
+      if (isCrayon) {
+        crayonSvg = renderCrayonSceneSvg(stage);
+      } else if (scratchCanvas) {
+        this.renderer.renderThumbnailToCanvas(scratchCanvas, stage, sim, 480, 520);
+        thumbDataUrl = scratchCanvas.toDataURL('image/png');
+      }
+
       const title = formatCardTitle(this.lang, stage.iconId, stage.titleId);
 
       prepared.push({
         stage,
         sim,
         title,
-        qrText: encoded.qrText,
+        qrText,
         payloadText: resolved.payloadText,
         effectiveMode: resolved.effectiveMode,
-        qrChars: encoded.qrChars,
+        rawBytes,
+        qrChars,
         byteCount: resolved.byteCount,
+        payloadChars: resolved.payloadText.length,
+        maxLimit: resolved.maxLimit,
         fitsRecommended: resolved.fitsRecommended,
         qrVersion: matrix.version,
         qrMatrix: matrix,
         qrSvgPrint,
         qrSvgMini,
         thumbDataUrl,
+        crayonSvg,
       });
     }
+
+    this.deckCacheKey = cacheKey;
+    this.deckCacheCards = prepared;
     return prepared;
   }
 
   private createPrintFrontEl(card: PreparedPrintCard): HTMLDivElement {
     const isWinter = card.stage.themeId === THEME.WINTER;
+    const isCrayon = this.inkMode === 'crayon';
     const front = document.createElement('div');
     front.className = `print-card print-card-front ${isWinter ? 'is-winter-card' : ''}`;
     if (isWinter) {
       front.insertAdjacentHTML('beforeend', this.createWinterCornersMarkup(true));
     }
 
-    const frontImg = document.createElement('img');
-    frontImg.className = 'print-stage-img';
-    frontImg.src = card.thumbDataUrl;
-    frontImg.alt = card.title;
+    let frontArt: HTMLElement;
+    if (isCrayon) {
+      const svgWrap = document.createElement('div');
+      svgWrap.className = 'print-stage-svg';
+      svgWrap.innerHTML = card.crayonSvg ?? renderCrayonSceneSvg(card.stage);
+      frontArt = svgWrap;
+    } else {
+      const frontImg = document.createElement('img');
+      frontImg.className = 'print-stage-img';
+      frontImg.src = card.thumbDataUrl;
+      frontImg.alt = card.title;
+      frontArt = frontImg;
+    }
+
+    if (card.stage.twoPlayer) {
+      const badge2p = document.createElement('span');
+      badge2p.className = `print-badge-2p ${isCrayon ? 'is-crayon-outline' : ''}`;
+      badge2p.textContent = t(this.lang, 'coop');
+      front.append(badge2p);
+    }
 
     const iconBg = CARD_ICON_BG[card.stage.iconId] ?? CARD_ICON_BG[0];
     const frontTitle = document.createElement('div');
-    if (this.inkMode === 'crayon') {
+    if (isCrayon) {
       frontTitle.className = 'print-card-title is-crayon-ribbon';
-      frontTitle.innerHTML = `<span class="print-title-emblem">${getCardIconSvg(card.stage.iconId)}</span><span class="print-crayon-line" aria-hidden="true"></span>`;
+      frontTitle.innerHTML = `<span class="print-title-emblem is-crayon-outline">${getCardIconSvg(card.stage.iconId)}</span><span class="print-crayon-line" aria-hidden="true"></span>`;
     } else {
       frontTitle.className = 'print-card-title';
       frontTitle.innerHTML = `<span class="print-title-emblem" style="background:${iconBg}">${getCardIconSvg(card.stage.iconId)}</span><span class="print-title-text">${card.title}</span>`;
     }
 
     const frontRules = document.createElement('div');
-    frontRules.className = 'print-card-rules';
+    frontRules.className = isCrayon ? 'print-card-rules is-crayon-outline' : 'print-card-rules';
     const r0 = card.stage.rules[0];
     if (r0) {
       frontRules.innerHTML = `
@@ -1311,18 +1536,20 @@ export class QrModal {
       frontRules.innerHTML = `<span class="print-mini-ic">${getUiIconSvg('frogBadge')}</span>`;
     }
 
-    front.append(frontImg, frontTitle, frontRules);
+    front.append(frontArt, frontTitle, frontRules);
     return front;
   }
 
   private createPrintBackEl(card: PreparedPrintCard): HTMLDivElement {
     const isWinter = card.stage.themeId === THEME.WINTER;
+    const isCrayon = this.inkMode === 'crayon';
     const back = document.createElement('div');
     back.className = `print-card print-card-back ${isWinter ? 'is-winter-card' : ''}`;
     const iconBg = CARD_ICON_BG[card.stage.iconId] ?? CARD_ICON_BG[0];
+    const pillStyle = isCrayon ? '' : ` style="background:${iconBg}"`;
     back.innerHTML = `
       ${isWinter ? this.createWinterCornersMarkup(true) : ''}
-      <div class="print-frog-pill" style="background:${iconBg}">${getCardIconSvg(card.stage.iconId)}</div>
+      <div class="print-frog-pill${isCrayon ? ' is-crayon-outline' : ''}"${pillStyle}>${getCardIconSvg(card.stage.iconId)}</div>
       <div class="print-qr-plate">${card.qrSvgPrint}</div>
       <div class="print-card-foot">
         ${this.createBackFooterIconsMarkup(card.effectiveMode, true)}

@@ -44,9 +44,19 @@ export class RuleRack {
   private openSlot: RuleSlotKind | null = null;
   private pickerEl: HTMLDivElement | null = null;
   private slotButtons: Partial<Record<RuleSlotKind, HTMLButtonElement>> = {};
+  private slotRefs: Partial<
+    Record<
+      RuleSlotKind,
+      { btn: HTMLButtonElement; iconEl: HTMLSpanElement; labelEl: HTMLSpanElement }
+    >
+  > = {};
   private chipButtons: HTMLButtonElement[] = [];
+  private toggleBtnEl: HTMLButtonElement | null = null;
+  private delBtnEl: HTMLButtonElement | null = null;
   private lastGlowMask = 0;
   private lastActiveSlotGlow = false;
+  private dirtyFocusSync = false;
+  private chipPulseTimers = new Map<number, number>();
   private locked = false;
   private showDockCollapse = false;
 
@@ -87,9 +97,43 @@ export class RuleRack {
 
   public destroy(): void {
     this.closePicker();
+    this.clearChipPulseTimers();
     document.removeEventListener('pointerdown', this.onDocPointerDownBound);
     document.removeEventListener('keydown', this.onDocKeyDownBound);
     window.removeEventListener('resize', this.onWindowResizeBound);
+  }
+
+  private clearChipPulseTimers(): void {
+    for (const id of this.chipPulseTimers.values()) {
+      window.clearTimeout(id);
+    }
+    this.chipPulseTimers.clear();
+  }
+
+  public getActiveIndex(): number {
+    return this.activeIndex;
+  }
+
+  public pulseChip(index: number): void {
+    const chip = this.chipButtons[index];
+    if (!chip) return;
+    const prevTimer = this.chipPulseTimers.get(index);
+    if (prevTimer !== undefined) {
+      window.clearTimeout(prevTimer);
+    }
+    chip.classList.remove('is-auto-added');
+    if (this.host.offsetParent !== null) {
+      void chip.offsetWidth;
+    }
+    chip.classList.add('is-auto-added');
+    if (typeof chip.scrollIntoView === 'function') {
+      chip.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+    const timerId = window.setTimeout(() => {
+      chip.classList.remove('is-auto-added');
+      this.chipPulseTimers.delete(index);
+    }, 1200);
+    this.chipPulseTimers.set(index, timerId);
   }
 
   public setState(rules: Rule[], lang: Lang, preferredIndex?: number): void {
@@ -133,7 +177,12 @@ export class RuleRack {
     if (index < 0 || index >= this.rules.length) return;
     if (index === this.activeIndex) return;
     this.activeIndex = index;
-    this.render();
+    if (this.host.offsetParent === null) {
+      this.dirtyFocusSync = true;
+      return;
+    }
+    this.dirtyFocusSync = false;
+    this.syncActiveRuleInPlace();
   }
 
   public focusRuleForTrigger(trigger: RuleTrigger): void {
@@ -159,6 +208,12 @@ export class RuleRack {
   }
 
   public syncGlow(activeRuleGlow: Uint8Array): void {
+    if (this.host.offsetParent === null) return;
+    if (this.dirtyFocusSync) {
+      this.dirtyFocusSync = false;
+      this.syncActiveRuleInPlace();
+    }
+
     let mask = 0;
     for (let i = 0; i < this.chipButtons.length; i++) {
       const glowing = (activeRuleGlow[i] ?? 0) > 0;
@@ -188,12 +243,85 @@ export class RuleRack {
     }
   }
 
+  private syncActiveRuleInPlace(): void {
+    const current = this.rules[this.activeIndex];
+    if (!current) return;
+
+    const subRef = this.slotRefs.subject;
+    const trigRef = this.slotRefs.trigger;
+    const actRef = this.slotRefs.action;
+    if (!subRef || !trigRef || !actRef) {
+      this.render();
+      return;
+    }
+
+    const subjectLabel = t(this.lang, `subject_${current.subject}` as StringKey);
+    const triggerLabel = t(this.lang, `trigger_${current.trigger}` as StringKey);
+    const actionLabel = t(this.lang, `action_${current.action}` as StringKey);
+    const muted = !current.enabled;
+
+    this.patchSlotRef(subRef, getSubjectSvg(current.subject), subjectLabel, muted);
+    this.patchSlotRef(trigRef, getTriggerSvg(current.trigger), triggerLabel, muted);
+    this.patchSlotRef(actRef, getActionSvg(current.action), actionLabel, muted);
+
+    for (let i = 0; i < this.chipButtons.length; i++) {
+      const chip = this.chipButtons[i];
+      if (!chip) continue;
+      const selected = i === this.activeIndex;
+      chip.classList.toggle('is-selected', selected);
+      chip.setAttribute('aria-selected', String(selected));
+    }
+
+    if (this.toggleBtnEl) {
+      const isEnabled = current.enabled;
+      const toggleLabel = t(this.lang, isEnabled ? 'ruleOn' : 'ruleOff');
+      this.toggleBtnEl.disabled = false;
+      this.toggleBtnEl.title = toggleLabel;
+      this.toggleBtnEl.setAttribute('aria-label', toggleLabel);
+      this.toggleBtnEl.classList.toggle('is-muted-ctrl', !isEnabled);
+      const iconSpan = this.toggleBtnEl.querySelector('.btn-icon');
+      if (iconSpan) {
+        iconSpan.innerHTML = getUiIconSvg(isEnabled ? 'eyeOn' : 'eyeOff');
+      }
+    }
+    if (this.delBtnEl) {
+      this.delBtnEl.disabled = false;
+    }
+
+    if (this.lastActiveSlotGlow) {
+      this.lastActiveSlotGlow = false;
+      this.slotButtons.action?.classList.remove('is-firing');
+      this.slotButtons.trigger?.classList.remove('is-firing');
+    }
+  }
+
+  private patchSlotRef(
+    ref: { btn: HTMLButtonElement; iconEl: HTMLSpanElement; labelEl: HTMLSpanElement },
+    svg: string,
+    label: string,
+    muted: boolean,
+  ): void {
+    if (ref.iconEl.innerHTML !== svg) {
+      ref.iconEl.innerHTML = svg;
+    }
+    if (ref.labelEl.textContent !== label) {
+      ref.labelEl.textContent = label;
+    }
+    ref.btn.setAttribute('aria-label', label);
+    ref.btn.classList.toggle('is-muted', muted);
+  }
+
   private render(): void {
+    this.clearChipPulseTimers();
     this.host.innerHTML = '';
     this.slotButtons = {};
+    this.slotRefs = {};
     this.chipButtons = [];
+    this.toggleBtnEl = null;
+    this.delBtnEl = null;
     this.lastGlowMask = 0;
     this.lastActiveSlotGlow = false;
+    this.dirtyFocusSync = false;
 
     const current = this.rules[this.activeIndex];
 
@@ -277,15 +405,25 @@ export class RuleRack {
       chip.type = 'button';
       chip.className = 'toy-chip rule-chip';
       chip.dataset.testid = `rule-chip-${i}`;
-      if (i === this.activeIndex) chip.classList.add('is-selected');
+      const isSelected = i === this.activeIndex;
+      if (isSelected) chip.classList.add('is-selected');
       if (!rule.enabled) chip.classList.add('is-muted');
-      chip.innerHTML = `<span class="rule-chip-num">#${i + 1}</span><span class="rule-chip-mini">${getTriggerSvg(rule.trigger)}</span>`;
-      chip.setAttribute('aria-label', `#${i + 1}`);
+      chip.setAttribute('aria-selected', String(isSelected));
+      const trigLabel = t(this.lang, `trigger_${rule.trigger}` as StringKey);
+      const actLabel = t(this.lang, `action_${rule.action}` as StringKey);
+      chip.innerHTML =
+        `<span class="rule-chip-num">#${i + 1}</span>` +
+        `<span class="rule-chip-mini">${getTriggerSvg(rule.trigger)}</span>` +
+        `<span class="rule-chip-arrow" aria-hidden="true">→</span>` +
+        `<span class="rule-chip-mini">${getActionSvg(rule.action)}</span>`;
+      chip.setAttribute('aria-label', `#${i + 1} ${trigLabel} → ${actLabel}`);
       chip.addEventListener('click', () => {
         toySynth.play('uiPop');
-        this.activeIndex = i;
         this.closePicker();
-        this.render();
+        if (this.activeIndex !== i) {
+          this.activeIndex = i;
+          this.syncActiveRuleInPlace();
+        }
       });
       this.chipButtons.push(chip);
       chipsWrap.append(chip);
@@ -325,17 +463,19 @@ export class RuleRack {
       toggleBtn.classList.add('is-muted-ctrl');
     }
     toggleBtn.addEventListener('click', () => {
-      if (!current) return;
+      const activeRule = this.rules[this.activeIndex];
+      if (!activeRule) return;
       if (this.locked) {
         this.triggerLockWiggle(toggleBtn);
         return;
       }
       toySynth.play('uiPop');
       this.callbacks.onUpdateRule(this.activeIndex, {
-        ...current,
-        enabled: !current.enabled,
+        ...activeRule,
+        enabled: !activeRule.enabled,
       });
     });
+    this.toggleBtnEl = toggleBtn;
 
     const delBtn = document.createElement('button');
     delBtn.type = 'button';
@@ -347,7 +487,8 @@ export class RuleRack {
     delBtn.setAttribute('aria-label', t(this.lang, 'deleteRule'));
     delBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('trash')}</span>`;
     delBtn.addEventListener('click', () => {
-      if (!current) return;
+      const activeRule = this.rules[this.activeIndex];
+      if (!activeRule) return;
       if (this.locked) {
         this.triggerLockWiggle(delBtn);
         return;
@@ -356,6 +497,7 @@ export class RuleRack {
       this.closePicker();
       this.callbacks.onDeleteRule(this.activeIndex);
     });
+    this.delBtnEl = delBtn;
 
     actionsWrap.append(addBtn, toggleBtn, delBtn);
 
@@ -398,7 +540,23 @@ export class RuleRack {
     }
     btn.dataset.testid = testId;
     btn.setAttribute('aria-label', label);
-    btn.innerHTML = `<span class="rule-card-icon">${svg}</span><span class="rule-card-label">${label}</span>`;
+
+    const iconEl = document.createElement('span');
+    iconEl.className = 'rule-card-icon';
+    iconEl.innerHTML = svg;
+
+    const labelEl = document.createElement('span');
+    labelEl.className = 'rule-card-label';
+    labelEl.textContent = label;
+
+    const pipEl = document.createElement('span');
+    pipEl.className = 'rule-slot-pip';
+    pipEl.setAttribute('aria-hidden', 'true');
+    pipEl.textContent = '▾';
+
+    btn.append(iconEl, labelEl, pipEl);
+    this.slotRefs[slot] = { btn, iconEl, labelEl };
+
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       if (this.locked) {

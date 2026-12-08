@@ -704,10 +704,12 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     await expect(page.getByTestId('qr-print-btn')).toBeVisible();
     await expect(page.getByTestId('print-mode-single')).toHaveAttribute('aria-pressed', 'true');
 
-    const gaugeText = (await page.getByTestId('qr-byte-gauge').textContent()) ?? '';
-    const numMatch = gaugeText.match(/\d+/);
-    expect(numMatch, `qr-byte-gauge should show numeric budget, got "${gaugeText}"`).not.toBeNull();
-    const usedVal = Number(numMatch![0]);
+    const clarityMeter = page.getByTestId('qr-clarity-meter');
+    await expect(clarityMeter).toBeVisible();
+    const statsText = (await clarityMeter.getAttribute('data-qr-stats')) ?? '';
+    const numMatch = statsText.match(/(\d+)\s*\/\s*(\d+)/);
+    expect(numMatch, `qr-clarity-meter data-qr-stats should show char budget, got "${statsText}"`).not.toBeNull();
+    const usedVal = Number(numMatch![1]);
     expect(usedVal).toBeGreaterThan(0);
     expect(usedVal).toBeLessThanOrEqual(LIMITS.MAX_QR_CHARS);
 
@@ -936,9 +938,11 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     const remixRepeat = await getDebugSnapshot(page);
     expect(remixRepeat.qrText, 'Surprise Remix must be 100% deterministic').toBe(remix1.qrText);
 
-    // 2. Offline Card Box: Save current remixed stage + 2 more cards -> check modal count & zero top-bar badge + reload persistence
+    // 2. Offline Card Box: empty Saved Box auto-opens Starter Pack -> switch to Saved tab -> save 3 cards -> check modal count & zero top-bar badge + reload persistence
     await page.getByTestId('card-box-btn').click();
     await expect(page.getByTestId('card-box-modal')).toBeVisible();
+    await expect(page.getByTestId('cardbox-tab-starters')).toHaveAttribute('aria-selected', 'true');
+    await page.getByTestId('cardbox-tab-saved').click();
     await expect(page.getByTestId('card-box-empty')).toBeVisible();
 
     // Save 1st card (Remixed stage)
@@ -1125,7 +1129,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     expect((await getDebugSnapshot(page)).cardBoxCount).toBe(4);
 
     // Select All 4 cards -> Print A4 -> QrModal opens in 4x A4 Fold mode
-    await page.getByTestId('card-box-select-all-btn').click();
+    await page.getByTestId('cardbox-select-all-btn').click();
     await page.getByTestId('card-box-print-selected-btn').click();
 
     await expect(page.getByTestId('qr-modal')).toBeVisible();
@@ -2137,13 +2141,13 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     await expect(page.getByTestId('stamp-bar')).toBeVisible();
     await waitFrames(page, 3);
 
-    // Verify exact 17 palette stamps (including TILE.ICE) + 3 utils = 20 buttons, every button >= 48x48px & 0 overlap at 1024x768
+    // Verify exact 17 palette stamps (including TILE.ICE) + 4 utils (Theme, Eraser, Undo, Redo) + 1 overflow chevron = 22 buttons, every visible button >= 48x48px & 0 overlap at 1024x768
     const paletteBtns = page.locator('.stamp-palette button');
     expect(await paletteBtns.count(), 'Exact 17 palette stamps').toBe(17);
     const utilBtns = page.locator('.stamp-utils button');
-    expect(await utilBtns.count(), 'Exact 3 stamp utility buttons').toBe(3);
+    expect(await utilBtns.count(), 'Exact 4 stamp utility buttons').toBe(4);
     const allStampBarBtns = page.locator('[data-testid="stamp-bar"] button');
-    expect(await allStampBarBtns.count(), '17 stamps + 3 utils = 20 buttons').toBe(20);
+    expect(await allStampBarBtns.count(), '17 stamps + 1 overflow + 4 utils = 22 buttons').toBe(22);
 
     const paletteBoxes: Box[] = [];
     for (let i = 0; i < 17; i++) {
@@ -2161,7 +2165,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
       }
     }
     const utilBoxes: Box[] = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       const box = await mustBoundingBox(utilBtns.nth(i), `stamp-util-btn-${i}`);
       expect(box.width, `stamp-util-btn-${i} width >= 48px`).toBeGreaterThanOrEqual(47.9);
       expect(box.height, `stamp-util-btn-${i} height >= 48px`).toBeGreaterThanOrEqual(47.9);
@@ -2284,7 +2288,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     guard.assertClean();
   });
 
-  test('15. Wave 4A: Session-Only 2s-Hold Play-Lock on stamp-btn', async ({ page }) => {
+  test('15. Wave 4A / v3.0: Session-Only Play-Lock via Input Popover (1-Tap Lock, 2s-Hold Unlock)', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     const guard = attachCleanSessionGuard(page);
 
@@ -2292,20 +2296,16 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     await expect(page.getByTestId('studio-board')).toBeVisible();
     await waitFrames(page, 4);
 
-    const holdStampBtn = async (durationMs: number) => {
-      const stampBtn = page.getByTestId('stamp-btn');
-      const box = await mustBoundingBox(stampBtn, 'stamp-btn-hold');
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      await page.mouse.down();
-      await page.waitForTimeout(durationMs);
-      await page.mouse.up();
-      await waitFrames(page, 4);
-    };
-
-    // Hold 2.15s to engage Play-Lock
-    await holdStampBtn(2150);
+    // 1-tap Play-Lock ON inside Input/Controllers popover
+    await page.getByTestId('touch-toggle-btn').click();
+    await expect(page.getByTestId('input-popover')).toBeVisible();
+    await page.getByTestId('input-play-lock-btn').click();
+    await waitFrames(page, 3);
     await expect(page.getByTestId('stamp-btn')).toHaveClass(/is-play-locked/);
     await expect(page.getByTestId('rule-rack-hint')).toBeHidden();
+    // Close popover
+    await page.getByTestId('touch-toggle-btn').click();
+    await expect(page.getByTestId('input-popover')).toBeHidden();
 
     // Capture Play-Lock engaged screenshot
     await page.screenshot({
@@ -2326,15 +2326,25 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     // CardBoxModal disables & visually hides Save & Import while locked
     await page.getByTestId('card-box-btn').click();
     await expect(page.getByTestId('card-box-modal')).toBeVisible();
+    await page.getByTestId('cardbox-tab-saved').click();
     await expect(page.getByTestId('card-box-save-btn')).toBeDisabled();
     await expect(page.getByTestId('card-box-save-btn')).toBeHidden();
     await expect(page.getByTestId('card-box-import-btn')).toBeHidden();
     await expect(page.getByTestId('card-box-import-input')).toBeDisabled();
     await page.getByTestId('card-box-close-btn').click();
 
-    // Hold 2.15s to unlock -> tap stamp-btn enters Edit mode cleanly
-    await holdStampBtn(2150);
+    // Hold 2.15s on input-play-lock-btn inside popover to unlock -> tap stamp-btn enters Build mode cleanly
+    await page.getByTestId('touch-toggle-btn').click();
+    const lockBtn = page.getByTestId('input-play-lock-btn');
+    const lockBox = await mustBoundingBox(lockBtn, 'input-play-lock-btn');
+    await page.mouse.move(lockBox.x + lockBox.width / 2, lockBox.y + lockBox.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(2150);
+    await page.mouse.up();
+    await waitFrames(page, 4);
+
     await expect(page.getByTestId('stamp-btn')).not.toHaveClass(/is-play-locked/);
+    await page.getByTestId('touch-toggle-btn').click();
     await page.getByTestId('stamp-btn').click();
     await expect(page.getByTestId('stamp-bar')).toBeVisible();
 
@@ -2391,8 +2401,9 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
 
     await page.getByTestId('qr-close-btn').click();
 
-    // Save 2 cards to CardBoxModal (including our customized "Bouncy Chili" 64-combo card)
+    // Save 2 cards to CardBoxModal (empty box auto-opens Starters -> switch to Saved tab for 1st card)
     await page.getByTestId('card-box-btn').click();
+    await page.getByTestId('cardbox-tab-saved').click();
     await page.getByTestId('card-box-save-btn').click();
     await page.getByTestId('card-box-close-btn').click();
 
@@ -2698,7 +2709,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
       const palBtns = page.locator('.stamp-palette button');
       const utlBtns = page.locator('.stamp-utils button');
       expect(await palBtns.count(), `${vw}x${vh} 17 palette stamps`).toBe(17);
-      expect(await utlBtns.count(), `${vw}x${vh} 3 utility buttons`).toBe(3);
+      expect(await utlBtns.count(), `${vw}x${vh} 4 utility buttons`).toBe(4);
 
       const palBoxes: Box[] = [];
       for (let i = 0; i < 17; i++) {
@@ -2718,7 +2729,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
         }
       }
       const utlBoxes: Box[] = [];
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 4; i++) {
         const b = await mustBoundingBox(utlBtns.nth(i), `${vw}x${vh}:util-${i}`);
         expect(b.width).toBeGreaterThanOrEqual(47.9);
         expect(b.height).toBeGreaterThanOrEqual(47.9);
@@ -3065,9 +3076,10 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     await expect(page.getByTestId('studio-board')).toBeVisible();
     await waitFrames(page, 4);
 
-    // 1. Open CardBox -> empty Saved tab shows gentle Winter Cards shortcut -> jumps straight to 4 Winter cards
+    // 1. Open CardBox -> auto-opens Starter Pack when empty; switch to Saved tab to verify gentle Winter Cards shortcut -> jumps straight to 4 Winter cards
     await page.getByTestId('card-box-btn').click();
     await expect(page.getByTestId('card-box-modal')).toBeVisible();
+    await page.getByTestId('cardbox-tab-saved').click();
     await expect(page.getByTestId('cardbox-empty-winter-btn')).toBeVisible();
     await page.getByTestId('cardbox-empty-winter-btn').click();
     await expect(page.getByTestId('starter-pack-grid')).toBeVisible();
@@ -3128,11 +3140,15 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     expect(crackingSnap.titleId).toBe(13);
     expect(crackingSnap.status).toBe('playing');
 
-    // 4. Open QR Modal on Winter stage -> verify `ch` label, ink-light Winter card + corner snowflakes + Color & Crayon screenshots
+    // 4. Open QR Modal on Winter stage -> verify Clarity Meter, ink-light Winter card + corner snowflakes + Color & Crayon screenshots
     await page.getByTestId('qr-btn').click();
     await expect(page.getByTestId('qr-modal')).toBeVisible();
-    const gaugeText = (await page.getByTestId('qr-byte-gauge').textContent()) ?? '';
-    expect(gaugeText, 'Offline QR budget gauge must show ch (not B)').toContain('ch');
+    const clarityMeter = page.getByTestId('qr-clarity-meter');
+    await expect(clarityMeter).toBeVisible();
+    const statsText = (await clarityMeter.getAttribute('data-qr-stats')) ?? '';
+    expect(statsText, 'QR clarity stats tooltip/attr must show bytes & char ratio').toMatch(
+      /\d+B · \d+\/\d+ · V\d+/,
+    );
     await expect(page.locator('.trading-card-front.is-winter-card')).toBeVisible();
     await expect(page.locator('.trading-card-front.is-winter-card .card-winter-flake')).toHaveCount(4);
 
