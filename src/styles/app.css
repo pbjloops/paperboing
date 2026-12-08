@@ -475,35 +475,10 @@ body {
   color: var(--ink-muted);
 }
 
-.card-box-btn {
-  position: relative;
-}
-
 .card-box-btn .btn-icon,
 .touch-toggle-btn .btn-icon {
   width: 28px;
   height: 28px;
-}
-
-.card-box-badge {
-  position: absolute;
-  top: -4px;
-  right: -4px;
-  min-width: 19px;
-  height: 19px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: var(--coral-face);
-  border: 2px solid #ffffff;
-  color: #ffffff;
-  font-size: 10px;
-  font-weight: 900;
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-  box-shadow: 0 2px 4px rgba(36, 48, 63, 0.2);
 }
 
 .touch-toggle-btn.is-touch-on {

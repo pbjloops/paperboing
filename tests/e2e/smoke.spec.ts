@@ -936,7 +936,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     const remixRepeat = await getDebugSnapshot(page);
     expect(remixRepeat.qrText, 'Surprise Remix must be 100% deterministic').toBe(remix1.qrText);
 
-    // 2. Offline Card Box: Save current remixed stage + 2 more cards -> check badge + reload persistence
+    // 2. Offline Card Box: Save current remixed stage + 2 more cards -> check modal count & zero top-bar badge + reload persistence
     await page.getByTestId('card-box-btn').click();
     await expect(page.getByTestId('card-box-modal')).toBeVisible();
     await expect(page.getByTestId('card-box-empty')).toBeVisible();
@@ -944,7 +944,9 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     // Save 1st card (Remixed stage)
     await page.getByTestId('card-box-save-btn').click();
     await expect(page.getByTestId('card-box-grid')).toBeVisible();
-    await expect(page.getByTestId('card-box-badge')).toHaveText('1');
+    await expect(page.getByTestId('card-box-badge')).toHaveCount(0);
+    await expect(page.getByTestId('cardbox-tab-saved')).toContainText('1/');
+    expect((await getDebugSnapshot(page)).cardBoxCount).toBe(1);
     await page.getByTestId('card-box-close-btn').click();
 
     // Switch to Starter 1 (Chili Dash) and save 2nd card
@@ -953,7 +955,9 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     const starter1Snap = await getDebugSnapshot(page);
     await page.getByTestId('card-box-btn').click();
     await page.getByTestId('card-box-save-btn').click();
-    await expect(page.getByTestId('card-box-badge')).toHaveText('2');
+    await expect(page.getByTestId('card-box-badge')).toHaveCount(0);
+    await expect(page.getByTestId('cardbox-tab-saved')).toContainText('2/');
+    expect((await getDebugSnapshot(page)).cardBoxCount).toBe(2);
     await page.getByTestId('card-box-close-btn').click();
 
     // Switch to Starter 2 (Portal Buddies 2P) and save 3rd card
@@ -961,7 +965,9 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     await waitFrames(page, 3);
     await page.getByTestId('card-box-btn').click();
     await page.getByTestId('card-box-save-btn').click();
-    await expect(page.getByTestId('card-box-badge')).toHaveText('3');
+    await expect(page.getByTestId('card-box-badge')).toHaveCount(0);
+    await expect(page.getByTestId('cardbox-tab-saved')).toContainText('3/');
+    expect((await getDebugSnapshot(page)).cardBoxCount).toBe(3);
 
     // Select 2 cards via checkboxes and capture Card Box visual QA screenshot
     const items = page.locator('[data-testid^="card-box-item-"]');
@@ -1023,7 +1029,8 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     await page.reload();
     await expect(page.getByTestId('studio-board')).toBeVisible();
     await waitFrames(page, 4);
-    await expect(page.getByTestId('card-box-badge')).toHaveText('3');
+    await expect(page.getByTestId('card-box-badge')).toHaveCount(0);
+    expect((await getDebugSnapshot(page)).cardBoxCount).toBe(3);
 
     // Open Card Box -> verify all 3 cards survived reload -> test Load & Play
     await page.getByTestId('card-box-btn').click();
@@ -1044,7 +1051,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
 
     await page.locator('[data-testid^="card-box-dup-"]').first().click();
     await expect(page.locator('[data-testid^="card-box-item-"]')).toHaveCount(4);
-    await expect(page.getByTestId('card-box-badge')).toHaveText('4');
+    await expect(page.getByTestId('cardbox-tab-saved')).toContainText('4/');
 
     // Delete newest duplicated card -> Undo toast appears -> 1-tap Undo restores count to 4!
     await page.locator('[data-testid^="card-box-del-"]').first().click();
@@ -1053,7 +1060,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
 
     await page.getByTestId('card-box-undo-btn').click();
     await expect(page.locator('[data-testid^="card-box-item-"]')).toHaveCount(4);
-    await expect(page.getByTestId('card-box-badge')).toHaveText('4');
+    await expect(page.getByTestId('cardbox-tab-saved')).toContainText('4/');
     await expect(page.getByTestId('card-box-undo-toast')).toBeHidden();
 
     await page.getByTestId('card-box-close-btn').click();
@@ -1097,7 +1104,7 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     // 1-tap Save to Card Box from toast
     await page.getByTestId('scan-save-btn').click();
     await expect(page.getByTestId('scan-save-toast')).toBeHidden();
-    await expect(page.getByTestId('card-box-badge')).toHaveText('1');
+    await expect(page.getByTestId('card-box-badge')).toHaveCount(0);
     expect((await getDebugSnapshot(page)).cardBoxCount).toBe(1);
 
     // Save 3 more cards (Starter 1, Starter 2, and a Surprise Remix) for a 4-card A4 deck
@@ -1114,7 +1121,8 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     await page.getByTestId('remix-btn').click();
     await page.getByTestId('card-box-btn').click();
     await page.getByTestId('card-box-save-btn').click();
-    await expect(page.getByTestId('card-box-badge')).toHaveText('4');
+    await expect(page.getByTestId('cardbox-tab-saved')).toContainText('4/');
+    expect((await getDebugSnapshot(page)).cardBoxCount).toBe(4);
 
     // Select All 4 cards -> Print A4 -> QrModal opens in 4x A4 Fold mode
     await page.getByTestId('card-box-select-all-btn').click();
@@ -2427,7 +2435,9 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
 
     await expect(page.getByTestId('card-box-status-toast')).toBeVisible();
     await expect(page.locator('[data-testid^="card-box-item-"]')).toHaveCount(2);
-    await expect(page.getByTestId('card-box-badge')).toHaveText('2');
+    await expect(page.getByTestId('card-box-badge')).toHaveCount(0);
+    await expect(page.getByTestId('cardbox-tab-saved')).toContainText('2/');
+    expect((await getDebugSnapshot(page)).cardBoxCount).toBe(2);
 
     await page.getByTestId('card-box-close-btn').click();
     guard.assertClean();

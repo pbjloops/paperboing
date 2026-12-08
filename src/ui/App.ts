@@ -1106,19 +1106,14 @@ export class PaperBoingApp {
       this.renderCoopHud();
     });
 
-    // 5. Offline Card Box Button (Cream + Count Badge when count > 0)
-    const boxCount = cardBox.count();
+    // 5. Offline Card Box Button (Cream, clean icon without notification badge)
     const cardBoxBtn = document.createElement('button');
     cardBoxBtn.type = 'button';
     cardBoxBtn.className = 'toy-btn toy-btn-cream icon-toy-btn card-box-btn';
     cardBoxBtn.dataset.testid = 'card-box-btn';
     cardBoxBtn.title = t(this.lang, 'cardBox');
     cardBoxBtn.setAttribute('aria-label', t(this.lang, 'cardBox'));
-    cardBoxBtn.innerHTML =
-      `<span class="btn-icon">${getUiIconSvg('cardBox')}</span>` +
-      (boxCount > 0
-        ? `<span class="card-box-badge" data-testid="card-box-badge">${boxCount}</span>`
-        : '');
+    cardBoxBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('cardBox')}</span>`;
     cardBoxBtn.addEventListener('click', () => {
       toySynth.play('cardFlip');
       this.ruleRack.closePicker();
@@ -1294,18 +1289,13 @@ export class PaperBoingApp {
       this.handleSurpriseRemix();
     });
 
-    const boxCount = cardBox.count();
     const cardBoxBtn = document.createElement('button');
     cardBoxBtn.type = 'button';
     cardBoxBtn.className = 'toy-btn toy-btn-cream icon-toy-btn card-box-btn';
     cardBoxBtn.dataset.testid = 'card-box-btn';
     cardBoxBtn.title = t(this.lang, 'cardBox');
     cardBoxBtn.setAttribute('aria-label', t(this.lang, 'cardBox'));
-    cardBoxBtn.innerHTML =
-      `<span class="btn-icon">${getUiIconSvg('cardBox')}</span>` +
-      (boxCount > 0
-        ? `<span class="card-box-badge" data-testid="card-box-badge">${boxCount}</span>`
-        : '');
+    cardBoxBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('cardBox')}</span>`;
     cardBoxBtn.addEventListener('click', () => {
       toySynth.play('cardFlip');
       this.closePocketMenu();
