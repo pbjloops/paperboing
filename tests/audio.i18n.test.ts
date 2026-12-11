@@ -119,6 +119,12 @@ const ALL_UI_ICONS: readonly UiIconName[] = [
   'warn',
   'duplexFlip',
   'blankFloor',
+  'fullscreen',
+  'fullscreenExit',
+  'info',
+  'install',
+  'shareIos',
+  'externalLink',
 ];
 
 const REQUIRED_STRING_KEYS: readonly StringKey[] = [
@@ -384,6 +390,8 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'addCurrentMap',
   'packTitle',
   'packTrophy',
+  'fullscreen',
+  'exitFullscreen',
 ];
 
 interface MockOscRecord {

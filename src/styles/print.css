@@ -51,6 +51,9 @@
   .hash-error-toast,
   .stage-notice-toast,
   .sw-update-toast,
+  .studio-corner-dock,
+  .install-helper-popover,
+  .about-modal-backdrop,
   .rule-rack-hint,
   .portrait-guard {
     display: none !important;

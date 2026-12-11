@@ -63,7 +63,13 @@ export type UiIconName =
   | 'verified'
   | 'warn'
   | 'duplexFlip'
-  | 'blankFloor';
+  | 'blankFloor'
+  | 'fullscreen'
+  | 'fullscreenExit'
+  | 'info'
+  | 'install'
+  | 'shareIos'
+  | 'externalLink';
 
 function svg(body: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
@@ -1088,6 +1094,51 @@ const UI_ICON_SVGS: Record<UiIconName, string> = {
     <rect x="8.2" y="31.5" width="31.6" height="7.3" rx="3" fill="#C88255" stroke="#6E3F19" stroke-width="2"/>
     <rect x="8.2" y="27.5" width="31.6" height="5.5" rx="2.5" fill="#39C05E" stroke="#1E6B34" stroke-width="2"/>
     <path d="M12.5 29.8H26" stroke="#85F09D" stroke-width="1.8"/>
+  `),
+
+  // Expand to Fullscreen (4 outward corner brackets)
+  fullscreen: svg(`
+    <path d="M10 18V10H18" stroke="currentColor" stroke-width="3.6"/>
+    <path d="M30 10H38V18" stroke="currentColor" stroke-width="3.6"/>
+    <path d="M38 30V38H30" stroke="currentColor" stroke-width="3.6"/>
+    <path d="M18 38H10V30" stroke="currentColor" stroke-width="3.6"/>
+  `),
+
+  // Exit Fullscreen (4 inward corner brackets)
+  fullscreenExit: svg(`
+    <path d="M18 10V18H10" stroke="currentColor" stroke-width="3.6"/>
+    <path d="M38 18H30V10" stroke="currentColor" stroke-width="3.6"/>
+    <path d="M30 38V30H38" stroke="currentColor" stroke-width="3.6"/>
+    <path d="M10 30H18V38" stroke="currentColor" stroke-width="3.6"/>
+  `),
+
+  // Calm circled info icon for About / Parents modal
+  info: svg(`
+    <circle cx="24" cy="24" r="16" stroke="currentColor" stroke-width="3.4"/>
+    <circle cx="24" cy="16.5" r="2.2" fill="currentColor"/>
+    <path d="M24 22.5V32.5" stroke="currentColor" stroke-width="3.6"/>
+  `),
+
+  // App install (phone/tablet with downward arrow)
+  install: svg(`
+    <rect x="11" y="7" width="26" height="34" rx="6" stroke="currentColor" stroke-width="3.2"/>
+    <path d="M24 14V27" stroke="currentColor" stroke-width="3.4"/>
+    <path d="M18 22L24 28.5L30 22" stroke="currentColor" stroke-width="3.4"/>
+    <path d="M19 34.5H29" stroke="currentColor" stroke-width="3"/>
+  `),
+
+  // iOS Safari Share icon (box with upward arrow)
+  shareIos: svg(`
+    <path d="M24 27V9" stroke="currentColor" stroke-width="3.4"/>
+    <path d="M17 15.5L24 8.5L31 15.5" stroke="currentColor" stroke-width="3.4"/>
+    <path d="M15 21H12C9.8 21 8 22.8 8 25V36C8 38.2 9.8 40 12 40H36C38.2 40 40 38.2 40 36V25C40 22.8 38.2 21 36 21H33" stroke="currentColor" stroke-width="3.2"/>
+  `),
+
+  // External link arrow (for About / Parents studio links)
+  externalLink: svg(`
+    <path d="M28 10H38V20" stroke="currentColor" stroke-width="3.4"/>
+    <path d="M22 26L37.5 10.5" stroke="currentColor" stroke-width="3.4"/>
+    <path d="M35 28V35C35 37.2 33.2 39 31 39H13C10.8 39 9 37.2 9 35V17C9 14.8 10.8 13 13 13H20" stroke="currentColor" stroke-width="3.2"/>
   `),
 };
 

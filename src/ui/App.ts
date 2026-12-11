@@ -84,6 +84,11 @@ import {
   isPhonePocketViewport,
   type TouchPref,
 } from './touchControls';
+import {
+  isFullscreenActive,
+  isFullscreenSupported,
+  toggleFullscreen,
+} from './pwa';
 
 export type StudioMode = 'play' | 'edit';
 
@@ -381,6 +386,7 @@ export class PaperBoingApp {
   private readonly hashErrorToastEl: HTMLDivElement;
   private readonly noticeToastEl: HTMLDivElement;
   private readonly swUpdateToastEl: HTMLDivElement;
+  private readonly cornerDockEl: HTMLDivElement;
   private readonly ruleHintEl: HTMLDivElement;
 
   private scanToastStage: StageData | null = null;
@@ -409,6 +415,7 @@ export class PaperBoingApp {
   private readonly onOrientationChangeBound: () => void;
   private readonly onVisualViewportBound: () => void;
   private readonly onSwUpdateBound: () => void;
+  private readonly onFullscreenChangeBound: () => void;
   private viewportSettleTimers: number[] = [];
 
   constructor(root: HTMLElement) {
@@ -522,6 +529,12 @@ export class PaperBoingApp {
     winOverlay.dataset.testid = 'win-overlay';
     this.winOverlayEl = winOverlay;
 
+    // Unobtrusive bottom-right corner utility dock (Fullscreen, Install helper, About/Parents)
+    const cornerDock = document.createElement('div');
+    cornerDock.className = 'studio-corner-dock';
+    cornerDock.dataset.testid = 'studio-corner-dock';
+    this.cornerDockEl = cornerDock;
+
     // First-visit Rule Rack Bounce Hint (mounted in stage-wrap so RuleRack.render() never wipes it)
     const ruleHint = document.createElement('div');
     ruleHint.className = 'rule-rack-hint is-hidden';
@@ -540,6 +553,7 @@ export class PaperBoingApp {
       noticeToast,
       playUndoToast,
       swUpdateToast,
+      cornerDock,
       winOverlay,
       ruleHint,
     );
@@ -823,6 +837,13 @@ export class PaperBoingApp {
       this.swUpdateReady = true;
       this.renderSwUpdateToast();
     };
+    this.onFullscreenChangeBound = () => {
+      this.renderCornerDock();
+      if (this.pocketMenuOpen) {
+        this.renderPocketMenuContent();
+      }
+      this.renderer.invalidateViewport();
+    };
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('beforeprint', this.onBeforePrintBound);
     window.addEventListener('hashchange', this.onHashChangeBound);
@@ -833,6 +854,8 @@ export class PaperBoingApp {
       window.visualViewport.addEventListener('scroll', this.onVisualViewportBound);
     }
     window.addEventListener('paperboing-sw-update', this.onSwUpdateBound);
+    document.addEventListener('fullscreenchange', this.onFullscreenChangeBound);
+    document.addEventListener('webkitfullscreenchange', this.onFullscreenChangeBound);
     document.addEventListener('pointerdown', this.onDocPointerDownBound);
 
     // Expose read-only inspection hook for E2E verification
@@ -912,6 +935,8 @@ export class PaperBoingApp {
     }
     this.clearViewportSettleTimers();
     window.removeEventListener('paperboing-sw-update', this.onSwUpdateBound);
+    document.removeEventListener('fullscreenchange', this.onFullscreenChangeBound);
+    document.removeEventListener('webkitfullscreenchange', this.onFullscreenChangeBound);
     document.removeEventListener('pointerdown', this.onDocPointerDownBound);
     this.ruleRackEl.removeEventListener('pointerdown', this.onRuleRackInteractBound);
     this.ruleRackEl.removeEventListener('click', this.onRuleRackInteractBound);
@@ -1142,6 +1167,7 @@ export class PaperBoingApp {
     this.renderNoticeToast();
     this.renderPlayUndoToast();
     this.renderSwUpdateToast();
+    this.renderCornerDock();
     this.renderRuleHint();
     this.ruleRack.setState(this.stage.rules, this.lang);
     this.boardEl.classList.toggle('is-edit-mode', this.mode === 'edit');
@@ -2867,6 +2893,26 @@ export class PaperBoingApp {
 
     utilRow.append(rulesBtn, langBtn, muteBtn);
 
+    if (isFullscreenSupported()) {
+      const fsActive = isFullscreenActive();
+      const fsBtn = document.createElement('button');
+      fsBtn.type = 'button';
+      fsBtn.className = `toy-btn toy-btn-cream icon-toy-btn ${fsActive ? 'is-active' : ''}`;
+      fsBtn.dataset.testid = 'pocket-fullscreen-btn';
+      const fsLabel = t(this.lang, fsActive ? 'exitFullscreen' : 'fullscreen');
+      fsBtn.title = fsLabel;
+      fsBtn.setAttribute('aria-label', fsLabel);
+      fsBtn.setAttribute('aria-pressed', String(fsActive));
+      fsBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg(fsActive ? 'fullscreenExit' : 'fullscreen')}</span>`;
+      fsBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toySynth.play('uiPop');
+        this.closePocketMenu();
+        void toggleFullscreen().then(() => this.renderCornerDock());
+      });
+      utilRow.append(fsBtn);
+    }
+
     // Row 3: Calm non-blocking "Build & print on tablet or laptop" badge
     const studioNote = document.createElement('div');
     studioNote.className = 'pocket-studio-note';
@@ -3890,6 +3936,40 @@ export class PaperBoingApp {
 
     this.swUpdateToastEl.append(text, reloadBtn, closeBtn);
     this.renderRuleHint();
+  }
+
+  private renderCornerDock(): void {
+    this.cornerDockEl.innerHTML = '';
+
+    // In Edit mode, keep the stage corner completely clear so kids can paint every corner tile.
+    // On Phone Landscape, controls live inside Pocket Menu for 0px stage occlusion.
+    const hideDock =
+      this.mode === 'edit' || (this.phonePocket && this.phoneOrientation === 'landscape');
+    if (hideDock) {
+      this.cornerDockEl.classList.add('is-hidden');
+      return;
+    }
+
+    if (isFullscreenSupported()) {
+      const fsActive = isFullscreenActive();
+      const fsBtn = document.createElement('button');
+      fsBtn.type = 'button';
+      fsBtn.className = `corner-dock-btn ${fsActive ? 'is-active' : ''}`;
+      fsBtn.dataset.testid = 'fullscreen-btn';
+      const fsLabel = t(this.lang, fsActive ? 'exitFullscreen' : 'fullscreen');
+      fsBtn.title = fsLabel;
+      fsBtn.setAttribute('aria-label', fsLabel);
+      fsBtn.setAttribute('aria-pressed', String(fsActive));
+      fsBtn.innerHTML = `<span class="corner-dock-ic">${getUiIconSvg(fsActive ? 'fullscreenExit' : 'fullscreen')}</span>`;
+      fsBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toySynth.play('uiPop');
+        void toggleFullscreen().then(() => this.renderCornerDock());
+      });
+      this.cornerDockEl.append(fsBtn);
+    }
+
+    this.cornerDockEl.classList.toggle('is-hidden', this.cornerDockEl.childElementCount === 0);
   }
 
   private dismissRuleHint(): void {

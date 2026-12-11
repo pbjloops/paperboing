@@ -264,7 +264,9 @@ export type StringKey =
   | 'nextUnbeaten'
   | 'addCurrentMap'
   | 'packTitle'
-  | 'packTrophy';
+  | 'packTrophy'
+  | 'fullscreen'
+  | 'exitFullscreen';
 
 export const STRINGS: Record<Lang, Record<StringKey, string>> = {
   en: {
@@ -530,6 +532,8 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     addCurrentMap: '+ This Map',
     packTitle: 'Pack Name',
     packTrophy: 'Pack Complete!',
+    fullscreen: 'Fullscreen',
+    exitFullscreen: 'Exit Fullscreen',
   },
   de: {
     appName: 'PaperBoing',
@@ -794,6 +798,8 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     addCurrentMap: '+ Aktuelle',
     packTitle: 'Paket-Name',
     packTrophy: 'Paket geschafft!',
+    fullscreen: 'Vollbild',
+    exitFullscreen: 'Vollbild beenden',
   },
 };
 
