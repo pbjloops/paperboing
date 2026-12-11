@@ -64,6 +64,8 @@ const PWA_OFFLINE_ASSETS = [
   '/apple-touch-icon.png',
   '/icon-192.png',
   '/icon-512.png',
+  '/icon-maskable-192.png',
+  '/icon-maskable-512.png',
 ] as const;
 
 function isAllowedRequestUrl(rawUrl: string): boolean {
@@ -3502,5 +3504,75 @@ test.describe('PaperBoing Kid-Proof E2E, Offline & Visual Suite', () => {
     } finally {
       await context.close();
     }
+  });
+
+  test('20. PBJLoops Studio Launch: Fullscreen button, About/Parents modal (EN/DE, offline badge, links, JSON backup) & pbjloops.org/b print URLs', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const guard = attachCleanSessionGuard(page);
+
+    await page.goto('/');
+    await expect(page.getByTestId('studio-board')).toBeVisible();
+    await waitFrames(page, 4);
+
+    // Top bar stays compact (<= 13 buttons) while corner dock exposes unobtrusive Fullscreen + About
+    expect(await page.locator('[data-testid="top-bar"] button').count()).toBeLessThanOrEqual(13);
+    await expect(page.getByTestId('fullscreen-btn')).toBeVisible();
+    await expect(page.getByTestId('about-btn')).toBeVisible();
+
+    // Entering Edit mode cleanly hides the corner dock so corner tiles remain paintable
+    await page.getByTestId('stamp-btn').click();
+    await expect(page.getByTestId('studio-corner-dock')).toBeHidden();
+    await page.getByTestId('play-btn').click();
+    await expect(page.getByTestId('about-btn')).toBeVisible();
+
+    // Open About / Parents modal & verify links, offline status, license, EN/DE switch, and backup export
+    await page.getByTestId('about-btn').click();
+    await expect(page.getByTestId('about-modal')).toBeVisible();
+    await expect(page.getByTestId('about-offline-status')).toBeVisible();
+    await expect(page.getByTestId('about-license-badge')).toContainText('MIT');
+    await expect(page.getByTestId('about-link-studio')).toHaveAttribute('href', 'https://pbjloops.org');
+    await expect(page.getByTestId('about-link-impressum')).toHaveAttribute(
+      'href',
+      'https://pbjloops.org/impressum',
+    );
+    await expect(page.getByTestId('about-link-privacy')).toHaveAttribute(
+      'href',
+      'https://pbjloops.org/privacy',
+    );
+    await expect(page.getByTestId('about-link-github')).toHaveAttribute(
+      'href',
+      'https://github.com/pbjloops/paperboing',
+    );
+
+    // Toggle EN -> DE live inside About modal and verify top bar syncs
+    await page.getByTestId('about-lang-btn').click();
+    await expect(page.getByTestId('lang-btn')).toHaveText('DE');
+    await expect(page.getByTestId('about-link-privacy')).toContainText('Datenschutz');
+
+    // 1-click JSON Export in About modal works cleanly
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByTestId('about-export-btn').click(),
+    ]);
+    expect(download.suggestedFilename()).toBe('paperboing-backup.json');
+
+    await page.getByTestId('about-close-btn').click();
+    await expect(page.getByTestId('about-modal')).toBeHidden();
+
+    // Verify printable card back & A4 Fold sheet legend carry human-readable pbjloops.org/b
+    await page.getByTestId('qr-btn').click();
+    await expect(page.getByTestId('qr-modal')).toBeVisible();
+    await expect(page.locator('#paperboing-print-sheet .print-foot-url').first()).toHaveText(
+      'pbjloops.org/b',
+    );
+    await page.getByTestId('print-mode-a4-fold').click();
+    await expect(page.locator('#paperboing-print-sheet .print-legend-url').first()).toHaveText(
+      'pbjloops.org/b',
+    );
+    await page.getByTestId('qr-close-btn').click();
+
+    guard.assertClean();
   });
 });

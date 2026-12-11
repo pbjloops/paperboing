@@ -62,6 +62,7 @@ import { cardBox } from '../storage/cardBox';
 import { collectionStore } from '../storage/collections';
 import { studioState } from '../storage/studioState';
 import { CardBoxModal } from './CardBoxModal';
+import { AboutModal } from './AboutModal';
 import { InputManager, type CouchAction, type PlayerInputSource } from './input';
 import {
   CARD_ICON_BG,
@@ -350,6 +351,7 @@ export class PaperBoingApp {
   private readonly ruleRack: RuleRack;
   private readonly qrModal: QrModal;
   private readonly cardBoxModal: CardBoxModal;
+  private readonly aboutModal: AboutModal;
   private readonly touchControls: TouchControls;
   private readonly portraitGuard: {
     el: HTMLDivElement;
@@ -402,6 +404,7 @@ export class PaperBoingApp {
   private noticeText = '';
   private noticeTimer: number | null = null;
   private swUpdateReady = false;
+  private swCacheReady = false;
   private ruleHintDismissed: boolean;
   private qrModalTracksActiveStage = true;
 
@@ -420,6 +423,7 @@ export class PaperBoingApp {
   private readonly onOrientationChangeBound: () => void;
   private readonly onVisualViewportBound: () => void;
   private readonly onSwUpdateBound: () => void;
+  private readonly onSwReadyBound: () => void;
   private readonly onFullscreenChangeBound: () => void;
   private viewportSettleTimers: number[] = [];
 
@@ -721,6 +725,20 @@ export class PaperBoingApp {
       },
     });
 
+    this.aboutModal = new AboutModal(cardBox, collectionStore, {
+      onToggleLang: () => this.toggleLang(),
+      onDeckChanged: () => {
+        this.renderTopBar();
+      },
+      onClose: () => {
+        this.syncControlsState();
+        this.renderCoopHud();
+        this.renderDesktopKeyHint();
+        this.renderRuleHint();
+        this.renderStageNow();
+      },
+    });
+
     this.bindCanvasPointerEvents();
 
     this.onKeyDownBound = (e) => {
@@ -850,7 +868,13 @@ export class PaperBoingApp {
     };
     this.onSwUpdateBound = () => {
       this.swUpdateReady = true;
+      this.swCacheReady = true;
+      this.aboutModal.setSwCached(true);
       this.renderSwUpdateToast();
+    };
+    this.onSwReadyBound = () => {
+      this.swCacheReady = true;
+      this.aboutModal.setSwCached(true);
     };
     this.onFullscreenChangeBound = () => {
       this.renderCornerDock();
@@ -869,6 +893,7 @@ export class PaperBoingApp {
       window.visualViewport.addEventListener('scroll', this.onVisualViewportBound);
     }
     window.addEventListener('paperboing-sw-update', this.onSwUpdateBound);
+    window.addEventListener('paperboing-sw-ready', this.onSwReadyBound);
     document.addEventListener('fullscreenchange', this.onFullscreenChangeBound);
     document.addEventListener('webkitfullscreenchange', this.onFullscreenChangeBound);
     document.addEventListener('pointerdown', this.onDocPointerDownBound);
@@ -961,6 +986,7 @@ export class PaperBoingApp {
     }
     this.clearViewportSettleTimers();
     window.removeEventListener('paperboing-sw-update', this.onSwUpdateBound);
+    window.removeEventListener('paperboing-sw-ready', this.onSwReadyBound);
     document.removeEventListener('fullscreenchange', this.onFullscreenChangeBound);
     document.removeEventListener('webkitfullscreenchange', this.onFullscreenChangeBound);
     document.removeEventListener('pointerdown', this.onDocPointerDownBound);
@@ -989,6 +1015,7 @@ export class PaperBoingApp {
     this.ruleRack.destroy();
     this.qrModal.destroy();
     this.cardBoxModal.destroy();
+    this.aboutModal.destroy();
   }
 
   private clearViewportSettleTimers(): void {
@@ -1163,7 +1190,31 @@ export class PaperBoingApp {
   }
 
   private isAnyModalOpen(): boolean {
-    return this.qrModal.isOpen() || this.cardBoxModal.isOpen();
+    return this.qrModal.isOpen() || this.cardBoxModal.isOpen() || this.aboutModal.isOpen();
+  }
+
+  private toggleLang(): void {
+    this.lang = this.lang === 'en' ? 'de' : 'en';
+    saveLang(this.lang);
+    document.documentElement.lang = this.lang;
+    this.portraitGuard.setLabel(t(this.lang, 'rotateLandscape'));
+    this.renderAllChrome();
+    this.qrModal.setLang(this.lang);
+    this.cardBoxModal.setLang(this.lang);
+    this.aboutModal.setLang(this.lang);
+  }
+
+  private openAboutModal(): void {
+    toySynth.play('uiPop');
+    this.ruleRack.closePicker();
+    this.closeInputPopover();
+    this.closeThemePopover();
+    this.closePocketMenu();
+    this.closePocketRules();
+    this.closeInstallPopover();
+    this.dismissScanSaveToast();
+    this.aboutModal.open(this.lang, this.playLocked, this.swCacheReady);
+    this.syncControlsState();
   }
 
   private syncControlsState(): void {
@@ -1535,13 +1586,7 @@ export class PaperBoingApp {
     langBtn.textContent = this.lang.toUpperCase();
     langBtn.addEventListener('click', () => {
       toySynth.play('uiPop');
-      this.lang = this.lang === 'en' ? 'de' : 'en';
-      saveLang(this.lang);
-      document.documentElement.lang = this.lang;
-      this.portraitGuard.setLabel(t(this.lang, 'rotateLandscape'));
-      this.renderAllChrome();
-      this.qrModal.setLang(this.lang);
-      this.cardBoxModal.setLang(this.lang);
+      this.toggleLang();
     });
 
     // 9. 1-Tap Mute Toggle
@@ -2899,13 +2944,7 @@ export class PaperBoingApp {
     langBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       toySynth.play('uiPop');
-      this.lang = this.lang === 'en' ? 'de' : 'en';
-      saveLang(this.lang);
-      document.documentElement.lang = this.lang;
-      this.portraitGuard.setLabel(t(this.lang, 'rotateLandscape'));
-      this.renderAllChrome();
-      this.qrModal.setLang(this.lang);
-      this.cardBoxModal.setLang(this.lang);
+      this.toggleLang();
     });
 
     const muted = toySynth.isMuted();
@@ -2946,6 +2985,19 @@ export class PaperBoingApp {
       });
       utilRow.append(fsBtn);
     }
+
+    const aboutBtn = document.createElement('button');
+    aboutBtn.type = 'button';
+    aboutBtn.className = 'toy-btn toy-btn-cream icon-toy-btn';
+    aboutBtn.dataset.testid = 'pocket-about-btn';
+    aboutBtn.title = t(this.lang, 'aboutParents');
+    aboutBtn.setAttribute('aria-label', t(this.lang, 'aboutParents'));
+    aboutBtn.innerHTML = `<span class="btn-icon">${getUiIconSvg('info')}</span>`;
+    aboutBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.openAboutModal();
+    });
+    utilRow.append(aboutBtn);
 
     // Row 3: Calm non-blocking "Build & print on tablet or laptop" badge
     const studioNote = document.createElement('div');
@@ -3172,6 +3224,7 @@ export class PaperBoingApp {
     this.ruleRack.setLocked(this.playLocked);
     this.cardBoxModal.setLocked(this.playLocked);
     this.qrModal.setLocked(this.playLocked);
+    this.aboutModal.setLocked(this.playLocked);
   }
 
   private togglePlayLock(): void {
@@ -4050,6 +4103,21 @@ export class PaperBoingApp {
       });
       this.cornerDockEl.append(fsBtn);
     }
+
+    // Unobtrusive corner About / Parents info button
+    const aboutBtn = document.createElement('button');
+    aboutBtn.type = 'button';
+    aboutBtn.className = 'corner-dock-btn';
+    aboutBtn.dataset.testid = 'about-btn';
+    const aboutLabel = t(this.lang, 'aboutParents');
+    aboutBtn.title = aboutLabel;
+    aboutBtn.setAttribute('aria-label', aboutLabel);
+    aboutBtn.innerHTML = `<span class="corner-dock-ic">${getUiIconSvg('info')}</span>`;
+    aboutBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.openAboutModal();
+    });
+    this.cornerDockEl.append(aboutBtn);
 
     this.cornerDockEl.classList.toggle('is-hidden', this.cornerDockEl.childElementCount === 0);
   }

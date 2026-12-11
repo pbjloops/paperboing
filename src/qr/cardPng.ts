@@ -1547,13 +1547,13 @@ function drawBackCard(ctx: CanvasRenderingContext2D, opts: CardPngOptions): void
   // Vector mode badge (Offline airplane / Camera Link chain dots)
   drawBackModeBadge(ctx, centerX, geom.plateY + geom.plateSize + 82, opts.qrMode, inkSaver);
 
-  // Minimal PaperBoing footer mark
+  // Human-readable short studio URL beneath the static QR plate
   ctx.save();
   ctx.fillStyle = inkSaver ? '#1E293B' : '#8C7A64';
-  ctx.font = `700 20px ${CARD_FONT_FAMILY}`;
+  ctx.font = `700 19px ${CARD_FONT_FAMILY}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('PaperBoing', centerX, CARD_Y + CARD_HEIGHT - 40);
+  ctx.fillText('PaperBoing · pbjloops.org/b', centerX, CARD_Y + CARD_HEIGHT - 40);
   ctx.restore();
 }
 

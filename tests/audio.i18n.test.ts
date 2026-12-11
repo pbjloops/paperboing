@@ -398,6 +398,17 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'installInAppHint',
   'installReadyHint',
   'tapToRefresh',
+  'aboutParents',
+  'aboutPrivacyBadge',
+  'aboutBackupTitle',
+  'aboutLinksTitle',
+  'aboutStudioLink',
+  'aboutImpressum',
+  'aboutPrivacy',
+  'aboutGithub',
+  'aboutLicense',
+  'aboutOfflineActive',
+  'aboutOfflineFirst',
 ];
 
 interface MockOscRecord {

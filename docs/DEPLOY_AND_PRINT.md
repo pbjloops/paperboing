@@ -11,25 +11,23 @@ A quick, parent- and teacher-friendly guide to putting **PaperBoing** online for
 - **Offline Airplane-Mode App:** Opening the `https://` site once lets you install PaperBoing to the iPad Home Screen via Safari so the service worker (`sw.js`) caches the entire app for **100% offline play in Airplane Mode**.
 - **Automatic Camera Link URLs:** On any `https://` host, PaperBoing's `Camera Link` QR toggle automatically detects `window.location.origin + window.location.pathname` at runtime—no hardcoded domain needed in the build.
 
-### Option A: GitHub Pages (Automatic via Included Workflow)
-1. Push this repository to GitHub with `main` as your default branch.
-2. Open your repository on GitHub and go to **Settings → Pages**.
-3. Under **Build and deployment → Source**, select **GitHub Actions**.
-4. Push to `main` (or run **Actions → Deploy PaperBoing to GitHub Pages → Run workflow**).
-5. `.github/workflows/deploy-pages.yml` automatically runs `npm run typecheck`, `npm test`, `npm run build`, the zero-external-URL `dist/` audit, and publishes `./dist` to `https://<your-username>.github.io/<repo>/`.
+### Option A: Cloudflare Pages (`$0` Global HTTPS — Official Studio Hosting)
+PaperBoing's official PBJLoops deployment lives at **`https://paperboing.pbjloops.org`** (short print URL: **`https://pbjloops.org/b`**).
 
-> **Tip:** `vite.config.ts` uses `base: './'` and `public/manifest.webmanifest` uses relative `./` paths, so PaperBoing works cleanly on both project subpaths (`/paperboing/`) and custom domains.
-
-### Option B: Cloudflare Pages (`$0` Global HTTPS)
 1. Sign in to Cloudflare Dashboard → **Workers & Pages → Create → Pages → Connect to Git**.
 2. Select your PaperBoing repository and use these build settings:
    - **Production branch:** `main`
    - **Build command:** `npm run build`
    - **Build output directory:** `dist`
-3. Deploy. Cloudflare serves your static `dist/` folder over global HTTPS at `$0`.
-4. **Optional `VITE_PUBLIC_QR_BASE` (Custom Short Domain):**
-   - You normally do **not** need `VITE_PUBLIC_QR_BASE`—PaperBoing detects the active `https://` URL automatically.
-   - Only set `VITE_PUBLIC_QR_BASE` as a build environment variable (e.g., `https://pb.example.com/`) if you host at a longer URL and want `Camera Link` QR codes to point to a shorter custom domain for slightly larger QR squares. *(Note: setting `VITE_PUBLIC_QR_BASE` bakes that URL into `dist/`, whereas leaving it unset keeps `dist/` 100% URL-free for `./dev check`.)*
+3. Deploy. `vite.config.ts` defaults to `base: '/'` with root `/sw.js`, `/manifest.webmanifest`, and self-hosted icons/assets inside `dist/`, so Cloudflare Pages serves the offline PWA cleanly at root `/`.
+
+### Option B: Offline School ZIP Bundle (IServ / Moodle / USB Sticks)
+Every tagged release (`v*`) automatically builds and attaches a portable static offline bundle (`paperboing-<tag>-offline.zip`) via `.github/workflows/release-offline-zip.yml` using `VITE_BASE=./`. Teachers can drop the unzipped folder directly onto IServ, Moodle, a local school server, or a USB stick with **zero external runtime requests** (Schuldatenschutz / DSGVO).
+
+### Option C: GitHub Pages (Optional Mirror)
+1. Push this repository to GitHub with `main` as your default branch.
+2. Open your repository on GitHub and go to **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+3. For a subpath mirror (`/paperboing/`), build with `VITE_BASE=./`.
 
 ### iPad Home Screen Offline Install (Airplane Mode)
 1. Open your deployed `https://` PaperBoing URL in **Safari** on the iPad (rotate to landscape).

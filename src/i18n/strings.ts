@@ -272,7 +272,18 @@ export type StringKey =
   | 'installIosStep2'
   | 'installInAppHint'
   | 'installReadyHint'
-  | 'tapToRefresh';
+  | 'tapToRefresh'
+  | 'aboutParents'
+  | 'aboutPrivacyBadge'
+  | 'aboutBackupTitle'
+  | 'aboutLinksTitle'
+  | 'aboutStudioLink'
+  | 'aboutImpressum'
+  | 'aboutPrivacy'
+  | 'aboutGithub'
+  | 'aboutLicense'
+  | 'aboutOfflineActive'
+  | 'aboutOfflineFirst';
 
 export const STRINGS: Record<Lang, Record<StringKey, string>> = {
   en: {
@@ -546,6 +557,17 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     installInAppHint: 'Open in Safari / Chrome',
     installReadyHint: 'Works offline anytime',
     tapToRefresh: 'Tap to refresh',
+    aboutParents: 'About / Parents',
+    aboutPrivacyBadge: 'No Accounts · No Tracking',
+    aboutBackupTitle: 'Local Backup (.json)',
+    aboutLinksTitle: 'PBJLoops Studio & Legal',
+    aboutStudioLink: 'PBJLoops Studio',
+    aboutImpressum: 'Impressum',
+    aboutPrivacy: 'Privacy',
+    aboutGithub: 'GitHub Source',
+    aboutLicense: 'MIT License',
+    aboutOfflineActive: 'Offline Ready (Cached)',
+    aboutOfflineFirst: 'Offline-First · Zero Ads',
   },
   de: {
     appName: 'PaperBoing',
@@ -818,6 +840,17 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     installInAppHint: 'In Safari / Chrome öffnen',
     installReadyHint: 'Läuft immer offline',
     tapToRefresh: 'Tippen zum Laden',
+    aboutParents: 'Info / Eltern',
+    aboutPrivacyBadge: 'Keine Konten · Kein Tracking',
+    aboutBackupTitle: 'Lokales Backup (.json)',
+    aboutLinksTitle: 'PBJLoops Studio & Recht',
+    aboutStudioLink: 'PBJLoops Studio',
+    aboutImpressum: 'Impressum',
+    aboutPrivacy: 'Datenschutz',
+    aboutGithub: 'GitHub Quellcode',
+    aboutLicense: 'MIT-Lizenz',
+    aboutOfflineActive: 'Offline bereit (Gespeichert)',
+    aboutOfflineFirst: 'Offline-First · Werbefrei',
   },
 };
 

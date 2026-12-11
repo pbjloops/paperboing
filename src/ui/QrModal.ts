@@ -2257,6 +2257,8 @@ export class QrModal {
       <div class="print-qr-plate">${card.qrSvgPrint}</div>
       <div class="print-card-foot">
         ${this.createBackFooterIconsMarkup(card.effectiveMode, true)}
+        <span class="print-dot">·</span>
+        <span class="print-foot-url">pbjloops.org/b</span>
       </div>
     `;
     return back;
@@ -2287,6 +2289,8 @@ export class QrModal {
           <span class="print-legend-ic">${getUiIconSvg('fold')}</span>
           <span class="print-legend-fold"></span>
         </span>
+        <span class="print-legend-sep">·</span>
+        <span class="print-legend-url">pbjloops.org/b</span>
       `;
     } else {
       const pageLabel = kind === '9up-front' ? '1/2' : '2/2';
@@ -2299,6 +2303,8 @@ export class QrModal {
         </span>
         <span class="print-legend-sep">·</span>
         <span class="print-legend-page">${pageLabel}</span>
+        <span class="print-legend-sep">·</span>
+        <span class="print-legend-url">pbjloops.org/b</span>
       `;
     }
     return legend;
@@ -2352,7 +2358,7 @@ export class QrModal {
 
     const footer = document.createElement('div');
     footer.className = 'print-pack-foot';
-    footer.innerHTML = this.createBackFooterIconsMarkup(mode, true);
+    footer.innerHTML = `${this.createBackFooterIconsMarkup(mode, true)}<span class="print-dot">·</span><span class="print-foot-url">pbjloops.org/b</span>`;
 
     page.append(header, qrPlate, strip, footer);
     this.printSheetEl.append(page);

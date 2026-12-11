@@ -1,0 +1,108 @@
+name: Release Offline School ZIP
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional version label for manual dispatch (e.g. v3.0.0)'
+        required: false
+        default: 'manual'
+
+permissions:
+  contents: write
+
+jobs:
+  build-offline-zip:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit, fuzz, QR, and purity tests
+        run: npm test
+
+      - name: Build portable offline dist/ bundle (relative paths for IServ / Moodle / USB)
+        env:
+          VITE_BASE: './'
+        run: npm run build
+
+      - name: Audit dist/ offline purity and SW precache
+        env:
+          VITE_BASE: './'
+        run: |
+          grep -q '^audit_dist()' dev
+          { sed -n '/^audit_dist()/,/^NODE$/p' dev; echo '}'; echo 'audit_dist'; } | bash -euo pipefail
+
+      - name: Package static offline school ZIP
+        id: package
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="${INPUT_TAG:-manual}"
+          fi
+          SAFE_TAG="$(echo "${TAG}" | tr -cs 'A-Za-z0-9._-' '-')"
+          ZIP_NAME="paperboing-${SAFE_TAG}-offline.zip"
+
+          rm -rf staging "${ZIP_NAME}"
+          mkdir -p staging/paperboing-offline
+          cp -R dist/. staging/paperboing-offline/
+          cp LICENSE THIRD_PARTY_LICENSES.md staging/paperboing-offline/
+
+          cat <<'EOF' > staging/paperboing-offline/README-OFFLINE.txt
+          PaperBoing — Offline School & USB Bundle (PBJLoops)
+          ===================================================
+
+          DE (IServ / Moodle / USB-Stick):
+          - Alle Dateien sind 100 % selbstgehostet (keine Google Fonts, kein Tracking, keine Konten).
+          - Diesen Ordner einfach auf IServ, Moodle, einen Schulserver oder einen USB-Stick legen
+            und `index.html` im Browser öffnen.
+          - Online-Version & Infos: https://paperboing.pbjloops.org  (Kurzlink: pbjloops.org/b)
+
+          EN (School Server / LMS / USB Stick):
+          - 100% self-hosted static bundle (zero external requests, zero accounts, zero tracking).
+          - Upload this folder to IServ, Moodle, a local web server, or copy to a USB stick and
+            open `index.html`.
+          - Live app & docs: https://paperboing.pbjloops.org  (short link: pbjloops.org/b)
+          EOF
+
+          (cd staging && zip -r "../${ZIP_NAME}" paperboing-offline)
+          echo "zip_name=${ZIP_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.zip_name }}
+          path: ${{ steps.package.outputs.zip_name }}
+
+      - name: Attach offline ZIP to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.package.outputs.tag }}
+          ZIP_NAME: ${{ steps.package.outputs.zip_name }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ZIP_NAME}" --clobber
+          else
+            gh release create "${TAG}" "${ZIP_NAME}" \
+              --title "PaperBoing ${TAG}" \
+              --notes "Static offline-ready PaperBoing bundle (IServ / Moodle / USB stick compatible, zero external requests)."
+          fi
