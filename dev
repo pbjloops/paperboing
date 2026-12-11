@@ -117,6 +117,8 @@ if (!fs.existsSync(swPath)) {
     'apple-touch-icon.png',
     'icon-192.png',
     'icon-512.png',
+    'icon-maskable-192.png',
+    'icon-maskable-512.png',
   ];
   for (const relFile of requiredStatic) {
     const fileOnDisk = path.join(distDir, relFile);

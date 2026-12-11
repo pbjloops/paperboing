@@ -85,9 +85,11 @@ import {
   type TouchPref,
 } from './touchControls';
 import {
+  installPromptController,
   isFullscreenActive,
   isFullscreenSupported,
   toggleFullscreen,
+  type InstallHelperKind,
 } from './pwa';
 
 export type StudioMode = 'play' | 'edit';
@@ -327,6 +329,9 @@ export class PaperBoingApp {
   private inputPopoverEl: HTMLDivElement | null = null;
   private themePopoverOpen = false;
   private themePopoverEl: HTMLDivElement | null = null;
+  private installPopoverOpen = false;
+  private installPopoverEl: HTMLDivElement | null = null;
+  private unsubInstallPrompt: (() => void) | null = null;
   private lastGamepadSyncKey = '';
   private lastGamepadAnyActive = false;
   private audioHintTimer: number | null = null;
@@ -735,6 +740,10 @@ export class PaperBoingApp {
         this.closeInputPopover();
         return;
       }
+      if (e.key === 'Escape' && this.installPopoverOpen) {
+        this.closeInstallPopover();
+        return;
+      }
       if (
         (e.metaKey || e.ctrlKey) &&
         (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y') &&
@@ -792,6 +801,12 @@ export class PaperBoingApp {
         const anchor = this.dockRuleStripEl.querySelector('[data-testid="pocket-rule-strip"]');
         if (!this.pocketRulesEl.contains(target) && (!anchor || !anchor.contains(target))) {
           this.closePocketRules();
+        }
+      }
+      if (this.installPopoverOpen && this.installPopoverEl) {
+        const anchor = this.cornerDockEl.querySelector('[data-testid="install-app-btn"], [data-testid="install-inapp-btn"]');
+        if (!this.installPopoverEl.contains(target) && (!anchor || !anchor.contains(target))) {
+          this.closeInstallPopover();
         }
       }
     };
@@ -857,6 +872,17 @@ export class PaperBoingApp {
     document.addEventListener('fullscreenchange', this.onFullscreenChangeBound);
     document.addEventListener('webkitfullscreenchange', this.onFullscreenChangeBound);
     document.addEventListener('pointerdown', this.onDocPointerDownBound);
+    installPromptController.init();
+    this.unsubInstallPrompt = installPromptController.subscribe(() => {
+      const state = installPromptController.getState();
+      if (state.standalone || state.bannerKind === null) {
+        this.closeInstallPopover();
+      }
+      this.renderCornerDock();
+      if (this.pocketMenuOpen) {
+        this.renderPocketMenuContent();
+      }
+    });
 
     // Expose read-only inspection hook for E2E verification
     (
@@ -938,6 +964,11 @@ export class PaperBoingApp {
     document.removeEventListener('fullscreenchange', this.onFullscreenChangeBound);
     document.removeEventListener('webkitfullscreenchange', this.onFullscreenChangeBound);
     document.removeEventListener('pointerdown', this.onDocPointerDownBound);
+    if (this.unsubInstallPrompt) {
+      this.unsubInstallPrompt();
+      this.unsubInstallPrompt = null;
+    }
+    this.closeInstallPopover();
     this.ruleRackEl.removeEventListener('pointerdown', this.onRuleRackInteractBound);
     this.ruleRackEl.removeEventListener('click', this.onRuleRackInteractBound);
     this.cancelLockHold();
@@ -1189,6 +1220,9 @@ export class PaperBoingApp {
     if (this.pocketRulesOpen) {
       this.renderPocketRulesContent();
       this.positionPocketRules();
+    }
+    if (this.installPopoverOpen) {
+      this.renderInstallPopoverContent();
     }
   }
 
@@ -2921,6 +2955,30 @@ export class PaperBoingApp {
       `<span class="pocket-studio-note-ic">${getUiIconSvg('tablet')}</span>` +
       `<span class="pocket-studio-note-text">${t(this.lang, 'tabletStudioHint')}</span>`;
 
+    // Row 3: Optional platform-aware Install Helper in Pocket Menu (auto-hidden in standalone)
+    const installState = installPromptController.getState();
+    if (!installState.standalone && installState.bannerKind !== null) {
+      const installBtn = document.createElement('button');
+      installBtn.type = 'button';
+      installBtn.className = 'toy-btn toy-btn-cream pocket-install-btn';
+      installBtn.dataset.testid = 'pocket-install-btn';
+      const label =
+        installState.bannerKind === 'in-app'
+          ? t(this.lang, 'installInAppHint')
+          : t(this.lang, 'installApp');
+      installBtn.innerHTML =
+        `<span class="btn-icon">${getUiIconSvg(installState.bannerKind === 'in-app' ? 'externalLink' : 'install')}</span>` +
+        `<span class="btn-label">${label}</span>`;
+      installBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toySynth.play('uiPop');
+        this.closePocketMenu();
+        this.handleInstallHelperClick(installState.bannerKind);
+      });
+      pop.append(header, starterRow, utilRow, installBtn, studioNote);
+      return;
+    }
+
     pop.append(header, starterRow, utilRow, studioNote);
   }
 
@@ -3889,7 +3947,7 @@ export class PaperBoingApp {
     reloadBtn.type = 'button';
     reloadBtn.className = 'toy-btn toy-btn-emerald sw-update-reload-btn';
     reloadBtn.dataset.testid = 'sw-update-reload-btn';
-    reloadBtn.textContent = t(this.lang, 'reloadNow');
+    reloadBtn.textContent = t(this.lang, 'tapToRefresh');
     reloadBtn.addEventListener('click', () => {
       if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         void navigator.serviceWorker
@@ -3947,7 +4005,31 @@ export class PaperBoingApp {
       this.mode === 'edit' || (this.phonePocket && this.phoneOrientation === 'landscape');
     if (hideDock) {
       this.cornerDockEl.classList.add('is-hidden');
+      this.closeInstallPopover();
       return;
+    }
+
+    // Subtle, non-spammy Install Helper (auto-hidden in standalone mode or after dismissal)
+    const installState = installPromptController.getState();
+    if (!installState.standalone && installState.bannerKind !== null) {
+      const kind = installState.bannerKind;
+      const instBtn = document.createElement('button');
+      instBtn.type = 'button';
+      instBtn.className = `corner-dock-btn corner-dock-install ${this.installPopoverOpen ? 'is-active' : ''}`;
+      instBtn.dataset.testid = kind === 'in-app' ? 'install-inapp-btn' : 'install-app-btn';
+      const label =
+        kind === 'in-app' ? t(this.lang, 'installInAppHint') : t(this.lang, 'installApp');
+      instBtn.title = label;
+      instBtn.setAttribute('aria-label', label);
+      instBtn.innerHTML =
+        `<span class="corner-dock-ic">${getUiIconSvg(kind === 'in-app' ? 'externalLink' : 'install')}</span>` +
+        `<span class="corner-dock-lbl">${label}</span>`;
+      instBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toySynth.play('uiPop');
+        this.handleInstallHelperClick(kind);
+      });
+      this.cornerDockEl.append(instBtn);
     }
 
     if (isFullscreenSupported()) {
@@ -3970,6 +4052,107 @@ export class PaperBoingApp {
     }
 
     this.cornerDockEl.classList.toggle('is-hidden', this.cornerDockEl.childElementCount === 0);
+  }
+
+  private handleInstallHelperClick(kind: InstallHelperKind): void {
+    if (kind === 'chromium') {
+      void installPromptController.triggerChromiumInstall();
+      return;
+    }
+    if (kind === 'ios-safari' || kind === 'in-app') {
+      if (this.installPopoverOpen) {
+        this.closeInstallPopover();
+      } else {
+        this.openInstallPopover();
+      }
+    }
+  }
+
+  private openInstallPopover(): void {
+    this.closeInputPopover();
+    this.closeThemePopover();
+    this.closePocketMenu();
+    this.closePocketRules();
+    this.installPopoverOpen = true;
+    if (!this.installPopoverEl) {
+      const pop = document.createElement('div');
+      pop.className = 'install-helper-popover';
+      pop.dataset.testid = 'install-helper-popover';
+      pop.setAttribute('role', 'dialog');
+      document.body.append(pop);
+      this.installPopoverEl = pop;
+    }
+    this.renderInstallPopoverContent();
+    this.renderCornerDock();
+  }
+
+  private closeInstallPopover(): void {
+    if (!this.installPopoverOpen && !this.installPopoverEl) return;
+    this.installPopoverOpen = false;
+    if (this.installPopoverEl) {
+      this.installPopoverEl.remove();
+      this.installPopoverEl = null;
+    }
+  }
+
+  private renderInstallPopoverContent(): void {
+    if (!this.installPopoverEl) return;
+    const pop = this.installPopoverEl;
+    const state = installPromptController.getState();
+    const kind = state.modalKind;
+    if (!kind || kind === 'chromium') {
+      this.closeInstallPopover();
+      return;
+    }
+
+    pop.setAttribute('aria-label', t(this.lang, 'installApp'));
+    pop.innerHTML = '';
+
+    const head = document.createElement('div');
+    head.className = 'install-helper-head';
+
+    const title = document.createElement('span');
+    title.className = 'install-helper-title';
+    title.textContent =
+      kind === 'in-app' ? t(this.lang, 'installInAppHint') : t(this.lang, 'installApp');
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'corner-dock-btn install-helper-close';
+    closeBtn.dataset.testid = 'install-helper-dismiss';
+    closeBtn.title = t(this.lang, 'close');
+    closeBtn.setAttribute('aria-label', t(this.lang, 'close'));
+    closeBtn.innerHTML = `<span class="corner-dock-ic">${getUiIconSvg('close')}</span>`;
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      toySynth.play('uiPop');
+      installPromptController.dismiss();
+      this.closeInstallPopover();
+    });
+    head.append(title, closeBtn);
+    pop.append(head);
+
+    if (kind === 'ios-safari') {
+      const steps = document.createElement('div');
+      steps.className = 'install-ios-steps';
+      steps.innerHTML =
+        `<div class="install-ios-step">` +
+        `<span class="install-step-ic">${getUiIconSvg('shareIos')}</span>` +
+        `<span class="install-step-txt">${t(this.lang, 'installIosStep1')}</span>` +
+        `</div>` +
+        `<div class="install-ios-step">` +
+        `<span class="install-step-ic">${getUiIconSvg('plus')}</span>` +
+        `<span class="install-step-txt">${t(this.lang, 'installIosStep2')}</span>` +
+        `</div>`;
+      pop.append(steps);
+    } else {
+      const note = document.createElement('div');
+      note.className = 'install-inapp-note';
+      note.innerHTML =
+        `<span class="install-step-ic">${getUiIconSvg('airplane')}</span>` +
+        `<span class="install-step-txt">${t(this.lang, 'installReadyHint')}</span>`;
+      pop.append(note);
+    }
   }
 
   private dismissRuleHint(): void {

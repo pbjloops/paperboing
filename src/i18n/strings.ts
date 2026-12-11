@@ -266,7 +266,13 @@ export type StringKey =
   | 'packTitle'
   | 'packTrophy'
   | 'fullscreen'
-  | 'exitFullscreen';
+  | 'exitFullscreen'
+  | 'installApp'
+  | 'installIosStep1'
+  | 'installIosStep2'
+  | 'installInAppHint'
+  | 'installReadyHint'
+  | 'tapToRefresh';
 
 export const STRINGS: Record<Lang, Record<StringKey, string>> = {
   en: {
@@ -534,6 +540,12 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     packTrophy: 'Pack Complete!',
     fullscreen: 'Fullscreen',
     exitFullscreen: 'Exit Fullscreen',
+    installApp: 'Install App',
+    installIosStep1: '1. Tap Share',
+    installIosStep2: '2. Add to Home Screen',
+    installInAppHint: 'Open in Safari / Chrome',
+    installReadyHint: 'Works offline anytime',
+    tapToRefresh: 'Tap to refresh',
   },
   de: {
     appName: 'PaperBoing',
@@ -800,6 +812,12 @@ export const STRINGS: Record<Lang, Record<StringKey, string>> = {
     packTrophy: 'Paket geschafft!',
     fullscreen: 'Vollbild',
     exitFullscreen: 'Vollbild beenden',
+    installApp: 'App installieren',
+    installIosStep1: '1. Teilen tippen',
+    installIosStep2: '2. Zum Home-Bildschirm',
+    installInAppHint: 'In Safari / Chrome öffnen',
+    installReadyHint: 'Läuft immer offline',
+    tapToRefresh: 'Tippen zum Laden',
   },
 };
 

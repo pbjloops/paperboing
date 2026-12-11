@@ -11,10 +11,13 @@ import './styles/print.css';
 
 import { toySynth } from './audio/synth';
 import { PaperBoingApp } from './ui/App';
+import { installPromptController } from './ui/pwa';
 
 function bootstrap(): void {
   const root = document.getElementById('app');
   if (!root) return;
+
+  installPromptController.init();
 
   // Unlock & self-heal procedural WebAudio on any real user gesture
   // (Capture phase ensures iOS/Safari touchend/click/pointerup always recover audio

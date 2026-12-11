@@ -392,6 +392,12 @@ const REQUIRED_STRING_KEYS: readonly StringKey[] = [
   'packTrophy',
   'fullscreen',
   'exitFullscreen',
+  'installApp',
+  'installIosStep1',
+  'installIosStep2',
+  'installInAppHint',
+  'installReadyHint',
+  'tapToRefresh',
 ];
 
 interface MockOscRecord {

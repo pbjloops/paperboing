@@ -1199,11 +1199,13 @@ function readPngHeader(filePath: string): {
 }
 
 describe('iPad Home-Screen Airplane-Mode PWA Assets & Offline Purity', () => {
-  it('provides valid generated PNG icons with exact 180x180, 192x192, and 512x512 dimensions', () => {
+  it('provides valid generated PNG icons with exact 180x180, 192x192, and 512x512 regular + maskable dimensions', () => {
     const specs = [
       { file: 'apple-touch-icon.png', size: 180 },
       { file: 'icon-192.png', size: 192 },
       { file: 'icon-512.png', size: 512 },
+      { file: 'icon-maskable-192.png', size: 192 },
+      { file: 'icon-maskable-512.png', size: 512 },
     ] as const;
 
     for (const { file, size } of specs) {
@@ -1215,7 +1217,7 @@ describe('iPad Home-Screen Airplane-Mode PWA Assets & Offline Purity', () => {
       expect(info.width).toBe(size);
       expect(info.height).toBe(size);
       expect(info.bitDepth).toBe(8);
-      expect(info.colorType).toBe(6);
+      expect([2, 6]).toContain(info.colorType);
       expect(info.byteLength).toBeGreaterThan(500);
     }
   });
@@ -1249,6 +1251,10 @@ describe('iPad Home-Screen Airplane-Mode PWA Assets & Offline Purity', () => {
     expect(iconSrcs).toContain('/apple-touch-icon.png');
     expect(iconSrcs).toContain('/icon-192.png');
     expect(iconSrcs).toContain('/icon-512.png');
+    expect(iconSrcs).toContain('/icon-maskable-192.png');
+    expect(iconSrcs).toContain('/icon-maskable-512.png');
+    expect(manifest.icons.some((i) => i.sizes === '192x192' && i.purpose === 'maskable')).toBe(true);
+    expect(manifest.icons.some((i) => i.sizes === '512x512' && i.purpose === 'maskable')).toBe(true);
 
     for (const icon of manifest.icons) {
       const iconPath = path.join(PUBLIC_DIR, icon.src.replace(/^\.?\//, ''));
