@@ -410,6 +410,76 @@ describe('URL QR Codec (urlCodec.ts)', () => {
     expect(decodeQrPayload(null as unknown as string)).toEqual({ ok: false, code: 'BAD_PREFIX' });
   });
 
+  it('round-trips PBJLoops production & short URL-hash QRs (#PB1:<base45> and bare #<base45>) within <=220B & V<=8-M', () => {
+    const prodBase = 'https://paperboing.pbjloops.org/';
+    const shortBase = 'https://pbjloops.org/b';
+
+    for (let i = 0; i < STARTER_PACK.length; i++) {
+      const stage = STARTER_PACK[i]!;
+      const enc = encodeStage(stage);
+      expect(enc.ok).toBe(true);
+      if (!enc.ok) continue;
+
+      // 1. Official Cloudflare Pages subdomain (#PB1:<base45>)
+      const prodCam = encodeCameraUrl(enc.qrText, prodBase);
+      expect(prodCam.ok, `STARTER_PACK[${i}] prodBase`).toBe(true);
+      if (prodCam.ok) {
+        expect(prodCam.byteLength, `STARTER_PACK[${i}] <= 220B`).toBeLessThanOrEqual(220);
+        expect(prodCam.version, `STARTER_PACK[${i}] V<=8-M`).toBeLessThanOrEqual(8);
+        const matrix = encodeQrMatrix(prodCam.url);
+        const rgba = renderQrToRgba(matrix, { quietZone: 4, scale: 5 });
+        const scan = decodeQrFromImageData(rgba.data, rgba.width, rgba.height);
+        expect(scan.ok).toBe(true);
+        if (scan.ok) {
+          expect(scan.qrText).toBe(enc.qrText);
+          expectStagesEqual(scan.stage, stage);
+        }
+      }
+
+      // 2. Short print redirect URL (https://pbjloops.org/b#PB1:<base45>)
+      const shortCam = encodeCameraUrl(enc.qrText, shortBase);
+      expect(shortCam.ok, `STARTER_PACK[${i}] shortBase`).toBe(true);
+      if (shortCam.ok) {
+        expect(shortCam.byteLength).toBeLessThanOrEqual(220);
+        expect(shortCam.version).toBeLessThanOrEqual(8);
+        const dec = decodeQrPayload(shortCam.url);
+        expect(dec.ok).toBe(true);
+        if (dec.ok) {
+          expect(dec.qrText).toBe(enc.qrText);
+        }
+      }
+    }
+
+    // 3. Bare URL-hash Base45 without explicit PB1: prefix (https://paperboing.pbjloops.org/#<base45>)
+    const chili = STARTER_STAGES[1]!;
+    const chiliEnc = encodeStage(chili);
+    expect(chiliEnc.ok).toBe(true);
+    if (!chiliEnc.ok) return;
+
+    const bareBase45 = chiliEnc.qrText.slice(QR_PREFIX.length);
+    const bareUrl = `${prodBase}#${escapeBase45ForFragment(bareBase45)}`;
+    expect(utf8ByteLength(bareUrl)).toBeLessThanOrEqual(220);
+
+    const decBare = decodeQrPayload(bareUrl);
+    expect(decBare.ok).toBe(true);
+    if (decBare.ok) {
+      expect(decBare.source).toBe('url');
+      expect(decBare.qrText).toBe(chiliEnc.qrText);
+      expectStagesEqual(decBare.stage, chili);
+    }
+
+    // Full QR image scan round-trip of bare URL-hash Base45
+    const bareMatrix = encodeQrMatrix(bareUrl);
+    expect(bareMatrix.version).toBeLessThanOrEqual(8);
+    const bareRgba = renderQrToRgba(bareMatrix, { quietZone: 4, scale: 5 });
+    const bareScan = decodeQrFromImageData(bareRgba.data, bareRgba.width, bareRgba.height);
+    expect(bareScan.ok).toBe(true);
+    if (bareScan.ok) {
+      expect(bareScan.qrText).toBe(chiliEnc.qrText);
+      expectStagesEqual(bareScan.stage, chili);
+    }
+  });
+
   it('enforces exact Camera Link bit/version thresholds (<=1232 V8-M, 1233..1728 V9-V10-M, >1728 TOO_LONG, and NO_BASE)', () => {
     expect(CAMERA_LINK_LIMITS).toEqual({
       RECOMMENDED_MAX_VERSION: 8,

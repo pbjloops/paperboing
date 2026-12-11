@@ -417,21 +417,49 @@ export function decodeQrPayload(rawText: string): PayloadDecodeResult {
       PATH_PB1_MARKER_RE,
       decodeStage,
     );
-    if (!urlRes) {
-      return { ok: false, code: 'BAD_PREFIX' };
-    }
-    if (!urlRes.ok) {
-      return urlRes;
+    if (urlRes) {
+      if (!urlRes.ok) {
+        return urlRes;
+      }
+      return {
+        ok: true,
+        stage: urlRes.decoded.stage,
+        qrText: urlRes.qrText,
+        rawBytes: urlRes.decoded.rawBytes,
+        qrChars: urlRes.decoded.qrChars,
+        source: 'url',
+      };
     }
 
-    return {
-      ok: true,
-      stage: urlRes.decoded.stage,
-      qrText: urlRes.qrText,
-      rawBytes: urlRes.decoded.rawBytes,
-      qrChars: urlRes.decoded.qrChars,
-      source: 'url',
-    };
+    // 3. Bare URL-hash Base45 fallback (e.g. https://paperboing.pbjloops.org/#<base45>)
+    // Strict CRC16 + binary schema validation prevents any false positive on ordinary hashes.
+    const hashIdx = trimmed.indexOf('#');
+    if (hashIdx >= 0 && hashIdx + 1 < trimmed.length) {
+      const bareStrict = extractTailUntil(trimmed, hashIdx + 1, /[#?\s]/);
+      const bareWithSpaces = extractTailUntil(trimmed, hashIdx + 1, /[#?\r\n\t]/);
+      const bareSlices =
+        bareWithSpaces.length > bareStrict.length ? [bareStrict, bareWithSpaces] : [bareStrict];
+
+      for (const slice of bareSlices) {
+        for (const cand of buildUrlCandidates(slice)) {
+          if (cand.startsWith(QR_PREFIX)) continue;
+          const prefixed = `${QR_PREFIX}${cand}`;
+          const decoded = decodeStage(prefixed);
+          if (decoded.ok) {
+            return {
+              ok: true,
+              stage: decoded.stage,
+              qrText: prefixed,
+              rawBytes: decoded.rawBytes,
+              qrChars: decoded.qrChars,
+              source: 'url',
+            };
+          }
+        }
+      }
+    }
+
+    return { ok: false, code: 'BAD_PREFIX' };
   } catch {
     return { ok: false, code: 'BAD_PREFIX' };
   }
