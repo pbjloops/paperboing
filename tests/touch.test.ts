@@ -1228,22 +1228,30 @@ describe('iPad Home-Screen Airplane-Mode PWA Assets & Offline Purity', () => {
     expect(html).toContain('name="mobile-web-app-capable" content="yes"');
     expect(html).toContain('name="apple-mobile-web-app-status-bar-style" content="default"');
     expect(html).toContain('name="apple-mobile-web-app-title" content="PaperBoing"');
-    expect(html).toContain('rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png"');
+    expect(html).toContain('rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"');
     expect(html).not.toMatch(/https?:\/\//i);
 
     const manifestRaw = fs.readFileSync(path.join(PUBLIC_DIR, 'manifest.webmanifest'), 'utf8');
     expect(manifestRaw).not.toMatch(/https?:\/\//i);
     const manifest = JSON.parse(manifestRaw) as {
-      icons: Array<{ src: string; sizes: string; type: string }>;
+      id: string;
+      start_url: string;
+      scope: string;
+      theme_color: string;
+      icons: Array<{ src: string; sizes: string; type: string; purpose?: string }>;
     };
+    expect(manifest.id).toBe('/');
+    expect(manifest.start_url).toBe('/');
+    expect(manifest.scope).toBe('/');
+    expect(manifest.theme_color).toBe('#EFE2CE');
     const iconSrcs = manifest.icons.map((i) => i.src);
-    expect(iconSrcs).toContain('./icon.svg');
-    expect(iconSrcs).toContain('./apple-touch-icon.png');
-    expect(iconSrcs).toContain('./icon-192.png');
-    expect(iconSrcs).toContain('./icon-512.png');
+    expect(iconSrcs).toContain('/icon.svg');
+    expect(iconSrcs).toContain('/apple-touch-icon.png');
+    expect(iconSrcs).toContain('/icon-192.png');
+    expect(iconSrcs).toContain('/icon-512.png');
 
     for (const icon of manifest.icons) {
-      const iconPath = path.join(PUBLIC_DIR, icon.src.replace(/^\.\//, ''));
+      const iconPath = path.join(PUBLIC_DIR, icon.src.replace(/^\.?\//, ''));
       expect(fs.existsSync(iconPath), `manifest icon missing: ${icon.src}`).toBe(true);
     }
 
@@ -1252,7 +1260,7 @@ describe('iPad Home-Screen Airplane-Mode PWA Assets & Offline Purity', () => {
     expect(swRaw).toContain('/*__CACHE_NAME__*/');
     expect(swRaw).toContain('/*__PRECACHE_URLS__*/');
     expect(swRaw).toContain("req.mode === 'navigate'");
-    expect(swRaw).toContain('./index.html');
+    expect(swRaw).toContain('/index.html');
     expect(swRaw).toContain('self.clients.claim()');
   });
 });

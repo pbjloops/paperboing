@@ -3,14 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 
-const STATIC_PRECACHE_URLS = [
-  './',
-  './index.html',
-  './manifest.webmanifest',
-  './icon.svg',
-  './apple-touch-icon.png',
-  './icon-192.png',
-  './icon-512.png',
+const STATIC_PRECACHE_FILES = [
+  'index.html',
+  'manifest.webmanifest',
+  'icon.svg',
+  'apple-touch-icon.png',
+  'icon-192.png',
+  'icon-512.png',
 ] as const;
 
 function collectDistFiles(dir: string, baseDir: string, out: string[]): void {
@@ -29,26 +28,46 @@ function collectDistFiles(dir: string, baseDir: string, out: string[]): void {
 
 /**
  * Zero-dependency offline PWA Service Worker precache manifest injector.
+ * Supports root `/` (Cloudflare Pages default) and relative `./` (`VITE_BASE=./`
+ * for portable offline School ZIP bundles on IServ/Moodle/USB sticks).
  * Collects all emitted dist/assets/* files plus static public assets, computes a
  * deterministic SHA-256 cache tag (`paperboing-v2-<8hex>`), and replaces sentinels
  * in `dist/sw.js`.
  */
 function paperboingOfflineSwPlugin(): Plugin {
   let outDir = 'dist';
+  let resolvedBase = '/';
   const emittedBundleAssets = new Set<string>();
+
+  const toBaseUrl = (relPath: string): string => {
+    const clean = relPath.replace(/^\.?\//, '');
+    if (resolvedBase === './') {
+      return clean ? `./${clean}` : './';
+    }
+    const prefix = resolvedBase.endsWith('/') ? resolvedBase : `${resolvedBase}/`;
+    return clean ? `${prefix}${clean}` : prefix;
+  };
 
   return {
     name: 'paperboing-offline-sw',
     apply: 'build',
     configResolved(config) {
       outDir = path.resolve(config.root, config.build.outDir);
+      resolvedBase = config.base || '/';
+    },
+    transformIndexHtml(html) {
+      if (resolvedBase !== './') return html;
+      return html.replace(
+        /(href=")\/(icon\.svg|icon-192\.png|icon-512\.png|apple-touch-icon\.png|manifest\.webmanifest)(")/g,
+        '$1./$2$3',
+      );
     },
     generateBundle(_options, bundle) {
       emittedBundleAssets.clear();
       for (const fileName of Object.keys(bundle)) {
         const normalized = fileName.replace(/^\.?\//, '');
         if (normalized === 'sw.js') continue;
-        emittedBundleAssets.add(`./${normalized}`);
+        emittedBundleAssets.add(toBaseUrl(normalized));
       }
     },
     closeBundle() {
@@ -57,7 +76,29 @@ function paperboingOfflineSwPlugin(): Plugin {
         throw new Error(`paperboingOfflineSwPlugin: expected ${swPath} to exist after build.`);
       }
 
-      const precacheSet = new Set<string>(STATIC_PRECACHE_URLS);
+      if (resolvedBase === './') {
+        const manifestPath = path.join(outDir, 'manifest.webmanifest');
+        if (fs.existsSync(manifestPath)) {
+          const manifestRaw = fs.readFileSync(manifestPath, 'utf8');
+          const manifestRel = manifestRaw
+            .replace(/"(id|start_url|scope)":\s*"\/"/g, '"$1": "./"')
+            .replace(/"src":\s*"\//g, '"src": "./');
+          fs.writeFileSync(manifestPath, manifestRel, 'utf8');
+        }
+      }
+
+      const staticEntries: string[] = [toBaseUrl('')];
+      for (const file of STATIC_PRECACHE_FILES) {
+        staticEntries.push(toBaseUrl(file));
+      }
+      // Include any extra root PNG icons (such as maskable icons) present in dist/
+      for (const extraIcon of ['icon-maskable-192.png', 'icon-maskable-512.png']) {
+        if (fs.existsSync(path.join(outDir, extraIcon))) {
+          staticEntries.push(toBaseUrl(extraIcon));
+        }
+      }
+
+      const precacheSet = new Set<string>(staticEntries);
       for (const url of emittedBundleAssets) {
         precacheSet.add(url);
       }
@@ -67,23 +108,24 @@ function paperboingOfflineSwPlugin(): Plugin {
       collectDistFiles(path.join(outDir, 'assets'), outDir, diskFiles);
       for (const rel of diskFiles) {
         if (rel === 'sw.js') continue;
-        precacheSet.add(`./${rel}`);
+        precacheSet.add(toBaseUrl(rel));
       }
 
-      precacheSet.delete('./sw.js');
+      precacheSet.delete(toBaseUrl('sw.js'));
 
-      const staticSet = new Set<string>(STATIC_PRECACHE_URLS);
+      const staticSet = new Set<string>(staticEntries);
       const dynamicAssets = Array.from(precacheSet)
         .filter((u) => !staticSet.has(u))
         .sort();
-      const precacheUrls = [...STATIC_PRECACHE_URLS, ...dynamicAssets];
+      const precacheUrls = [...staticEntries, ...dynamicAssets];
 
       const hash = crypto.createHash('sha256');
-      for (const relUrl of precacheUrls) {
-        hash.update(relUrl);
+      for (const url of precacheUrls) {
+        hash.update(url);
         hash.update('\0');
-        if (relUrl === './') continue;
-        const absFile = path.join(outDir, relUrl.slice(2));
+        const relFile = url.replace(/^\.?\//, '');
+        if (!relFile) continue;
+        const absFile = path.join(outDir, relFile);
         if (fs.existsSync(absFile) && fs.statSync(absFile).isFile()) {
           hash.update(fs.readFileSync(absFile));
           hash.update('\0');
@@ -94,6 +136,8 @@ function paperboingOfflineSwPlugin(): Plugin {
       const swRaw = fs.readFileSync(swPath, 'utf8');
       const cacheRe = /\/\*__CACHE_NAME__\*\/[\s\S]*?\/\*__END_CACHE_NAME__\*\//;
       const urlsRe = /\/\*__PRECACHE_URLS__\*\/[\s\S]*?\/\*__END_PRECACHE_URLS__\*\//;
+      const indexRe = /\/\*__INDEX_URL__\*\/[\s\S]*?\/\*__END_INDEX_URL__\*\//;
+      const rootRe = /\/\*__ROOT_URL__\*\/[\s\S]*?\/\*__END_ROOT_URL__\*\//;
 
       if (!cacheRe.test(swRaw) || !urlsRe.test(swRaw)) {
         throw new Error(
@@ -101,9 +145,15 @@ function paperboingOfflineSwPlugin(): Plugin {
         );
       }
 
-      const swOut = swRaw
+      let swOut = swRaw
         .replace(cacheRe, JSON.stringify(cacheName))
         .replace(urlsRe, JSON.stringify(precacheUrls, null, 2));
+      if (indexRe.test(swOut)) {
+        swOut = swOut.replace(indexRe, JSON.stringify(toBaseUrl('index.html')));
+      }
+      if (rootRe.test(swOut)) {
+        swOut = swOut.replace(rootRe, JSON.stringify(toBaseUrl('')));
+      }
 
       fs.writeFileSync(swPath, swOut, 'utf8');
     },
@@ -111,7 +161,7 @@ function paperboingOfflineSwPlugin(): Plugin {
 }
 
 export default defineConfig({
-  base: './',
+  base: process.env.VITE_BASE || '/',
   plugins: [paperboingOfflineSwPlugin()],
   build: {
     target: 'es2022',

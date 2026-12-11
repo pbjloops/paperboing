@@ -178,6 +178,13 @@ describe('DSGVO / Jugendschutz / Offline-First Static Audit', () => {
   const ALLOWED_NS_URLS = new Set([
     'http://www.w3.org/2000/svg',
     'http://www.w3.org/1999/xlink',
+    // User-clicked About/Parents studio & legal links (ZERO automatic runtime requests)
+    'https://pbjloops.org',
+    'https://pbjloops.org/b',
+    'https://pbjloops.org/impressum',
+    'https://pbjloops.org/privacy',
+    'https://paperboing.pbjloops.org',
+    'https://github.com/pbjloops/paperboing',
   ]);
 
   const CODE_EXTS = new Set(['.ts', '.tsx', '.js', '.mjs', '.cjs']);
@@ -207,6 +214,10 @@ describe('DSGVO / Jugendschutz / Offline-First Static Audit', () => {
       label: 'Analytics / Telemetry',
       re: /google-analytics\.com|googletagmanager\.com|plausible\.io|mixpanel\.com|segment\.com|posthog\.com/gi,
     },
+    { label: 'External runtime asset tag', re: /<(?:script|img|iframe)\b[^>]*\bsrc=["']https?:\/\//gi },
+    { label: 'External stylesheet/preload link', re: /<link\b[^>]*\bhref=["']https?:\/\//gi },
+    { label: 'External CSS url()', re: /url\(\s*['"]?https?:\/\//gi },
+    { label: 'External fetch()', re: /\bfetch\s*\(\s*['"`]https?:\/\//gi },
   ];
 
   it('scans index.html, public/, and src/ with ZERO speechSynthesis, ZERO external URLs, and ZERO CDNs/analytics', () => {

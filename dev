@@ -37,6 +37,13 @@ const ALLOWED_URLS = new Set([
   'http://www.w3.org/1999/xlink',
   'http://www.w3.org/1999/xhtml',
   'http://www.w3.org/2000/xmlns/',
+  // User-clicked About/Parents studio & legal links (ZERO automatic runtime requests)
+  'https://pbjloops.org',
+  'https://pbjloops.org/b',
+  'https://pbjloops.org/impressum',
+  'https://pbjloops.org/privacy',
+  'https://paperboing.pbjloops.org',
+  'https://github.com/pbjloops/paperboing',
 ]);
 
 const FORBIDDEN_PATTERNS = [
@@ -44,6 +51,10 @@ const FORBIDDEN_PATTERNS = [
   { label: 'Google Fonts', re: /fonts\.googleapis\.com|fonts\.gstatic\.com/gi },
   { label: 'External CDN', re: /cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com/gi },
   { label: 'Analytics/Telemetry', re: /google-analytics\.com|googletagmanager\.com|plausible\.io|mixpanel\.com|segment\.com|posthog\.com/gi },
+  { label: 'External runtime asset tag', re: /<(?:script|img|iframe)\b[^>]*\bsrc=["']https?:\/\//gi },
+  { label: 'External stylesheet/preload link', re: /<link\b[^>]*\bhref=["']https?:\/\//gi },
+  { label: 'External CSS url()', re: /url\(\s*['"]?https?:\/\//gi },
+  { label: 'External fetch()', re: /\bfetch\s*\(\s*['"`]https?:\/\//gi },
 ];
 
 const violations = [];
@@ -86,28 +97,35 @@ if (!fs.existsSync(swPath)) {
   violations.push('sw.js: missing from dist/');
 } else {
   const swContent = fs.readFileSync(swPath, 'utf8');
-  if (swContent.includes('__CACHE_NAME__') || swContent.includes('__PRECACHE_URLS__')) {
+  if (
+    swContent.includes('__CACHE_NAME__') ||
+    swContent.includes('__PRECACHE_URLS__') ||
+    swContent.includes('__INDEX_URL__') ||
+    swContent.includes('__ROOT_URL__')
+  ) {
     violations.push('sw.js: unreplaced build sentinel found in dist/sw.js');
   }
   if (!/paperboing-v2-[0-9a-f]{8}/.test(swContent)) {
     violations.push('sw.js: missing hashed paperboing-v2-<8hex> cache name');
   }
 
+  const basePrefix = process.env.VITE_BASE === './' ? './' : '/';
   const requiredStatic = [
-    './index.html',
-    './manifest.webmanifest',
-    './icon.svg',
-    './apple-touch-icon.png',
-    './icon-192.png',
-    './icon-512.png',
+    'index.html',
+    'manifest.webmanifest',
+    'icon.svg',
+    'apple-touch-icon.png',
+    'icon-192.png',
+    'icon-512.png',
   ];
-  for (const relUrl of requiredStatic) {
-    const fileOnDisk = path.join(distDir, relUrl.slice(2));
+  for (const relFile of requiredStatic) {
+    const fileOnDisk = path.join(distDir, relFile);
+    const expectedUrl = `${basePrefix}${relFile}`;
     if (!fs.existsSync(fileOnDisk)) {
-      violations.push(`${relUrl.slice(2)}: required PWA asset missing from dist/`);
+      violations.push(`${relFile}: required PWA asset missing from dist/`);
     }
-    if (!swContent.includes(JSON.stringify(relUrl))) {
-      violations.push(`sw.js: missing required precache entry ${relUrl}`);
+    if (!swContent.includes(JSON.stringify(expectedUrl))) {
+      violations.push(`sw.js: missing required precache entry ${expectedUrl}`);
     }
   }
 
@@ -121,7 +139,7 @@ if (!fs.existsSync(swPath)) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) walkAssets(full);
         else if (entry.isFile() && !entry.name.startsWith('.')) {
-          emittedAssets.push('./' + path.relative(distDir, full).split(path.sep).join('/'));
+          emittedAssets.push(basePrefix + path.relative(distDir, full).split(path.sep).join('/'));
         }
       }
     };

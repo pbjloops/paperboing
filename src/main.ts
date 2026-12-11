@@ -43,23 +43,45 @@ function bootstrap(): void {
   // Register offline-first PWA Service Worker safely in production
   if (import.meta.env.PROD && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
     try {
+      const base = import.meta.env.BASE_URL || '/';
+      const swUrl = base.endsWith('/') ? `${base}sw.js` : `${base}/sw.js`;
+      const swScope = base === './' ? './' : '/';
       void navigator.serviceWorker
-        .register('./sw.js')
+        .register(swUrl, { scope: swScope })
         .then((reg) => {
-          const notify = (): void => {
+          const notifyUpdate = (): void => {
             window.dispatchEvent(new CustomEvent('paperboing-sw-update'));
           };
+          const notifyReady = (): void => {
+            window.dispatchEvent(new CustomEvent('paperboing-sw-ready'));
+          };
+          if (reg.active || navigator.serviceWorker.controller) {
+            notifyReady();
+          }
           if (reg.waiting && navigator.serviceWorker.controller) {
-            notify();
+            notifyUpdate();
           }
           reg.addEventListener('updatefound', () => {
             const installing = reg.installing;
             if (!installing) return;
             installing.addEventListener('statechange', () => {
-              if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-                notify();
+              if (installing.state === 'installed') {
+                if (navigator.serviceWorker.controller) {
+                  notifyUpdate();
+                } else {
+                  notifyReady();
+                }
+              } else if (installing.state === 'activated') {
+                notifyReady();
               }
             });
+          });
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+              void reg.update().catch(() => {
+                // Offline — ignore update check error
+              });
+            }
           });
         })
         .catch(() => {
