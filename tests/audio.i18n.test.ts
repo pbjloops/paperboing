@@ -620,6 +620,31 @@ describe('i18n EN/DE dictionary', () => {
     expect(loadLang()).toBe('en');
   });
 
+  it('matches the first supported language in navigator.languages priority order', () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => null,
+      setItem: () => {},
+    });
+
+    vi.stubGlobal('navigator', {
+      language: 'fr-CH',
+      languages: ['fr-CH', 'de-CH', 'en-US'],
+    });
+    expect(loadLang()).toBe('de');
+
+    vi.stubGlobal('navigator', {
+      language: 'en-US',
+      languages: ['en-US', 'de-DE'],
+    });
+    expect(loadLang()).toBe('en');
+
+    vi.stubGlobal('navigator', {
+      language: 'es-ES',
+      languages: ['es-ES', 'fr-FR'],
+    });
+    expect(loadLang()).toBe('en');
+  });
+
   it('formatCardTitle preserves starter_0..15 on diagonal and produces 256 unique compact titles in EN and DE', () => {
     expect(ICON_IDS.length).toBe(16);
     expect(TITLE_IDS.length).toBe(16);
