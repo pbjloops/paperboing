@@ -24,11 +24,6 @@ PaperBoing's official PBJLoops deployment lives at **`https://paperboing.pbjloop
 ### Option B: Offline School ZIP Bundle (IServ / Moodle / USB Sticks)
 Every tagged release (`v*`) automatically builds and attaches a portable static offline bundle (`paperboing-<tag>-offline.zip`) via `.github/workflows/release-offline-zip.yml` using `VITE_BASE=./`. Teachers can drop the unzipped folder directly onto IServ, Moodle, a local school server, or a USB stick with **zero external runtime requests** (Schuldatenschutz / DSGVO).
 
-### Option C: GitHub Pages (Optional Mirror)
-1. Push this repository to GitHub with `main` as your default branch.
-2. Open your repository on GitHub and go to **Settings → Pages → Build and deployment → Source: GitHub Actions**.
-3. For a subpath mirror (`/paperboing/`), build with `VITE_BASE=./`.
-
 ### iPad Home Screen Offline Install (Airplane Mode)
 1. Open your deployed `https://` PaperBoing URL in **Safari** on the iPad (rotate to landscape).
 2. Tap the **Share** button (square with upward arrow) → **Add to Home Screen** → **Add**.
