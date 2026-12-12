@@ -79,12 +79,24 @@ function bootstrap(): void {
               }
             });
           });
+          const SW_UPDATE_THROTTLE_MS = 60_000;
+          let lastUpdateCheckAt = 0;
+          const checkForSwUpdate = (): void => {
+            if (navigator.onLine === false) return;
+            const now = Date.now();
+            if (now - lastUpdateCheckAt < SW_UPDATE_THROTTLE_MS) return;
+            lastUpdateCheckAt = now;
+            void reg.update().catch(() => {
+              // Offline — ignore update check error
+            });
+          };
           document.addEventListener('visibilitychange', () => {
-            if (document.visibilityState === 'visible' && navigator.onLine !== false) {
-              void reg.update().catch(() => {
-                // Offline — ignore update check error
-              });
+            if (document.visibilityState === 'visible') {
+              checkForSwUpdate();
             }
+          });
+          window.addEventListener('online', () => {
+            checkForSwUpdate();
           });
         })
         .catch(() => {

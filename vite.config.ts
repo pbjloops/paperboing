@@ -4,12 +4,22 @@ import path from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 
 const STATIC_PRECACHE_FILES = [
+  'manifest.webmanifest',
+  'icon.svg',
+  'apple-touch-icon.png',
+  'icon-192.png',
+  'icon-512.png',
+] as const;
+
+const CACHE_VERSION_STATIC_FILES = [
   'index.html',
   'manifest.webmanifest',
   'icon.svg',
   'apple-touch-icon.png',
   'icon-192.png',
   'icon-512.png',
+  'icon-maskable-192.png',
+  'icon-maskable-512.png',
 ] as const;
 
 function collectDistFiles(dir: string, baseDir: string, out: string[]): void {
@@ -66,7 +76,7 @@ function paperboingOfflineSwPlugin(): Plugin {
       emittedBundleAssets.clear();
       for (const fileName of Object.keys(bundle)) {
         const normalized = fileName.replace(/^\.?\//, '');
-        if (normalized === 'sw.js') continue;
+        if (normalized === 'sw.js' || normalized === 'index.html') continue;
         emittedBundleAssets.add(toBaseUrl(normalized));
       }
     },
@@ -112,6 +122,9 @@ function paperboingOfflineSwPlugin(): Plugin {
       }
 
       precacheSet.delete(toBaseUrl('sw.js'));
+      // Never precache /index.html: Cloudflare Pages 308-redirects /index.html -> /,
+      // which causes Safari/WebKit to fail navigation with WebKitInternal:0.
+      precacheSet.delete(toBaseUrl('index.html'));
 
       const staticSet = new Set<string>(staticEntries);
       const dynamicAssets = Array.from(precacheSet)
@@ -119,14 +132,28 @@ function paperboingOfflineSwPlugin(): Plugin {
         .sort();
       const precacheUrls = [...staticEntries, ...dynamicAssets];
 
+      // Fold index.html, manifest.webmanifest, icons, and all emitted assets into the
+      // build-time SW cache version hash so static-only deploys always bump CACHE_NAME.
+      const hashFiles = new Set<string>(CACHE_VERSION_STATIC_FILES);
+      for (const url of precacheUrls) {
+        const relFile = url.replace(/^\.?\//, '');
+        if (relFile) {
+          hashFiles.add(relFile);
+        }
+      }
+
       const hash = crypto.createHash('sha256');
       for (const url of precacheUrls) {
+        hash.update('url:');
         hash.update(url);
         hash.update('\0');
-        const relFile = url.replace(/^\.?\//, '');
-        if (!relFile) continue;
+      }
+      for (const relFile of Array.from(hashFiles).sort()) {
         const absFile = path.join(outDir, relFile);
         if (fs.existsSync(absFile) && fs.statSync(absFile).isFile()) {
+          hash.update('file:');
+          hash.update(relFile);
+          hash.update('\0');
           hash.update(fs.readFileSync(absFile));
           hash.update('\0');
         }
@@ -136,7 +163,6 @@ function paperboingOfflineSwPlugin(): Plugin {
       const swRaw = fs.readFileSync(swPath, 'utf8');
       const cacheRe = /\/\*__CACHE_NAME__\*\/[\s\S]*?\/\*__END_CACHE_NAME__\*\//;
       const urlsRe = /\/\*__PRECACHE_URLS__\*\/[\s\S]*?\/\*__END_PRECACHE_URLS__\*\//;
-      const indexRe = /\/\*__INDEX_URL__\*\/[\s\S]*?\/\*__END_INDEX_URL__\*\//;
       const rootRe = /\/\*__ROOT_URL__\*\/[\s\S]*?\/\*__END_ROOT_URL__\*\//;
 
       if (!cacheRe.test(swRaw) || !urlsRe.test(swRaw)) {
@@ -148,9 +174,6 @@ function paperboingOfflineSwPlugin(): Plugin {
       let swOut = swRaw
         .replace(cacheRe, JSON.stringify(cacheName))
         .replace(urlsRe, JSON.stringify(precacheUrls, null, 2));
-      if (indexRe.test(swOut)) {
-        swOut = swOut.replace(indexRe, JSON.stringify(toBaseUrl('index.html')));
-      }
       if (rootRe.test(swOut)) {
         swOut = swOut.replace(rootRe, JSON.stringify(toBaseUrl('')));
       }

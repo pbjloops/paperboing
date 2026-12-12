@@ -1266,13 +1266,16 @@ describe('iPad Home-Screen Airplane-Mode PWA Assets & Offline Purity', () => {
     expect(swRaw).toContain('/*__CACHE_NAME__*/');
     expect(swRaw).toContain('/*__PRECACHE_URLS__*/');
     expect(swRaw).toContain("req.mode === 'navigate'");
-    expect(swRaw).toContain('/index.html');
+    expect(swRaw).not.toContain('/index.html');
+    expect(swRaw).toContain('cleanResponse');
+    expect(swRaw).toContain('response.redirected');
     expect(swRaw).toContain("cache: 'reload'");
     expect(swRaw).toContain('self.clients.claim()');
     expect(swRaw).not.toMatch(/localStorage|indexedDB/i);
 
     const mainRaw = fs.readFileSync(path.join(ROOT_DIR, 'src/main.ts'), 'utf8');
     expect(mainRaw).toContain("updateViaCache: 'none'");
+    expect(mainRaw).toContain("'online'");
   });
 
   it('configures Cloudflare Pages _headers with ETag revalidation for unhashed files and immutable caching only for /assets/*', () => {
@@ -1292,11 +1295,20 @@ describe('iPad Home-Screen Airplane-Mode PWA Assets & Offline Purity', () => {
       .filter((b) => b.length > 0);
 
     const rootRuleIdx = blocks.findIndex((b) => b[0] === '/*');
+    const swRuleIdx = blocks.findIndex((b) => b[0] === '/sw.js');
     const assetsRuleIdx = blocks.findIndex((b) => b[0] === '/assets/*');
     expect(rootRuleIdx).toBeGreaterThanOrEqual(0);
+    expect(swRuleIdx).toBeGreaterThan(rootRuleIdx);
     expect(assetsRuleIdx).toBeGreaterThan(rootRuleIdx);
 
     expect(blocks[rootRuleIdx]).toContain('Cache-Control: public, max-age=0, must-revalidate');
+    expect(blocks[rootRuleIdx]).toContain('X-Content-Type-Options: nosniff');
+    expect(blocks[rootRuleIdx]).toContain('Referrer-Policy: strict-origin-when-cross-origin');
+
+    expect(blocks[swRuleIdx]).toContain('! Cache-Control');
+    expect(blocks[swRuleIdx]).toContain('Cache-Control: public, max-age=0, must-revalidate');
+    expect(blocks[swRuleIdx]).toContain('Service-Worker-Allowed: /');
+
     expect(blocks[assetsRuleIdx]).toContain('! Cache-Control');
     expect(blocks[assetsRuleIdx]).toContain(
       'Cache-Control: public, max-age=31536000, immutable',

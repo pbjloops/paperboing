@@ -97,8 +97,18 @@ if (!fs.existsSync(headersPath)) {
   violations.push('_headers: missing Cloudflare Pages _headers file in dist/');
 } else {
   const headersContent = fs.readFileSync(headersPath, 'utf8');
-  if (!headersContent.includes('Cache-Control: public, max-age=0, must-revalidate')) {
-    violations.push('_headers: missing public, max-age=0, must-revalidate default rule');
+  if (
+    !headersContent.includes('Cache-Control: public, max-age=0, must-revalidate') ||
+    !headersContent.includes('X-Content-Type-Options: nosniff') ||
+    !headersContent.includes('Referrer-Policy: strict-origin-when-cross-origin')
+  ) {
+    violations.push('_headers: missing required /* default headers');
+  }
+  if (
+    !headersContent.includes('/sw.js') ||
+    !headersContent.includes('Service-Worker-Allowed: /')
+  ) {
+    violations.push('_headers: missing /sw.js rule with Service-Worker-Allowed: /');
   }
   if (
     !headersContent.includes('/assets/*') ||
@@ -128,8 +138,16 @@ if (!fs.existsSync(swPath)) {
   }
 
   const basePrefix = process.env.VITE_BASE === './' ? './' : '/';
+  if (!fs.existsSync(path.join(distDir, 'index.html'))) {
+    violations.push('index.html: missing from dist/');
+  }
+  if (!swContent.includes(JSON.stringify(basePrefix))) {
+    violations.push(`sw.js: missing canonical root precache entry ${basePrefix}`);
+  }
+  if (swContent.includes('/index.html') || swContent.includes('./index.html')) {
+    violations.push('sw.js: must NEVER precache or match index.html (breaks Safari on Cloudflare Pages 308 redirect)');
+  }
   const requiredStatic = [
-    'index.html',
     'manifest.webmanifest',
     'icon.svg',
     'apple-touch-icon.png',

@@ -1,6 +1,14 @@
-# Default: revalidate all unhashed files (HTML, sw.js, manifest, icons, public/*) via ETag
+# Default: revalidate all unhashed files (HTML, manifest, icons, public/*) via ETag
 /*
   Cache-Control: public, max-age=0, must-revalidate
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+
+# Service Worker: always revalidate & explicitly allow root scope
+/sw.js
+  ! Cache-Control
+  Cache-Control: public, max-age=0, must-revalidate
+  Service-Worker-Allowed: /
 
 # Content-hashed Vite build outputs only: immutable 1-year cache
 /assets/*

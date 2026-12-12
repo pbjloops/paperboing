@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   InstallPromptController,
@@ -9,6 +12,9 @@ import {
   isStandaloneMode,
   toggleFullscreen,
 } from '../src/ui/pwa';
+
+const ROOT_DIR = path.resolve(import.meta.dirname, '..');
+const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -185,5 +191,333 @@ describe('PWA Platform Detection & Safe Fullscreen (src/ui/pwa.ts)', () => {
     expect(iosController.getState().bannerKind).toBeNull();
     expect(iosController.getState().modalKind).toBe('ios-safari');
     iosController.destroy();
+  });
+});
+
+interface MockSwEnvOptions {
+  activeRegistration?: boolean;
+  windowClientCount?: number;
+  initialCaches?: Record<string, Map<string, Response>>;
+  fetchImpl: (input: RequestInfo | URL) => Promise<Response>;
+}
+
+function makeRedirectedResponse(body: string, status = 200): Response {
+  const res = new Response(body, {
+    status,
+    statusText: 'OK',
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  });
+  Object.defineProperty(res, 'redirected', { value: true, configurable: true });
+  return res;
+}
+
+function createSwHarness(options: MockSwEnvOptions) {
+  const swSource = fs.readFileSync(path.join(PUBLIC_DIR, 'sw.js'), 'utf8');
+  const listeners = new Map<string, Array<(event: unknown) => void>>();
+  const cacheBuckets = new Map<string, Map<string, Response>>();
+  if (options.initialCaches) {
+    for (const [name, entries] of Object.entries(options.initialCaches)) {
+      cacheBuckets.set(name, new Map(entries));
+    }
+  }
+
+  const normalizeKey = (req: RequestInfo | URL, ignoreSearch = false): string => {
+    const raw =
+      typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+    const u = new URL(raw, 'https://paperboing.pbjloops.org');
+    return ignoreSearch ? u.pathname : `${u.pathname}${u.search}`;
+  };
+
+  const makeCacheHandle = (bucket: Map<string, Response>) => ({
+    async put(req: RequestInfo | URL, res: Response) {
+      bucket.set(normalizeKey(req, false), res);
+    },
+    async match(req: RequestInfo | URL, opts?: { ignoreSearch?: boolean }) {
+      const exact = bucket.get(normalizeKey(req, false));
+      if (exact) return exact;
+      if (opts?.ignoreSearch) {
+        return bucket.get(normalizeKey(req, true));
+      }
+      return undefined;
+    },
+  });
+
+  const cachesApi = {
+    async open(name: string) {
+      let bucket = cacheBuckets.get(name);
+      if (!bucket) {
+        bucket = new Map();
+        cacheBuckets.set(name, bucket);
+      }
+      return makeCacheHandle(bucket);
+    },
+    async keys() {
+      return Array.from(cacheBuckets.keys());
+    },
+    async delete(name: string) {
+      return cacheBuckets.delete(name);
+    },
+    async match(req: RequestInfo | URL, opts?: { ignoreSearch?: boolean }) {
+      for (const bucket of cacheBuckets.values()) {
+        const hit = await makeCacheHandle(bucket).match(req, opts);
+        if (hit) return hit;
+      }
+      return undefined;
+    },
+  };
+
+  const skipWaiting = vi.fn(async () => {});
+  const claim = vi.fn(async () => {});
+  const matchAll = vi.fn(async () =>
+    Array.from({ length: options.windowClientCount ?? 0 }, (_, idx) => ({ id: `win-${idx}` })),
+  );
+  const fetchSpy = vi.fn(options.fetchImpl);
+
+  const selfObj: Record<string, unknown> = {
+    location: new URL('https://paperboing.pbjloops.org/sw.js'),
+    registration: {
+      active: options.activeRegistration ? {} : null,
+    },
+    skipWaiting,
+    clients: {
+      claim,
+      matchAll,
+    },
+    addEventListener(type: string, fn: (event: unknown) => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+  };
+  selfObj.self = selfObj;
+
+  class SwRequest extends Request {
+    constructor(input: RequestInfo | URL, init?: RequestInit) {
+      const resolved =
+        typeof input === 'string'
+          ? new URL(input, 'https://paperboing.pbjloops.org/sw.js').href
+          : input;
+      super(resolved, init);
+    }
+  }
+
+  const context = vm.createContext({
+    self: selfObj,
+    caches: cachesApi,
+    fetch: fetchSpy,
+    Request: SwRequest,
+    Response,
+    Headers,
+    URL,
+    Promise,
+    Error,
+  });
+
+  vm.runInContext(swSource, context, { filename: 'public/sw.js' });
+
+  return {
+    cacheBuckets,
+    fetchSpy,
+    skipWaiting,
+    claim,
+    matchAll,
+    async dispatchInstall() {
+      const promises: Promise<unknown>[] = [];
+      for (const fn of listeners.get('install') ?? []) {
+        fn({ waitUntil: (p: Promise<unknown>) => promises.push(p) });
+      }
+      await Promise.all(promises);
+    },
+    async dispatchActivate() {
+      const promises: Promise<unknown>[] = [];
+      for (const fn of listeners.get('activate') ?? []) {
+        fn({ waitUntil: (p: Promise<unknown>) => promises.push(p) });
+      }
+      await Promise.all(promises);
+    },
+    async dispatchFetch(req: Request): Promise<Response | null> {
+      let responsePromise: Promise<Response> | null = null;
+      for (const fn of listeners.get('fetch') ?? []) {
+        fn({
+          request: req,
+          respondWith: (p: Promise<Response> | Response) => {
+            responsePromise = Promise.resolve(p);
+          },
+        });
+      }
+      return responsePromise ? await responsePromise : null;
+    },
+  };
+}
+
+describe('Cloudflare Pages _headers & PWA Service Worker Invariants', () => {
+  it('enforces Cloudflare Pages _headers rules: ETag revalidation by default, detached /sw.js, and immutable ONLY on /assets/*', () => {
+    const raw = fs.readFileSync(path.join(PUBLIC_DIR, '_headers'), 'utf8');
+    const blocks = raw
+      .split(/\r?\n\r?\n+/)
+      .map((block) =>
+        block
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0 && !line.startsWith('#')),
+      )
+      .filter((block) => block.length > 0);
+
+    const byRoute = new Map(blocks.map((block) => [block[0], block.slice(1)]));
+
+    const rootIdx = blocks.findIndex((b) => b[0] === '/*');
+    const swIdx = blocks.findIndex((b) => b[0] === '/sw.js');
+    const assetsIdx = blocks.findIndex((b) => b[0] === '/assets/*');
+    expect(rootIdx).toBe(0);
+    expect(swIdx).toBeGreaterThan(rootIdx);
+    expect(assetsIdx).toBeGreaterThan(rootIdx);
+
+    // Default /* rule
+    const rootHeaders = byRoute.get('/*') ?? [];
+    expect(rootHeaders).toContain('Cache-Control: public, max-age=0, must-revalidate');
+    expect(rootHeaders).toContain('X-Content-Type-Options: nosniff');
+    expect(rootHeaders).toContain('Referrer-Policy: strict-origin-when-cross-origin');
+
+    // /sw.js rule detaches inherited Cache-Control before setting its own
+    const swHeaders = byRoute.get('/sw.js') ?? [];
+    const swDetachIdx = swHeaders.indexOf('! Cache-Control');
+    const swCcIdx = swHeaders.indexOf('Cache-Control: public, max-age=0, must-revalidate');
+    expect(swDetachIdx).toBeGreaterThanOrEqual(0);
+    expect(swCcIdx).toBeGreaterThan(swDetachIdx);
+    expect(swHeaders).toContain('Service-Worker-Allowed: /');
+
+    // /assets/* rule detaches inherited Cache-Control before setting immutable
+    const assetsHeaders = byRoute.get('/assets/*') ?? [];
+    const assetsDetachIdx = assetsHeaders.indexOf('! Cache-Control');
+    const assetsCcIdx = assetsHeaders.indexOf('Cache-Control: public, max-age=31536000, immutable');
+    expect(assetsDetachIdx).toBeGreaterThanOrEqual(0);
+    expect(assetsCcIdx).toBeGreaterThan(assetsDetachIdx);
+
+    // Every non-root rule that sets Cache-Control MUST detach it first, and NO unhashed path may use immutable
+    for (const [route, headers] of byRoute.entries()) {
+      const setsCacheControl = headers.some((h) => /^Cache-Control:/i.test(h));
+      if (route !== '/*' && setsCacheControl) {
+        expect(headers, `${route} must detach inherited Cache-Control`).toContain('! Cache-Control');
+      }
+      if (route !== '/assets/*') {
+        expect(headers.join('\n'), `${route} must not be immutable`).not.toMatch(
+          /immutable|max-age=31536000/i,
+        );
+      }
+    }
+  });
+
+  it('enforces static sw.js, vite.config.ts, and src/main.ts invariants (no /index.html, redirected guard, reload precache, zero user-data access)', () => {
+    const swRaw = fs.readFileSync(path.join(PUBLIC_DIR, 'sw.js'), 'utf8');
+    expect(swRaw).not.toContain('/index.html');
+    expect(swRaw).not.toContain('./index.html');
+    expect(swRaw).toContain('cleanResponse');
+    expect(swRaw).toContain('response.redirected');
+    expect(swRaw).toContain("response.type === 'basic'");
+    expect(swRaw).toContain("response.type === 'default'");
+    expect(swRaw).toContain("cache: 'reload'");
+    expect(swRaw).toContain("url.pathname.endsWith('/sw.js')");
+    expect(swRaw).toContain("type: 'window'");
+    expect(swRaw).not.toMatch(/localStorage|sessionStorage|indexedDB/i);
+
+    const viteRaw = fs.readFileSync(path.join(ROOT_DIR, 'vite.config.ts'), 'utf8');
+    expect(viteRaw).toContain("precacheSet.delete(toBaseUrl('index.html'))");
+    expect(viteRaw).toContain("'index.html'");
+    expect(viteRaw).toContain("'manifest.webmanifest'");
+
+    const mainRaw = fs.readFileSync(path.join(ROOT_DIR, 'src/main.ts'), 'utf8');
+    expect(mainRaw).toContain("updateViaCache: 'none'");
+    expect(mainRaw).toContain("'visibilitychange'");
+    expect(mainRaw).toContain("'online'");
+    expect(mainRaw).toContain('reg.update()');
+  });
+
+  it('precaches canonical "/" with cache:reload, sanitizes redirected responses, and auto-heals stuck clients when no windows are open', async () => {
+    const fetchedInputs: Array<{ url: string; cache: RequestCache | undefined }> = [];
+    const harness = createSwHarness({
+      activeRegistration: true,
+      windowClientCount: 0,
+      fetchImpl: async (input) => {
+        const req =
+          input instanceof Request
+            ? input
+            : new Request(new URL(String(input), 'https://paperboing.pbjloops.org/sw.js').href);
+        const pathname = new URL(req.url).pathname;
+        fetchedInputs.push({ url: pathname, cache: req.cache });
+        // Simulate a redirected shell response so cleanResponse is exercised during install
+        if (pathname === '/') {
+          return makeRedirectedResponse('<!doctype html><title>PaperBoing</title>');
+        }
+        return new Response('ok', { status: 200 });
+      },
+    });
+
+    await harness.dispatchInstall();
+
+    // Never precaches /index.html; unhashed URLs use cache: 'reload'
+    expect(fetchedInputs.some((f) => f.url.includes('index.html'))).toBe(false);
+    expect(fetchedInputs.some((f) => f.url === '/' && f.cache === 'reload')).toBe(true);
+    expect(
+      fetchedInputs.some((f) => f.url === '/manifest.webmanifest' && f.cache === 'reload'),
+    ).toBe(true);
+
+    // Cached root response was cleaned (redirected === false)
+    const devBucket = harness.cacheBuckets.get('paperboing-v2-dev');
+    expect(devBucket).toBeDefined();
+    const cachedRoot = devBucket?.get('/');
+    expect(cachedRoot).toBeDefined();
+    expect(cachedRoot?.redirected).toBe(false);
+    expect(await cachedRoot?.text()).toContain('PaperBoing');
+
+    // Auto-heal: active SW + 0 live window clients -> skipWaiting() called automatically
+    expect(harness.matchAll).toHaveBeenCalledWith({ includeUncontrolled: true, type: 'window' });
+    expect(harness.skipWaiting).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps non-blocking update flow (does NOT skipWaiting) when live window clients are open', async () => {
+    const harness = createSwHarness({
+      activeRegistration: true,
+      windowClientCount: 1,
+      fetchImpl: async () => new Response('ok', { status: 200 }),
+    });
+
+    await harness.dispatchInstall();
+    expect(harness.matchAll).toHaveBeenCalledWith({ includeUncontrolled: true, type: 'window' });
+    expect(harness.skipWaiting).not.toHaveBeenCalled();
+  });
+
+  it('strips redirected responses on navigation fetch, skips /sw.js, and only prunes paperboing-* cache buckets on activate', async () => {
+    const harness = createSwHarness({
+      activeRegistration: false,
+      initialCaches: {
+        'paperboing-v1-old': new Map([['/old', new Response('stale')]]),
+        'other-app-cache': new Map([['/keep', new Response('keep')]]),
+      },
+      fetchImpl: async () => makeRedirectedResponse('<!doctype html><body>Fresh Shell</body>'),
+    });
+
+    // Activate deletes only old paperboing-* buckets, never unrelated caches
+    await harness.dispatchActivate();
+    expect(harness.cacheBuckets.has('paperboing-v1-old')).toBe(false);
+    expect(harness.cacheBuckets.has('other-app-cache')).toBe(true);
+    expect(harness.claim).toHaveBeenCalledTimes(1);
+
+    // /sw.js request is ignored by the fetch handler
+    const swReq = new Request('https://paperboing.pbjloops.org/sw.js');
+    expect(await harness.dispatchFetch(swReq)).toBeNull();
+
+    // Navigation request to /index.html on a cold cache receives a redirected response,
+    // cleans it (redirected === false), serves it, and stores it cleanly under "/"
+    const navReq = new Request('https://paperboing.pbjloops.org/index.html');
+    Object.defineProperty(navReq, 'mode', { value: 'navigate', configurable: true });
+    const navRes = await harness.dispatchFetch(navReq);
+    expect(navRes).not.toBeNull();
+    expect(navRes?.redirected).toBe(false);
+    expect(navRes?.status).toBe(200);
+    expect(await navRes?.text()).toContain('Fresh Shell');
+
+    const storedRoot = harness.cacheBuckets.get('paperboing-v2-dev')?.get('/');
+    expect(storedRoot).toBeDefined();
+    expect(storedRoot?.redirected).toBe(false);
   });
 });
