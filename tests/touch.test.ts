@@ -1267,6 +1267,46 @@ describe('iPad Home-Screen Airplane-Mode PWA Assets & Offline Purity', () => {
     expect(swRaw).toContain('/*__PRECACHE_URLS__*/');
     expect(swRaw).toContain("req.mode === 'navigate'");
     expect(swRaw).toContain('/index.html');
+    expect(swRaw).toContain("cache: 'reload'");
     expect(swRaw).toContain('self.clients.claim()');
+    expect(swRaw).not.toMatch(/localStorage|indexedDB/i);
+
+    const mainRaw = fs.readFileSync(path.join(ROOT_DIR, 'src/main.ts'), 'utf8');
+    expect(mainRaw).toContain("updateViaCache: 'none'");
+  });
+
+  it('configures Cloudflare Pages _headers with ETag revalidation for unhashed files and immutable caching only for /assets/*', () => {
+    const headersPath = path.join(PUBLIC_DIR, '_headers');
+    expect(fs.existsSync(headersPath), 'missing public/_headers').toBe(true);
+    const raw = fs.readFileSync(headersPath, 'utf8');
+    expect(raw).not.toMatch(/https?:\/\//i);
+
+    const blocks = raw
+      .split(/\r?\n\r?\n+/)
+      .map((b) =>
+        b
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l.length > 0 && !l.startsWith('#')),
+      )
+      .filter((b) => b.length > 0);
+
+    const rootRuleIdx = blocks.findIndex((b) => b[0] === '/*');
+    const assetsRuleIdx = blocks.findIndex((b) => b[0] === '/assets/*');
+    expect(rootRuleIdx).toBeGreaterThanOrEqual(0);
+    expect(assetsRuleIdx).toBeGreaterThan(rootRuleIdx);
+
+    expect(blocks[rootRuleIdx]).toContain('Cache-Control: public, max-age=0, must-revalidate');
+    expect(blocks[assetsRuleIdx]).toContain('! Cache-Control');
+    expect(blocks[assetsRuleIdx]).toContain(
+      'Cache-Control: public, max-age=31536000, immutable',
+    );
+
+    // Ensure immutable caching is ONLY attached to /assets/*
+    for (const block of blocks) {
+      if (block[0] !== '/assets/*') {
+        expect(block.join('\n')).not.toMatch(/immutable|max-age=31536000/i);
+      }
+    }
   });
 });

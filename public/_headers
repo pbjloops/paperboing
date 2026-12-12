@@ -1,0 +1,8 @@
+# Default: revalidate all unhashed files (HTML, sw.js, manifest, icons, public/*) via ETag
+/*
+  Cache-Control: public, max-age=0, must-revalidate
+
+# Content-hashed Vite build outputs only: immutable 1-year cache
+/assets/*
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable

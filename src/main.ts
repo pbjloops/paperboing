@@ -50,7 +50,7 @@ function bootstrap(): void {
       const swUrl = base.endsWith('/') ? `${base}sw.js` : `${base}/sw.js`;
       const swScope = base === './' ? './' : '/';
       void navigator.serviceWorker
-        .register(swUrl, { scope: swScope })
+        .register(swUrl, { scope: swScope, updateViaCache: 'none' })
         .then((reg) => {
           const notifyUpdate = (): void => {
             window.dispatchEvent(new CustomEvent('paperboing-sw-update'));

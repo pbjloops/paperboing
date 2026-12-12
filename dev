@@ -91,6 +91,24 @@ function walk(dir) {
 
 walk(distDir);
 
+// Verify Cloudflare Pages _headers is emitted to dist/ with safe caching rules
+const headersPath = path.join(distDir, '_headers');
+if (!fs.existsSync(headersPath)) {
+  violations.push('_headers: missing Cloudflare Pages _headers file in dist/');
+} else {
+  const headersContent = fs.readFileSync(headersPath, 'utf8');
+  if (!headersContent.includes('Cache-Control: public, max-age=0, must-revalidate')) {
+    violations.push('_headers: missing public, max-age=0, must-revalidate default rule');
+  }
+  if (
+    !headersContent.includes('/assets/*') ||
+    !headersContent.includes('! Cache-Control') ||
+    !headersContent.includes('Cache-Control: public, max-age=31536000, immutable')
+  ) {
+    violations.push('_headers: missing /assets/* detached immutable Cache-Control rule');
+  }
+}
+
 // Verify offline PWA Service Worker precache manifest covers every emitted asset & icon
 const swPath = path.join(distDir, 'sw.js');
 if (!fs.existsSync(swPath)) {

@@ -18,7 +18,13 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(PRECACHE_URLS))
+      .then((cache) =>
+        cache.addAll(
+          PRECACHE_URLS.map((url) =>
+            url.includes('/assets/') ? url : new Request(url, { cache: 'reload' }),
+          ),
+        ),
+      )
       .then(() => {
         if (!self.registration.active) {
           return self.skipWaiting();
@@ -94,15 +100,18 @@ self.addEventListener('fetch', (event) => {
   // Cache-first for same-origin static assets
   event.respondWith(
     caches.open(CACHE_NAME).then((cache) =>
-      cache.match(req).then((cached) => {
-        if (cached) return cached;
-        return fetch(req).then((res) => {
-          if (res.ok && res.type === 'basic') {
-            cache.put(req, res.clone());
-          }
-          return res;
-        });
-      }),
+      cache
+        .match(req)
+        .then((cached) => cached || cache.match(req, { ignoreSearch: true }))
+        .then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((res) => {
+            if (res.ok && res.type === 'basic') {
+              cache.put(req, res.clone());
+            }
+            return res;
+          });
+        }),
     ),
   );
 });
