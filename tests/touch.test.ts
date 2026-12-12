@@ -1282,7 +1282,12 @@ describe('iPad Home-Screen Airplane-Mode PWA Assets & Offline Purity', () => {
     const headersPath = path.join(PUBLIC_DIR, '_headers');
     expect(fs.existsSync(headersPath), 'missing public/_headers').toBe(true);
     const raw = fs.readFileSync(headersPath, 'utf8');
-    expect(raw).not.toMatch(/https?:\/\//i);
+    // Allow only our canonical self-origin Link header; zero external/third-party URLs
+    const withoutCanonicalLink = raw.replace(
+      /^\s*Link:\s*<https:\/\/paperboing\.pbjloops\.org\/>;\s*rel="canonical"\s*$/gm,
+      '',
+    );
+    expect(withoutCanonicalLink).not.toMatch(/https?:\/\//i);
 
     const blocks = raw
       .split(/\r?\n\r?\n+/)

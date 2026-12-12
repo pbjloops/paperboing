@@ -376,7 +376,14 @@ describe('Cloudflare Pages _headers & PWA Service Worker Invariants', () => {
     const rootHeaders = byRoute.get('/*') ?? [];
     expect(rootHeaders).toContain('Cache-Control: public, max-age=0, must-revalidate');
     expect(rootHeaders).toContain('X-Content-Type-Options: nosniff');
+    expect(rootHeaders).toContain('X-Frame-Options: DENY');
     expect(rootHeaders).toContain('Referrer-Policy: strict-origin-when-cross-origin');
+    expect(rootHeaders).toContain('Cross-Origin-Opener-Policy: same-origin');
+    expect(rootHeaders.some((h) => h.startsWith('Permissions-Policy:') && h.includes('camera=(self)'))).toBe(true);
+    expect(rootHeaders.some((h) => h.startsWith('Content-Security-Policy:'))).toBe(true);
+    expect(byRoute.get('/')).toContain('Link: <https://paperboing.pbjloops.org/>; rel="canonical"');
+    expect(byRoute.get('/404')).toContain('X-Robots-Tag: noindex, nofollow');
+    expect(fs.existsSync(path.join(PUBLIC_DIR, '404.html'))).toBe(true);
 
     // /sw.js rule detaches inherited Cache-Control before setting its own
     const swHeaders = byRoute.get('/sw.js') ?? [];

@@ -999,7 +999,14 @@ export class QrModal {
     if (isCrayon) {
       frontTitle.innerHTML = `<span class="card-title-emblem is-crayon-outline">${iconSvg}</span><span class="card-crayon-line" style="display:inline-block;width:96px;height:0;margin-top:8px;border-bottom:1.5px dotted #627082;" aria-hidden="true"></span>`;
     } else {
-      frontTitle.innerHTML = `<span class="card-title-emblem" style="background:${iconBg}">${iconSvg}</span><span class="card-title-text">${titleText}</span>`;
+      const emblemEl = document.createElement('span');
+      emblemEl.className = 'card-title-emblem';
+      emblemEl.style.background = iconBg;
+      emblemEl.innerHTML = iconSvg;
+      const textEl = document.createElement('span');
+      textEl.className = 'card-title-text';
+      textEl.textContent = titleText;
+      frontTitle.append(emblemEl, textEl);
     }
 
     const ruleStrip = document.createElement('div');
@@ -2222,7 +2229,14 @@ export class QrModal {
       frontTitle.innerHTML = `<span class="print-title-emblem is-crayon-outline">${getCardIconSvg(card.stage.iconId)}</span><span class="print-crayon-line" aria-hidden="true"></span>`;
     } else {
       frontTitle.className = 'print-card-title';
-      frontTitle.innerHTML = `<span class="print-title-emblem" style="background:${iconBg}">${getCardIconSvg(card.stage.iconId)}</span><span class="print-title-text">${card.title}</span>`;
+      const emblemEl = document.createElement('span');
+      emblemEl.className = 'print-title-emblem';
+      emblemEl.style.background = iconBg;
+      emblemEl.innerHTML = getCardIconSvg(card.stage.iconId);
+      const textEl = document.createElement('span');
+      textEl.className = 'print-title-text';
+      textEl.textContent = card.title;
+      frontTitle.append(emblemEl, textEl);
     }
 
     const frontRules = document.createElement('div');
